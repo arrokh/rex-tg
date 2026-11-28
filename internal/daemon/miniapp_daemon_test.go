@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"rex-tg/internal/format"
 	"rex-tg/internal/miniapp"
 	"rex-tg/internal/telegram/tgtest"
 )
@@ -239,7 +240,11 @@ func TestLongAnswerOpensInTheMiniApp(t *testing.T) {
 	long := "# Report\n\n" + strings.Repeat("A long paragraph of the report. ", 30) + "\n\n" + strings.Repeat("More text. ", 200) + "\n\nTHE END"
 	p.User("write the report")
 	p.Final(long)
-	e.waitText(thread, "A long paragraph")
+	answer := e.waitText(thread, "A long paragraph")
+	maxPreview := 200 + format.VisibleLen("\n\n<i>… open 📄 Whole answer below.</i>")
+	if got := format.VisibleLen(answer.Text); got > maxPreview {
+		t.Errorf("chat teaser has %d visible characters, want at most %d", got, maxPreview)
+	}
 	u := webAppURL(e, thread, "Whole answer")
 	if !strings.HasPrefix(u, "https://mac.example.ts.net:8443/app?p=") {
 		t.Fatalf("no Mini App button: %q", u)

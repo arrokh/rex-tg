@@ -149,3 +149,42 @@ func (s *Store) DeleteBookmark(ctx context.Context, chatID, id int64) error {
 	}
 	return nil
 }
+
+// BookmarkExists reports whether this chat saved the exact Telegram message.
+func (s *Store) BookmarkExists(ctx context.Context, chatID, messageID int64) (bool, error) {
+	if chatID <= 0 || messageID <= 0 {
+		return false, errors.New("store: invalid bookmark message identity")
+	}
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bookmark WHERE chat_id=? AND message_id=?)`, chatID, messageID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("store: check bookmark: %w", err)
+	}
+	return exists, nil
+}
+
+// DeleteBookmarkWithInbound atomically records a confirmed Telegram removal
+// callback and deletes only that message's saved copy in the same owner chat.
+// A repeated update does not run the deletion again.
+func (s *Store) DeleteBookmarkWithInbound(ctx context.Context, in Inbound, chatID, messageID int64) (updateInserted, bookmarkDeleted bool, err error) {
+	if in.ChatID != chatID || in.TGMessageID != messageID || chatID <= 0 || messageID <= 0 {
+		return false, false, errors.New("store: invalid bookmark removal identity")
+	}
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		updateInserted, err = insertInbound(ctx, tx, in)
+		if err != nil || !updateInserted {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM bookmark WHERE chat_id=? AND message_id=?`, chatID, messageID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		bookmarkDeleted = n > 0
+		return err
+	})
+	if err != nil {
+		return false, false, fmt.Errorf("store: remove Telegram bookmark: %w", err)
+	}
+	return updateInserted, bookmarkDeleted, nil
+}

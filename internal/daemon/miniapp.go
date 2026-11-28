@@ -185,7 +185,7 @@ func (d *daemon) longAnswer(th store.Thread, key, md string) ([]store.PartConten
 	if !d.miniAppReady() {
 		return nil, false
 	}
-	threshold := max(d.cfg.MiniApp.AnswerPreview, 2*answerPreviewChars)
+	threshold := max(d.cfg.MiniApp.AnswerPreview, answerPageThresholdFloor)
 	needsPage := len([]rune(md)) > threshold
 	if !needsPage {
 		// Match the chat formatter so only answers that would become multiple
@@ -214,16 +214,15 @@ func (d *daemon) longAnswer(th store.Thread, key, md string) ([]store.PartConten
 	if err := d.st.Set(d.ctx, pageForKey(th.ID, miniapp.KindAnswer, key), id); err != nil {
 		return nil, false
 	}
-	ms := format.Messages(md, answerPreviewChars, partLimit)
-	if len(ms) == 0 {
-		return nil, false
-	}
-	html := ms[0].HTML + "\n\n<i>… the whole answer is behind 📄 below.</i>"
+	teaser := format.Truncate(format.Plain(md), answerTeaserChars)
+	html := format.Escape(teaser) + "\n\n<i>… open 📄 Whole answer below.</i>"
 	return []store.PartContent{{Content: html, Format: store.FormatHTML}}, true
 }
 
-// answerPreviewChars is about how much of a long answer the chat shows.
-const answerPreviewChars = 1200
+const (
+	answerTeaserChars        = 200
+	answerPageThresholdFloor = 2400 // keep the previous minimum (2 × 1200) when answer_preview is lower
+)
 
 func firstLine(s string) string {
 	for _, l := range strings.Split(s, "\n") {

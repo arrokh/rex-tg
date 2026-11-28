@@ -233,6 +233,8 @@
   .fdiff .meta .t, .fdiff .meta { color: var(--hint); }
   .fdiff .meta .t { padding-left: 10px; }
   .content pre.code { white-space: pre; font-size: 0.75rem; tab-size: 4; }
+  .mermaid-diagram { max-width: 100%; margin: 12px 0; overflow: auto; overscroll-behavior: contain; padding: 12px; border-radius: 8px; background: var(--code); }
+  .mermaid-diagram svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
   .content img.image { max-width: 100%; height: auto; }
   /* the control panel. Colours come from Telegram's theme (--tg-theme-*) with
      the page's own as the fallback. */
@@ -460,6 +462,7 @@
   .ans-card { border-radius: 12px; background: var(--code); padding: 6px 12px 10px; min-width: 0; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hint) 14%, transparent); }
   .ans-head { display: flex; align-items: center; padding: 6px 0 2px; font-size: 0.75rem; font-weight: 600; color: var(--hint); font-variant-numeric: tabular-nums; }
   .ans { min-width: 0; -webkit-touch-callout: default; }
+  .answer-browser-action { display: flex; justify-content: flex-end; margin: 0 0 12px; }
   .ans [data-bk] { position: relative; border-radius: 6px; cursor: pointer; -webkit-tap-highlight-color: color-mix(in srgb, var(--btn) 25%, transparent); }
   .ans p[data-bk], .ans li[data-bk], .ans h1[data-bk], .ans h2[data-bk], .ans h3[data-bk], .ans h4[data-bk], .ans h5[data-bk], .ans h6[data-bk] { padding: 4px 6px; margin-left: -6px; margin-right: -6px; }
   .ans blockquote[data-bk] { padding-top: 4px; padding-bottom: 4px; }
@@ -488,6 +491,7 @@
     padding: 10px 16px calc(28px + max(env(safe-area-inset-bottom, 0px), var(--sai-bottom, 0px))); background: var(--bg);
     border-top: 1px solid color-mix(in srgb, var(--hint) 22%, transparent);
   }
+  .abar[hidden] { display: none; }
   .abar .btn { min-height: 46px; min-width: 120px; font-size: 16px; }
   .acount { font-weight: 600; font-variant-numeric: tabular-nums; }
   .selpill {

@@ -1,6 +1,7 @@
 package miniapp
 
 import (
+	"compress/gzip"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -114,21 +115,110 @@ func TestPageOnlyForTheOwner(t *testing.T) {
 	}
 	// The shell holds no data and needs no signature.
 	res, err := http.Get(srv.URL + "/app")
-	if err != nil || res.StatusCode != http.StatusOK || !strings.Contains(res.Header.Get("Content-Security-Policy"), "default-src 'none'") {
-		t.Fatalf("shell: %v %v", res, err)
+	if err != nil {
+		t.Fatalf("shell request: %v", err)
 	}
-	res.Body.Close()
-	res, err = http.Get(srv.URL + "/app?from=external-bookmarks")
-	if err != nil || res.StatusCode != http.StatusOK || res.Header.Get("X-Frame-Options") != "DENY" || !strings.Contains(res.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
-		t.Fatalf("external Bookmarks shell lacks frame protection: %v %v", res, err)
+	if res.StatusCode != http.StatusOK || !strings.Contains(res.Header.Get("Content-Security-Policy"), "default-src 'none'") {
+		t.Fatalf("shell: %v", res)
 	}
+	shell, err := io.ReadAll(res.Body)
 	res.Body.Close()
+	if err != nil || !strings.Contains(string(shell), telegramWebAppScript) {
+		t.Fatalf("Telegram shell script missing: %v", err)
+	}
+	for _, mode := range []string{"external-bookmarks", "external-answer"} {
+		res, err = http.Get(srv.URL + "/app?from=" + mode)
+		if err != nil {
+			t.Fatalf("external %s shell request: %v", mode, err)
+		}
+		policy := res.Header.Get("Content-Security-Policy")
+		if res.StatusCode != http.StatusOK || res.Header.Get("X-Frame-Options") != "DENY" ||
+			!strings.Contains(policy, "frame-ancestors 'none'") || strings.Contains(policy, "https://telegram.org") {
+			t.Fatalf("external %s shell lacks frame protection or still permits Telegram: %v", mode, res)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || strings.Contains(string(body), telegramWebAppScript) {
+			t.Fatalf("external %s shell includes Telegram SDK: %v", mode, err)
+		}
+	}
 	// The terminal library comes from the same address, without a signature.
 	for _, p := range []string{"/xterm-5.5.0.js", "/xterm-5.5.0.css"} {
 		res, err := http.Get(srv.URL + p)
 		if err != nil || res.StatusCode != http.StatusOK || res.ContentLength == 0 {
 			t.Errorf("%s: %v %v", p, res, err)
 		}
+	}
+}
+
+func TestMermaidAssetIsLocallyServedAsImmutableGzip(t *testing.T) {
+	s := New(fakeToken, func() int64 { return 42 }, nil, nil)
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	request, err := http.NewRequest(http.MethodGet, server.URL+"/mermaid-12.0.0.min.js", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Accept-Encoding", "gzip")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK || response.Header.Get("Content-Encoding") != "gzip" ||
+		response.Header.Get("Cache-Control") != "public, max-age=604800, immutable" ||
+		response.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("Mermaid asset response: status=%d headers=%v", response.StatusCode, response.Header)
+	}
+	reader, err := gzip.NewReader(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(reader)
+	reader.Close()
+	if err != nil || len(data) < 1<<20 || !strings.Contains(string(data), "mermaid") {
+		t.Fatalf("Mermaid bundle: bytes=%d err=%v", len(data), err)
+	}
+}
+
+func TestMermaidRendererUsesStrictLocalBundle(t *testing.T) {
+	js := string(appJS)
+	for _, want := range []string{
+		`js.src = "mermaid-12.0.0.min.js"`,
+		`securityLevel: "strict"`,
+		`secure: ["securityLevel", "startOnLoad", "maxTextSize", "maxEdges", "htmlLabels"]`,
+		`htmlLabels: false`,
+		`flowchart: { htmlLabels: false }`,
+		`safeMermaidSource(source)`,
+		`.replace(/%%\{[\s\S]*?\}%%/g, "")`,
+		`.replace(/^\s*click\s+\S+[^\r\n]*(?:\r?\n|$)/gim, "")`,
+		`.replace(/<\/?[a-z][^>]*>/gi, function (tag)`,
+		`.replace(/&(?:amp;)*(?:lt|gt);/gi`,
+		`.replace(/&(?:amp;)*(?:#0*60|#0*62|#x0*3c|#x0*3e);/gi`,
+		`.replace(/url\(\s*(?!['"]?#)[^)]+\)/gi, "none")`,
+		`foreignobject`,
+		`"image", "audio", "video"`,
+		`@import[^;]*;?`,
+		`"image/svg+xml"`,
+		`document.importNode(svg, true)`,
+		`host.replaceChild(svg, old)`,
+		`host._mermaidRenderGeneration`,
+		`generation !== host._mermaidRenderGeneration`,
+		`function restoreMermaidSource(host, generation)`,
+		`parent = host.parentNode;`,
+		`svg.querySelectorAll("*")`,
+		`attr.value.replace(/url\(\s*(?!['"]?#)[^)]+\)/gi, "none")`,
+		`pre > code[class]`,
+		`/^language-mermaid$/i`,
+		`Do not invoke bindFunctions`,
+		`renderMermaid(page);`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks safe Mermaid preview behavior %q", want)
+		}
+	}
+	if !strings.Contains(string(appHTML), `.mermaid-diagram svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }`) {
+		t.Fatal("Mermaid SVGs must fit the reading view")
 	}
 }
 
