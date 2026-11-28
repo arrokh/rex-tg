@@ -3,7 +3,7 @@
 // changes of its repository, or the control panel (the agents in Rex panes:
 // open, rename, start, unlink; their screen, files and changes).
 // Mini App requests carry Telegram's signed init data or the keyboard key.
-// External Bookmarks instead rely on the owner's verified Tailscale login.
+// External Bookmarks and Whole answers rely on the owner's Tailscale login.
 (function () {
   var tg = window.Telegram && window.Telegram.WebApp;
   if (tg) { tg.ready(); tg.expand(); }
@@ -18,6 +18,7 @@
   }
   var page = document.getElementById("page");
   var title = document.getElementById("title");
+  var mermaidLoad = null, mermaidSequence = 0;
 
   // --- the top bar: text size and theme, kept on this phone ---
 
@@ -75,6 +76,7 @@
         if (tg.setBackgroundColor) { tg.setBackgroundColor(t ? bg : "bg_color"); }
       } catch (e) { /* an older Telegram: only the page changes */ }
     }
+    refreshMermaidTheme(page);
   }
   themeButton.addEventListener("click", function () {
     var want = isDark() ? "light" : "dark";
@@ -86,21 +88,24 @@
   var params = new URLSearchParams(location.search);
   var id = params.get("p") || "";
   var externalBookmarksMode = params.get("from") === "external-bookmarks";
+  var externalAnswerMode = params.get("from") === "external-answer";
+  var externalMode = externalBookmarksMode || externalAnswerMode;
   if (externalBookmarksMode) { document.body.classList.add("external-bookmarks"); }
-  var canOpenExternalHTML = false, canOpenExternalVideo = false, canOpenExternalPDF = false, canOpenExternalBookmarks = false;
+  if (externalAnswerMode) { document.body.classList.add("external-answer"); }
+  var canOpenExternalHTML = false, canOpenExternalVideo = false, canOpenExternalPDF = false, canOpenExternalBookmarks = false, canOpenExternalAnswer = false;
   var goView = params.get("go") || "";
-  var initData = externalBookmarksMode ? "" : (tg ? tg.initData : "");
+  var initData = externalMode ? "" : (tg ? tg.initData : "");
   // The keyboard's buttons open this page with a key (k): it authorizes reads
   // and validated control-panel actions, and is kept for pages that follow.
-  // External Bookmarks use only the verified Tailscale identity instead.
-  var key = externalBookmarksMode ? "" : (params.get("k") || "");
+  // External pages use only the verified Tailscale identity instead.
+  var key = externalMode ? "" : (params.get("k") || "");
   if (key) {
     try { sessionStorage.setItem("rex-tg.key", key); } catch (e) { /* the key stays in the links */ }
-  } else if (!externalBookmarksMode) {
+  } else if (!externalMode) {
     try { key = sessionStorage.getItem("rex-tg.key") || ""; } catch (e) { key = ""; }
   }
-  var keyMode = !externalBookmarksMode && !initData && !!key;
-  if (!initData && !key && !externalBookmarksMode) {
+  var keyMode = !externalMode && !initData && !!key;
+  if (!initData && !key && !externalMode) {
     page.textContent = "Open this page from its button in Telegram.";
     return;
   }
@@ -114,12 +119,22 @@
     });
     return "app?" + s.join("&") + location.hash;
   }
+  function updateBookmarkURL(bookmarkID) {
+    var url = new URL(window.location.href);
+    if (bookmarkID) { url.searchParams.set("bookmark", String(bookmarkID)); }
+    else { url.searchParams.delete("bookmark"); }
+    try { window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash); } catch (e) { /* keep the current view if history is unavailable */ }
+  }
 
   // api reads path; with a body it posts it as JSON. A read (no body) with
   // wait stops after wait ms; a post is never stopped, so an action does not
   // look failed while it runs.
   function api(path, body, wait) {
-    var headers = externalBookmarksMode ? { "X-Rex-External-Bookmarks": "1" } : keyMode ? { "X-Rex-Key": key } : { "X-Telegram-Init-Data": initData };
+    var headers;
+    if (externalBookmarksMode) { headers = { "X-Rex-External-Bookmarks": "1" }; }
+    else if (externalAnswerMode) { headers = { "X-Rex-External-Answer": "1" }; }
+    else if (keyMode) { headers = { "X-Rex-Key": key }; }
+    else { headers = { "X-Telegram-Init-Data": initData }; }
     var opt = { headers: headers };
     var timer = null;
     if (body !== undefined) {
@@ -230,6 +245,144 @@
       });
     }
     return terminalLoad;
+  }
+
+  // Mermaid stays local to the Mini App. Keep HTML labels and diagram actions
+  // inert, and remove per-diagram config so it cannot weaken these settings.
+  function mermaidConfig() {
+    return {
+      startOnLoad: false, securityLevel: "strict", secure: ["securityLevel", "startOnLoad", "maxTextSize", "maxEdges", "htmlLabels"],
+      maxTextSize: 50000, maxEdges: 500, suppressErrorRendering: true, htmlLabels: false,
+      flowchart: { htmlLabels: false }, theme: isDark() ? "dark" : "default"
+    };
+  }
+  function safeMermaidSource(source) {
+    return String(source || "")
+      .replace(/^\s*---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "\n")
+      .replace(/%%\{[\s\S]*?\}%%/g, "")
+      .replace(/^\s*click\s+\S+[^\r\n]*(?:\r?\n|$)/gim, "")
+      .replace(/&(?:amp;)*(?:lt|gt);/gi, function (entity) { return /lt/i.test(entity) ? "<" : ">"; })
+      .replace(/&(?:amp;)*(?:#0*60|#0*62|#x0*3c|#x0*3e);/gi, function (entity) { return /(?:60|3c)/i.test(entity) ? "<" : ">"; })
+      .replace(/<\/?[a-z][^>]*>/gi, function (tag) { return /^<br\s*\/?>$/i.test(tag) ? "\n" : " "; })
+      .replace(/url\(\s*(?!['"]?#)[^)]+\)/gi, "none");
+  }
+  function inertMermaidSVG(svg) {
+    if (!svg) { return; }
+    var nodes = [svg].concat(Array.prototype.slice.call(svg.querySelectorAll("*")));
+    nodes.forEach(function (node) {
+      if (!node.parentNode) { return; }
+      var tag = String(node.localName || node.tagName || "").toLowerCase();
+      if (["foreignobject", "script", "iframe", "object", "embed", "image", "audio", "video"].indexOf(tag) >= 0) {
+        node.parentNode.removeChild(node);
+        return;
+      }
+      if (tag === "style") {
+        node.textContent = node.textContent.replace(/@import[^;]*;?/gi, "").replace(/url\(\s*(?!['"]?#)[^)]+\)/gi, "none");
+        return;
+      }
+      if (tag === "a") {
+        var parent = node.parentNode;
+        while (node.firstChild) { parent.insertBefore(node.firstChild, node); }
+        parent.removeChild(node);
+        return;
+      }
+      Array.prototype.slice.call(node.attributes || []).forEach(function (attr) {
+        if (/^on/i.test(attr.name) || /^(?:href|xlink:href)$/i.test(attr.name) && attr.value.trim().charAt(0) !== "#") {
+          node.removeAttribute(attr.name);
+        } else if (/^style$/i.test(attr.name) && /url\(/i.test(attr.value)) {
+          node.setAttribute(attr.name, attr.value.replace(/url\(\s*(?!['"]?#)[^)]+\)/gi, "none"));
+        }
+      });
+    });
+  }
+  function loadMermaid() {
+    if (window.mermaid && typeof window.mermaid.render === "function") { return Promise.resolve(); }
+    if (!mermaidLoad) {
+      mermaidLoad = new Promise(function (resolve, reject) {
+        var js = document.createElement("script");
+        js.src = "mermaid-12.0.0.min.js";
+        js.onload = function () { if (window.mermaid && typeof window.mermaid.render === "function") { resolve(); } else { reject(new Error("no Mermaid renderer")); } };
+        js.onerror = function () { reject(new Error("no Mermaid renderer")); };
+        document.head.appendChild(js);
+      });
+    }
+    return mermaidLoad;
+  }
+  function renderMermaidHost(host) {
+    var source = host._mermaidSource || "";
+    if (!source.trim() || source.length > 50000) { return Promise.reject(new Error("Mermaid source is too large")); }
+    var generation = (host._mermaidRenderGeneration || 0) + 1;
+    host._mermaidRenderGeneration = generation;
+    var renderID = "rex_tg_mermaid_" + (++mermaidSequence);
+    return window.mermaid.render(renderID, source).then(function (result) {
+      if (!document.documentElement.contains(host) || generation !== host._mermaidRenderGeneration) { return; }
+      var rendered = new DOMParser().parseFromString(result.svg, "image/svg+xml");
+      var svg = rendered.documentElement;
+      if (!svg || String(svg.localName || "").toLowerCase() !== "svg" || rendered.querySelector("parsererror")) {
+        throw new Error("Mermaid returned invalid SVG");
+      }
+      inertMermaidSVG(svg);
+      svg = document.importNode(svg, true);
+      svg.setAttribute("role", "img");
+      svg.setAttribute("aria-label", "Mermaid diagram");
+      svg.setAttribute("focusable", "false");
+      var old = host.querySelector("svg");
+      if (old) { host.replaceChild(svg, old); } else { host.appendChild(svg); }
+      // Do not invoke bindFunctions: strict mode intentionally disables clicks.
+    });
+  }
+  function restoreMermaidSource(host, generation) {
+    if (generation !== host._mermaidRenderGeneration || host.querySelector("svg")) { return; }
+    var pre = host._mermaidPre, parent = host.parentNode;
+    if (!pre || !parent) { return; }
+    parent.replaceChild(pre, host);
+    var refs = pre._bkRegistry && pre._bkRegistry[pre._bk && pre._bk.id];
+    if (refs) { for (var ri = 0; ri < refs.length; ri++) { if (refs[ri] === host) { refs[ri] = pre; } } }
+  }
+  function renderMermaid(container) {
+    if (!container || !container.querySelectorAll) { return Promise.resolve(); }
+    var codes = Array.prototype.filter.call(container.querySelectorAll("pre > code[class]"), function (code) {
+      return Array.prototype.some.call(code.classList, function (name) { return /^language-mermaid$/i.test(name); });
+    });
+    if (!codes.length) { return Promise.resolve(); }
+    return loadMermaid().then(function () {
+      window.mermaid.initialize(mermaidConfig());
+      return Promise.all(codes.slice(0, 10).map(function (code) {
+        var pre = code.parentNode, parent = pre && pre.parentNode;
+        if (!parent) { return Promise.resolve(); }
+        var source = code.textContent || "";
+        if (source.length > 50000) { return Promise.resolve(); }
+        var host = el("div", "mermaid-diagram");
+        host._mermaidSource = safeMermaidSource(source);
+        host._mermaidPre = pre;
+        if (pre._bk) {
+          host._bk = pre._bk;
+          host.setAttribute("data-bk", pre.getAttribute("data-bk") || "");
+          host.setAttribute("tabindex", "0");
+          var registry = pre._bkRegistry, refs = registry && registry[pre._bk.id];
+          if (refs) { for (var ri = 0; ri < refs.length; ri++) { if (refs[ri] === pre) { refs[ri] = host; } } }
+          host._bkRegistry = registry;
+        }
+        parent.replaceChild(host, pre);
+        var rendering = renderMermaidHost(host), generation = host._mermaidRenderGeneration;
+        return rendering.catch(function () {
+          restoreMermaidSource(host, generation);
+          // Keep the source visible when Mermaid cannot parse or render it.
+        });
+      }));
+    }).catch(function () { /* the code block remains a readable fallback */ });
+  }
+  function refreshMermaidTheme(container) {
+    if (!container || !container.querySelectorAll) { return; }
+    var diagrams = Array.prototype.slice.call(container.querySelectorAll(".mermaid-diagram"));
+    if (!diagrams.length) { return; }
+    loadMermaid().then(function () {
+      window.mermaid.initialize(mermaidConfig());
+      return Promise.all(diagrams.map(function (host) {
+        var rendering = renderMermaidHost(host), generation = host._mermaidRenderGeneration;
+        return rendering.catch(function () { restoreMermaidSource(host, generation); });
+      }));
+    }).catch(function () { /* keep the current diagrams */ });
   }
 
   // width is the number of terminal columns of a line, about as a terminal
@@ -594,6 +747,13 @@
     }
     window.open(url, "_blank", "noopener,noreferrer");
   }
+  function openExternalAnswerPage() {
+    var url = new URL("/external/answer?id=" + encodeURIComponent(id), window.location.href).href;
+    if (tg && typeof tg.openLink === "function") {
+      try { tg.openLink(url); return; } catch (e) { /* use the browser fallback */ }
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
   function openExternalFile(path) {
     var url = externalFileURL(path);
     if (tg && typeof tg.openLink === "function") { tg.openLink(url); }
@@ -621,6 +781,14 @@
   }
 
   function openMentionFile(path) {
+    if (externalAnswerMode) {
+      if ((canOpenExternalHTML && isHTMLFile(path)) || (canOpenExternalVideo && isVideoFile(path)) || (canOpenExternalPDF && isPDFFile(path))) {
+        openExternalFile(path);
+      } else {
+        toast({ ok: false, message: "Only HTML, video, and PDF files can open in the external browser." });
+      }
+      return;
+    }
     var current = "", history = [];
     sheetUI("File preview", function (box, close) {
       var nav = el("div", "file-preview-nav"), back = button("‹ Back", "btn small"), pathLabel = el("code", "path", ""), dismiss = button("Close", "btn small");
@@ -644,7 +812,7 @@
           if (d.note && !(canOpenExternalVideo && isVideoFile(next))) { body.appendChild(el("p", "note", d.note)); }
           addVideoPreview(body, next);
           if (d.html) {
-            var content = el("div", "content"); content.innerHTML = d.html; scrollTables(content);
+            var content = el("div", "content"); content.innerHTML = d.html; scrollTables(content); renderMermaid(content);
             wireFileMentions(content, next, function (target) { showFile(target, true); });
             body.appendChild(content);
           }
@@ -744,6 +912,7 @@
             var c = el("div", "");
             c.innerHTML = d.html; // rendered and escaped by rex-tg
             scrollTables(c);
+            renderMermaid(c);
             wireFileMentions(c, p);
             body.appendChild(c);
           }
@@ -1002,6 +1171,7 @@
           if (d.html) {
             var c = el("div", "");
             c.innerHTML = d.html; // rendered and escaped by rex-tg
+            renderMermaid(c);
             var fd = c.querySelector(".fdiff");
             if (fd) { fd.classList.toggle("wrap", wrapOn); }
             body.appendChild(c);
@@ -1158,14 +1328,19 @@
         if (mine === requestID) { v.list.setAttribute("aria-busy", "false"); }
       });
     }
+    function backToList() {
+      updateBookmarkURL("");
+      v.showList();
+    }
     function showBookmark(bookmarkID) {
-      v.showItem(v.showList);
+      updateBookmarkURL(bookmarkID);
+      v.showItem(backToList);
       v.item.textContent = "";
       v.item.className = "view bookmark-detail";
       v.item.setAttribute("aria-busy", "true");
       var head = el("div", "itembar");
       var back = button("‹ Back to bookmarks", "backlink");
-      back.addEventListener("click", v.showList);
+      back.addEventListener("click", backToList);
       head.appendChild(back);
       v.item.appendChild(head);
       var body = el("div", "bookmark-reading");
@@ -1184,6 +1359,7 @@
             if (meta) { body.appendChild(el("p", "bookmark-meta", meta)); }
             var content = el("div", "content bookmark-answer");
             content.innerHTML = detail.html || ""; // rendered safely on the server
+            renderMermaid(content);
             var first = content.firstElementChild;
             var firstText = first ? first.textContent.trim() : "";
             var titlePrefix = title.trim().replace(/…$/, "").trim();
@@ -1220,7 +1396,7 @@
               api("api/bookmark?id=" + encodeURIComponent(id) + "&bookmark=" + encodeURIComponent(String(bookmarkID)), { op: "delete" })
                 .then(function () {
                   if (v.item.hidden || !v.item.contains(body)) { fetchList(true); return; }
-                  v.showList();
+                  backToList();
                   focusFilter();
                   fetchList(true, "Bookmark deleted. Refreshing the list…", "Bookmark deleted.");
                 })
@@ -1237,7 +1413,7 @@
           .catch(function (e) {
             if (v.item.hidden || !v.item.contains(body)) { return; }
             if (e.status === 404 && e.message === "This bookmark is no longer available.") {
-              v.showList();
+              backToList();
               focusFilter();
               fetchList(true, "This bookmark was removed elsewhere. Refreshing the list…", "This bookmark was removed elsewhere.");
               return;
@@ -1265,6 +1441,9 @@
     });
     moreButton.addEventListener("click", function () { fetchList(false); });
     fetchList(true);
+    var initialBookmark = params.get("bookmark");
+    if (initialBookmark && /^[1-9]\d*$/.test(initialBookmark)) { showBookmark(initialBookmark); }
+    else if (initialBookmark) { updateBookmarkURL(""); }
   }
 
   // --- the combined project view ---
@@ -2624,7 +2803,8 @@
 
   // annotatePage shows the Annotate page (the answers of a topic, loaded
   // here); with whole set, it makes the one answer already in page
-  // annotatable (the "Whole answer" page). pg is the page's own data.
+  // annotatable (the "Whole answer" page), except in read-only external mode.
+  // pg is the page's own data.
   function annotatePage(pg, whole) {
     document.body.classList.remove("fill");
     document.body.classList.add("annot");
@@ -2637,19 +2817,22 @@
     var storeKey = "rex-tg.annotate." + id;
     // Older builds kept successfully sent notes in a "Bring back" backup.
     // Drop those copies: a sent note should not appear as a pending note.
-    save(storeKey + ".sent", null);
+    if (!externalAnswerMode) { save(storeKey + ".sent", null); }
     var notes = [], msg = "", pend = null;
     // pend keeps the action id while a direct send's result is unknown, so a
     // retry cannot send the same notes twice. After ten minutes, ask before
     // starting a new action; the owner must check the topic first.
     var pendTTL = 10 * 60 * 1000;
-    try {
-      var saved = JSON.parse(load(storeKey) || "null");
-      if (saved && saved.notes instanceof Array) { notes = saved.notes.filter(function (n) { return n && n.id && n.note; }); }
-      if (saved && typeof saved.msg === "string") { msg = saved.msg; }
-      if (saved && saved.pend && typeof saved.pend.act === "string" && typeof saved.pend.text === "string" && isFinite(saved.pend.at)) { pend = saved.pend; }
-    } catch (e) { /* no usable draft */ }
+    if (!externalAnswerMode) {
+      try {
+        var saved = JSON.parse(load(storeKey) || "null");
+        if (saved && saved.notes instanceof Array) { notes = saved.notes.filter(function (n) { return n && n.id && n.note; }); }
+        if (saved && typeof saved.msg === "string") { msg = saved.msg; }
+        if (saved && saved.pend && typeof saved.pend.act === "string" && typeof saved.pend.text === "string" && isFinite(saved.pend.at)) { pend = saved.pend; }
+      } catch (e) { /* no usable draft */ }
+    }
     function persist() {
+      if (externalAnswerMode) { return; }
       var keep = notes.length || msg || pend;
       save(storeKey, keep ? JSON.stringify({ notes: notes, msg: msg, pend: pend || undefined }) : null);
     }
@@ -2716,6 +2899,7 @@
     }
 
     var bar = el("div", "abar");
+    bar.hidden = externalAnswerMode;
     var count = el("span", "acount", "");
     count.setAttribute("aria-live", "polite");
     var review = button("Review", "btn primary");
@@ -3167,6 +3351,7 @@
       var pres = body.querySelectorAll("pre");
       for (var i = 0; i < pres.length; i++) {
         var code = pres[i].querySelector("code") || pres[i];
+        if (code.classList.contains("language-mermaid")) { continue; } // keep source line breaks for the diagram renderer
         if (code.children.length) { continue; } // text with markup: the whole block stays one
         var lines = code.textContent.replace(/\n$/, "").split("\n");
         code.textContent = "";
@@ -3191,6 +3376,7 @@
         e.setAttribute("data-bk", nid);
         e.setAttribute("tabindex", "0");
         e._bk = { id: nid, item: it.id, at: it.at, ord: ord, quote: q };
+        e._bkRegistry = blocks;
         (blocks[nid] = blocks[nid] || []).push(e);
         ord++;
       }
@@ -3221,6 +3407,7 @@
       scrollTables(body);
       wireFileMentions(body, "");
       markBlocks(body, it);
+      renderMermaid(body);
       c.appendChild(body);
       wire(body, it);
       return c;
@@ -3317,39 +3504,50 @@
     // --- a note on a selection ---
     var sel = null, hideTimer = null;
     function hidePill() { pill.hidden = true; sel = null; }
-    document.addEventListener("selectionchange", function () {
-      clearTimeout(hideTimer);
-      hideTimer = setTimeout(function () {
-        var s = window.getSelection && window.getSelection();
-        if (!s || s.isCollapsed || !s.rangeCount) { hidePill(); return; }
-        var text = s.toString().replace(/\s+$/, "").replace(/^\s+/, "");
-        var a = s.anchorNode && (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentNode);
-        var f = s.focusNode && (s.focusNode.nodeType === 1 ? s.focusNode : s.focusNode.parentNode);
-        var ba = a && a.closest ? a.closest(".ans") : null, bf = f && f.closest ? f.closest(".ans") : null;
-        if (!text || !ba || ba !== bf || !ba._item) { hidePill(); return; }
-        var blk = blockOf(s.getRangeAt(0).startContainer, ba);
-        sel = { item: ba._item.id, at: ba._item.at, ord: (blk ? blk._bk.ord : 0) + 0.5, quote: text };
-        pill.hidden = false;
-      }, 200);
-    });
-    pill.addEventListener("pointerdown", function (e) { e.preventDefault(); });
-    pill.addEventListener("click", function () {
-      if (!sel) { return; }
-      var o = sel;
-      hidePill();
-      try { window.getSelection().removeAllRanges(); } catch (e) { /* none */ }
-      noteSheet({ id: o.item + ":s" + Date.now(), item: o.item, at: o.at, ord: o.ord, quote: o.quote });
-    });
+    if (!externalAnswerMode) {
+      document.addEventListener("selectionchange", function () {
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(function () {
+          var s = window.getSelection && window.getSelection();
+          if (!s || s.isCollapsed || !s.rangeCount) { hidePill(); return; }
+          var text = s.toString().replace(/\s+$/, "").replace(/^\s+/, "");
+          var a = s.anchorNode && (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentNode);
+          var f = s.focusNode && (s.focusNode.nodeType === 1 ? s.focusNode : s.focusNode.parentNode);
+          var ba = a && a.closest ? a.closest(".ans") : null, bf = f && f.closest ? f.closest(".ans") : null;
+          if (!text || !ba || ba !== bf || !ba._item) { hidePill(); return; }
+          var blk = blockOf(s.getRangeAt(0).startContainer, ba);
+          sel = { item: ba._item.id, at: ba._item.at, ord: (blk ? blk._bk.ord : 0) + 0.5, quote: text };
+          pill.hidden = false;
+        }, 200);
+      });
+      pill.addEventListener("pointerdown", function (e) { e.preventDefault(); });
+      pill.addEventListener("click", function () {
+        if (!sel) { return; }
+        var o = sel;
+        hidePill();
+        try { window.getSelection().removeAllRanges(); } catch (e) { /* none */ }
+        noteSheet({ id: o.item + ":s" + Date.now(), item: o.item, at: o.at, ord: o.ord, quote: o.quote });
+      });
+    }
 
     if (whole) {
       var one = { id: 1, at: (pg && pg.at) || "" };
       items[one.id] = one;
       page.className = "ans";
       clearRepeatedPageTitle(pg && pg.title, page.textContent, true);
+      if (canOpenExternalAnswer && !externalAnswerMode) {
+        var browserAction = el("div", "answer-browser-action");
+        var openAnswer = button("Open in browser", "btn small");
+        openAnswer.addEventListener("click", openExternalAnswerPage);
+        browserAction.appendChild(openAnswer);
+        page.insertBefore(browserAction, page.firstChild);
+      }
       wireFileMentions(page, "");
-      markBlocks(page, one);
-      wire(page, one);
-      refreshBadges();
+      if (!externalAnswerMode) {
+        markBlocks(page, one);
+        wire(page, one);
+        refreshBadges();
+      }
     } else {
       syncBar();
       loadMore();
@@ -3933,6 +4131,7 @@
       canOpenExternalVideo = p.can_open_external_video === true;
       canOpenExternalPDF = p.can_open_external_pdf === true;
       canOpenExternalBookmarks = p.can_open_external_bookmarks === true;
+      canOpenExternalAnswer = p.can_open_external_answer === true;
       var from = params.get("from");
       if (p.kind !== "control" && from === "panel") {
         rootBack = backToPanel;
@@ -3963,6 +4162,7 @@
       page.innerHTML = p.html; // rendered and escaped by rex-tg
       scrollTables(page);
       if (p.kind === "answer") { annotatePage(p, true); }
+      renderMermaid(page);
     })
     .catch(function (e) {
       note(e.message || "This page could not be loaded.");

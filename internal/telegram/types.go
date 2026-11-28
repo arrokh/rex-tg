@@ -33,7 +33,8 @@ type Message struct {
 	ForumTopicCreated *ForumTopicCreated `json:"forum_topic_created,omitempty"`
 	// WebAppData is what a Mini App sent with sendData: only a Mini App that
 	// a reply keyboard button opened can send it.
-	WebAppData *WebAppData `json:"web_app_data,omitempty"`
+	WebAppData  *WebAppData           `json:"web_app_data,omitempty"`
+	ReplyMarkup *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
 }
 
 // WebAppData is the data that a Mini App sent to the bot.

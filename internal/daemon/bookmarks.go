@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -13,11 +14,17 @@ import (
 	"rex-tg/internal/format"
 	"rex-tg/internal/inbound"
 	"rex-tg/internal/miniapp"
+	"rex-tg/internal/sender"
 	"rex-tg/internal/store"
 	"rex-tg/internal/telegram"
 )
 
-const bookmarkCallback = "bm"
+const (
+	bookmarkCallback      = "bm"
+	bookmarkRemoveAction  = "remove"
+	bookmarkConfirmAction = "confirm"
+	bookmarkCancelAction  = "cancel"
+)
 
 func isBookmarkSaveCommand(command string) bool {
 	return command == "bookmark" || command == "b"
@@ -165,7 +172,7 @@ func (d *daemon) bookmarkMessage(u telegram.Update, m *telegram.Message, threadI
 		}
 		return
 	}
-	bookmark, _, err := d.bookmarkForMessage(d.ctx, m.Chat.ID, m.MessageThreadID, target, nil)
+	bookmark, sourceThread, err := d.bookmarkForMessage(d.ctx, m.Chat.ID, m.MessageThreadID, target, nil)
 	if err != nil {
 		d.storeErr = err
 		return
@@ -184,6 +191,15 @@ func (d *daemon) bookmarkMessage(u telegram.Update, m *telegram.Message, threadI
 	}
 	if threadID > 0 {
 		d.markBelow(threadID)
+	}
+	outboxID, hasBookmarkButton := bookmarkMarkupID(target.ReplyMarkup)
+	if !hasBookmarkButton && sourceThread > 0 {
+		if row, found, err := d.st.OutboxRowBySentMessage(d.ctx, sourceThread, target.MessageID); err == nil && found && (row.Kind == "answer" || row.Kind == "backfill") {
+			outboxID, hasBookmarkButton = row.ID, true
+		}
+	}
+	if hasBookmarkButton {
+		d.updateBookmarkKeyboard(target, outboxID, true, false)
 	}
 	msg := "🔖 Saved to Bookmarks · " + format.Escape(bookmarkTopicName(bookmark.MessageThreadID, bookmark.SourceTopicName)) + "."
 	if !created {
@@ -250,10 +266,209 @@ func (d *daemon) bookmarkButton(u telegram.Update, cb *telegram.CallbackQuery, o
 		return
 	}
 	if !inserted || !created {
+		d.updateBookmarkKeyboard(m, outboxID, true, false)
 		d.answerCallback(cb.ID, "Already in Bookmarks.", false)
 		return
 	}
+	d.updateBookmarkKeyboard(m, outboxID, true, false)
 	d.answerCallback(cb.ID, "Saved to Bookmarks.", false)
+}
+
+// bookmarkMarkupID finds the outbox ID on an existing answer's save button.
+func bookmarkMarkupID(markup *telegram.InlineKeyboardMarkup) (int64, bool) {
+	if markup == nil {
+		return 0, false
+	}
+	for _, row := range markup.InlineKeyboard {
+		for _, button := range row {
+			parts := strings.Split(button.CallbackData, ":")
+			if len(parts) < 2 || parts[0] != bookmarkCallback {
+				continue
+			}
+			id, err := strconv.ParseInt(parts[1], 10, 64)
+			if err == nil && id > 0 {
+				return id, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// bookmarkActionKeyboard preserves an answer's other actions while changing
+// only this outbox row's Bookmark/Remove controls.
+func bookmarkActionKeyboard(current *telegram.InlineKeyboardMarkup, outboxID int64, saved, confirming bool) *telegram.InlineKeyboardMarkup {
+	dataID := strconv.FormatInt(outboxID, 10)
+	rows := make([][]telegram.InlineKeyboardButton, 0)
+	insertAt := -1
+	if current != nil {
+		for _, row := range current.InlineKeyboard {
+			kept := make([]telegram.InlineKeyboardButton, 0, len(row))
+			for _, button := range row {
+				parts := strings.Split(button.CallbackData, ":")
+				if len(parts) >= 2 && parts[0] == bookmarkCallback && parts[1] == dataID {
+					if insertAt < 0 {
+						insertAt = len(rows)
+					}
+					continue
+				}
+				kept = append(kept, button)
+			}
+			if len(kept) > 0 {
+				rows = append(rows, kept)
+			}
+		}
+	}
+	if insertAt < 0 || insertAt > len(rows) {
+		insertAt = len(rows)
+	}
+	var actionRow []telegram.InlineKeyboardButton
+	if confirming {
+		actionRow = []telegram.InlineKeyboardButton{
+			{Text: "✅ Remove saved copy", CallbackData: fmt.Sprintf("%s:%s:%s", bookmarkCallback, dataID, bookmarkConfirmAction)},
+			{Text: "↩ Keep", CallbackData: fmt.Sprintf("%s:%s:%s", bookmarkCallback, dataID, bookmarkCancelAction)},
+		}
+	} else {
+		actionRow = []telegram.InlineKeyboardButton{{Text: "🔖 Bookmark", CallbackData: fmt.Sprintf("%s:%s", bookmarkCallback, dataID)}}
+		if saved {
+			actionRow = append(actionRow, telegram.InlineKeyboardButton{
+				Text: "🗑 Remove", CallbackData: fmt.Sprintf("%s:%s:%s", bookmarkCallback, dataID, bookmarkRemoveAction),
+			})
+		}
+	}
+	rows = append(rows, nil)
+	copy(rows[insertAt+1:], rows[insertAt:])
+	rows[insertAt] = actionRow
+	return &telegram.InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func (d *daemon) updateBookmarkKeyboard(m *telegram.Message, outboxID int64, saved, confirming bool) {
+	if m == nil || m.MessageID <= 0 || outboxID <= 0 {
+		return
+	}
+	markup := bookmarkActionKeyboard(m.ReplyMarkup, outboxID, saved, confirming)
+	chat, message := m.Chat.ID, m.MessageID
+	d.spawn(func() {
+		if err := d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
+			return tg.EditMessageReplyMarkup(ctx, chat, message, markup)
+		}); err != nil {
+			d.log.Debug("bookmark: update answer buttons", "message", message, "err", err)
+		}
+	})
+}
+
+func (d *daemon) bookmarkAnswerMessageValid(m *telegram.Message, outboxID int64) (bool, error) {
+	if m == nil || m.MessageID <= 0 || outboxID <= 0 {
+		return false, nil
+	}
+	row, err := d.st.OutboxRow(d.ctx, outboxID)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil // old answer buttons can outlive their outbox row
+	}
+	if err != nil {
+		return false, err
+	}
+	if row.Kind != "answer" && row.Kind != "backfill" {
+		return false, nil
+	}
+	for _, part := range row.Parts {
+		if part.ChatID == m.Chat.ID && part.TGMessageID == m.MessageID && part.State == store.OutboxSent {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (d *daemon) bookmarkRemovalInbound(u telegram.Update, cb *telegram.CallbackQuery) store.Inbound {
+	thread := int64(0)
+	if cb.Message.MessageThreadID != 0 {
+		if th, ok := d.threadOfMessage(cb.Message); ok {
+			thread = th.ID
+		}
+	}
+	return store.Inbound{
+		UpdateID: u.UpdateID, ChatID: cb.Message.Chat.ID, MessageThreadID: cb.Message.MessageThreadID,
+		TGMessageID: cb.Message.MessageID, FromID: cb.From.ID, Kind: "callback", Body: cb.Data,
+		State: store.InboundDone, ThreadID: thread, CreatedAt: d.now(),
+	}
+}
+
+// bookmarkRemovePrompt asks for confirmation before removing only the saved
+// snapshot; the Telegram message itself is not changed or deleted.
+func (d *daemon) bookmarkRemovePrompt(cb *telegram.CallbackQuery, outboxID int64) {
+	valid, err := d.bookmarkAnswerMessageValid(cb.Message, outboxID)
+	if err != nil {
+		d.storeErr = fmt.Errorf("read bookmark answer %d: %w", outboxID, err)
+		d.answerCallback(cb.ID, "Could not check this bookmark. Try again.", true)
+		return
+	}
+	if !valid {
+		d.answerCallback(cb.ID, "This bookmark button is out of date.", true)
+		return
+	}
+	exists, err := d.st.BookmarkExists(d.ctx, cb.Message.Chat.ID, cb.Message.MessageID)
+	if err != nil {
+		d.storeErr = fmt.Errorf("check bookmark message %d: %w", cb.Message.MessageID, err)
+		d.answerCallback(cb.ID, "Could not check this bookmark. Try again.", true)
+		return
+	}
+	if !exists {
+		d.updateBookmarkKeyboard(cb.Message, outboxID, false, false)
+		d.answerCallback(cb.ID, "This saved copy is already removed.", false)
+		return
+	}
+	d.updateBookmarkKeyboard(cb.Message, outboxID, true, true)
+	d.answerCallback(cb.ID, "Remove only the saved copy? Confirm or keep it.", false)
+}
+
+// bookmarkRemoveConfirm deletes the saved copy only after a second tap. The
+// callback and deletion commit together, so a replay cannot repeat the action.
+func (d *daemon) bookmarkRemoveConfirm(u telegram.Update, cb *telegram.CallbackQuery, outboxID int64) {
+	valid, err := d.bookmarkAnswerMessageValid(cb.Message, outboxID)
+	if err != nil {
+		d.storeErr = fmt.Errorf("read bookmark answer %d: %w", outboxID, err)
+		d.answerCallback(cb.ID, "Could not check this bookmark. Try again.", true)
+		return
+	}
+	if !valid {
+		d.answerCallback(cb.ID, "This bookmark button is out of date.", true)
+		return
+	}
+	inserted, deleted, err := d.st.DeleteBookmarkWithInbound(d.ctx, d.bookmarkRemovalInbound(u, cb), cb.Message.Chat.ID, cb.Message.MessageID)
+	if err != nil {
+		d.storeErr = fmt.Errorf("remove bookmark message %d: %w", cb.Message.MessageID, err)
+		d.answerCallback(cb.ID, "Could not remove this bookmark. Try again.", true)
+		return
+	}
+	d.updateBookmarkKeyboard(cb.Message, outboxID, false, false)
+	switch {
+	case !inserted:
+		d.answerCallback(cb.ID, "This removal was already handled.", false)
+	case deleted:
+		d.answerCallback(cb.ID, "Saved copy removed.", false)
+	default:
+		d.answerCallback(cb.ID, "This saved copy is already removed.", false)
+	}
+}
+
+func (d *daemon) bookmarkRemoveCancel(cb *telegram.CallbackQuery, outboxID int64) {
+	valid, err := d.bookmarkAnswerMessageValid(cb.Message, outboxID)
+	if err != nil {
+		d.storeErr = fmt.Errorf("read bookmark answer %d: %w", outboxID, err)
+		d.answerCallback(cb.ID, "Could not check this bookmark. Try again.", true)
+		return
+	}
+	if !valid {
+		d.answerCallback(cb.ID, "This bookmark button is out of date.", true)
+		return
+	}
+	exists, err := d.st.BookmarkExists(d.ctx, cb.Message.Chat.ID, cb.Message.MessageID)
+	if err != nil {
+		d.storeErr = fmt.Errorf("check bookmark message %d: %w", cb.Message.MessageID, err)
+		d.answerCallback(cb.ID, "Could not check this bookmark. Try again.", true)
+		return
+	}
+	d.updateBookmarkKeyboard(cb.Message, outboxID, exists, false)
+	d.answerCallback(cb.ID, "Kept the saved copy.", false)
 }
 
 // bookmarkForMessage snapshots visible text and source-topic metadata without

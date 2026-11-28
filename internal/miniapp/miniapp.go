@@ -6,10 +6,10 @@
 // checks who asks and renders them.
 //
 // Mini App API requests carry either Telegram-signed init data or the current
-// keyboard key. External bookmarks and HTML, video, and PDF previews instead
-// check the owner's Tailscale login and never accept the Mini App key in their
-// URLs. Keyboard-key Annotate sends additionally require the owner's verified
-// Tailscale login. The page shell itself holds no data.
+// keyboard key. External Bookmarks, Whole answers, and HTML, video, and PDF
+// previews instead check the owner's Tailscale login and never accept the Mini
+// App key in their URLs. Keyboard-key Annotate sends additionally require the
+// owner's verified Tailscale login. The page shell itself holds no data.
 package miniapp
 
 import (
@@ -73,7 +73,11 @@ type Screen struct {
 	Error string `json:"error,omitempty"`
 }
 
-const externalBookmarksHeader = "X-Rex-External-Bookmarks"
+const (
+	externalBookmarksHeader = "X-Rex-External-Bookmarks"
+	externalAnswerHeader    = "X-Rex-External-Answer"
+	telegramWebAppScript    = `<script src="https://telegram.org/js/telegram-web-app.js"></script>`
+)
 
 // maxSkew is how far in the future a signature's time may be (clocks differ).
 const maxSkew = 5 * time.Minute
@@ -173,7 +177,8 @@ func (s *Server) WithTailnetOnly(on bool) *Server {
 // Logins decides which Tailscale logins may open pages with the buttons'
 // key, so that in a shared tailnet another person's device cannot use a key
 // that leaked (the daemon keeps them). It also authorizes external bookmarks,
-// HTML, video, and PDF previews without putting the key in the URL. Used with WithTailnetOnly.
+// Whole answers, HTML, video, and PDF previews without putting the key in the URL.
+// Used with WithTailnetOnly.
 type Logins interface {
 	// Owner notes a login whose request carried the owner's own Telegram
 	// signature: that login is the owner's.
@@ -188,7 +193,7 @@ type Logins interface {
 }
 
 // WithLogins checks owner Tailscale identities for button-key requests and
-// external bookmarks, HTML, video, and PDF previews.
+// external bookmarks, Whole answers, HTML, video, and PDF previews.
 func (s *Server) WithLogins(l Logins) *Server {
 	s.logins = l
 	return s
@@ -268,17 +273,21 @@ var appHTML []byte
 //go:embed app.js
 var appJS []byte
 
-// xterm.js draws the live screen as a terminal (third_party/README.md).
+// xterm.js draws the live screen; Mermaid renders fenced diagrams
+// (third_party/README.md).
 var (
 	//go:embed third_party/xterm-5.5.0.js
 	xtermJS []byte
 	//go:embed third_party/xterm-5.5.0.css
 	xtermCSS []byte
+	//go:embed third_party/mermaid-12.0.0.min.js.gz
+	mermaidJS []byte
 )
 
-// Handler serves /app (the page shell), /app.js, the terminal library,
+// Handler serves /app (the page shell), /app.js, the terminal and diagram libraries,
 // /api/page?id=…, /api/screen?id=…, /api/files?id=…&path=…,
 // /external/bookmarks (owner-authenticated Bookmarks page),
+// /external/answer?id=… (owner-authenticated Whole answer page),
 // /external/file?id=…&path=… (owner-authenticated HTML, video, or PDF),
 // /api/changes?id=…&base=…[&path=…][&new=1], /api/bookmarks?id=…&topic=…&before=…,
 // GET and POST /api/bookmark?id=…&bookmark=…, and the control panel's /api/control?id=…,
@@ -288,11 +297,15 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
 		s.headers(w, "text/html; charset=utf-8")
-		if r.URL.Query().Get("from") == "external-bookmarks" {
+		external := r.URL.Query().Get("from") == "external-bookmarks" || r.URL.Query().Get("from") == "external-answer"
+		shell := appHTML
+		if external {
 			w.Header().Set("X-Frame-Options", "DENY")
-			w.Header().Set("Content-Security-Policy", w.Header().Get("Content-Security-Policy")+"; frame-ancestors 'none'")
+			policy := strings.Replace(w.Header().Get("Content-Security-Policy"), " https://telegram.org", "", 1)
+			w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
+			shell = bytes.Replace(appHTML, []byte(telegramWebAppScript), nil, 1)
 		}
-		_, _ = w.Write(appHTML)
+		_, _ = w.Write(shell)
 	})
 	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) {
 		s.headers(w, "text/javascript; charset=utf-8")
@@ -309,10 +322,17 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
 		_, _ = w.Write(xtermCSS)
 	})
+	mux.HandleFunc("GET /mermaid-12.0.0.min.js", func(w http.ResponseWriter, r *http.Request) {
+		s.headers(w, "text/javascript; charset=utf-8")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+		_, _ = w.Write(mermaidJS)
+	})
 	mux.HandleFunc("GET /api/page", s.page)
 	mux.HandleFunc("GET /api/screen", s.liveScreen)
 	mux.HandleFunc("GET /api/files", s.fileView)
 	mux.HandleFunc("GET /external/bookmarks", s.externalBookmarks)
+	mux.HandleFunc("GET /external/answer", s.externalAnswer)
 	mux.HandleFunc("GET /external/file", s.externalFile)
 	mux.HandleFunc("GET /api/changes", s.changesView)
 	mux.HandleFunc("GET /api/control", s.controlState)
@@ -374,15 +394,12 @@ func (s *Server) headers(w http.ResponseWriter, ctype string) {
 // in keyCanSendBoundMessage. It answers a refused request itself.
 func (s *Server) allowed(w http.ResponseWriter, r *http.Request) bool {
 	s.headers(w, "application/json")
-	if mode := r.Header.Get(externalBookmarksHeader); mode != "" {
-		if mode == "1" &&
-			r.Header.Get("X-Telegram-Init-Data") == "" &&
-			r.Header.Get("X-Rex-Key") == "" &&
-			s.externalBookmarksRequestOK(r) {
+	if hasExternalMode(r) {
+		if s.externalRequestOK(r) {
 			return true
 		}
-		s.noteRefusal("external bookmarks request from an unverified Tailscale login")
-		http.Error(w, `{"error":"Bookmarks open only on your own Tailscale account."}`, http.StatusForbidden)
+		s.noteRefusal("external page request from an unverified Tailscale login")
+		http.Error(w, `{"error":"External pages open only on your own Tailscale account."}`, http.StatusForbidden)
 		return false
 	}
 	if r.Header.Get("X-Telegram-Init-Data") == "" && r.Header.Get("X-Rex-Key") != "" {
@@ -492,6 +509,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	out["can_open_external_video"] = s.externalFileAvailable(p)
 	out["can_open_external_pdf"] = s.externalFileAvailable(p)
 	out["can_open_external_bookmarks"] = p.Kind == KindBookmarks && s.externalBookmarksAvailable(tailnetLogin(r))
+	out["can_open_external_answer"] = p.Kind == KindAnswer && s.externalAnswerAvailable(tailnetLogin(r))
 
 	if s.annot != nil && s.control != nil && (p.Kind == KindAnnotate || p.Kind == KindAnswer) && p.Thread > 0 && p.Conv > 0 {
 		out["can_send_notes"] = s.canSendBoundMessage(r)
@@ -593,8 +611,30 @@ func (s *Server) readFile(r *http.Request, root, rel, offeredFile string) (View,
 	return v, nil
 }
 
+func hasExternalMode(r *http.Request) bool {
+	return r.Header.Get(externalBookmarksHeader) != "" || r.Header.Get(externalAnswerHeader) != ""
+}
+
+func (s *Server) externalRequestOK(r *http.Request) bool {
+	if r.Header.Get("X-Telegram-Init-Data") != "" || r.Header.Get("X-Rex-Key") != "" {
+		return false
+	}
+	bookmarks, answer := r.Header.Get(externalBookmarksHeader), r.Header.Get(externalAnswerHeader)
+	if bookmarks == "1" && answer == "" {
+		return s.externalBookmarksRequestOK(r)
+	}
+	if answer == "1" && bookmarks == "" {
+		return s.externalAnswerRequestOK(r)
+	}
+	return false
+}
+
 func (s *Server) externalBookmarksAvailable(login string) bool {
 	return s.tailnet && s.bookmarks != nil && s.launch != nil && s.logins != nil && s.logins.OwnerLoginOK(login)
+}
+
+func (s *Server) externalAnswerAvailable(login string) bool {
+	return s.tailnet && s.logins != nil && s.logins.OwnerLoginOK(login)
 }
 
 func (s *Server) externalBookmarksRequestOK(r *http.Request) bool {
@@ -633,6 +673,35 @@ func (s *Server) externalBookmarks(w http.ResponseWriter, r *http.Request) {
 	}
 	s.headers(w, "text/html; charset=utf-8")
 	location := "/app?p=" + url.QueryEscape(launched.Page) + "&from=external-bookmarks"
+	http.Redirect(w, r, location, http.StatusSeeOther)
+}
+
+func (s *Server) externalAnswerRequestOK(r *http.Request) bool {
+	if r.Method != http.MethodGet || r.URL.Path != "/api/page" ||
+		!fromTailnet(r) || !s.externalAnswerAvailable(tailnetLogin(r)) {
+		return false
+	}
+	p, ok := s.load(r.URL.Query().Get("id"))
+	return ok && p.Kind == KindAnswer
+}
+
+// externalAnswer opens an existing Whole answer page for the verified owner.
+// The page ID is not a credential; every API read rechecks the Tailscale login.
+func (s *Server) externalAnswer(w http.ResponseWriter, r *http.Request) {
+	login := tailnetLogin(r)
+	if !fromTailnet(r) || !s.externalAnswerAvailable(login) {
+		s.noteRefusal("external answer from an unverified Tailscale login")
+		http.NotFound(w, r)
+		return
+	}
+	pageID := r.URL.Query().Get("id")
+	p, ok := s.load(pageID)
+	if !ok || p.Kind != KindAnswer {
+		http.NotFound(w, r)
+		return
+	}
+	s.headers(w, "text/html; charset=utf-8")
+	location := "/app?p=" + url.QueryEscape(pageID) + "&from=external-answer"
 	http.Redirect(w, r, location, http.StatusSeeOther)
 }
 

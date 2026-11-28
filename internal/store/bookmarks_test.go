@@ -197,6 +197,35 @@ func TestDeleteBookmarkIsChatScopedAndSafeToRepeat(t *testing.T) {
 	}
 }
 
+func TestDeleteBookmarkWithInboundIsChatAndMessageScopedAndAtMostOnce(t *testing.T) {
+	s := newStore(t)
+	bookmark := Bookmark{ChatID: 100, MessageID: 501, SourceTopicName: "Main chat", MessageDate: t0,
+		SavedAt: t0, Title: "saved", FullText: "saved", ContentKind: "text", ContentLabel: "Text"}
+	in := Inbound{UpdateID: 1, ChatID: 100, TGMessageID: 700, FromID: 5, Kind: "callback", Body: "bm:9:confirm", CreatedAt: t0}
+	if _, created, err := s.InsertBookmarkWithInbound(ctx, Inbound{UpdateID: 2, ChatID: 100, TGMessageID: 501, FromID: 5, Kind: "command", Body: "/bookmark", CreatedAt: t0}, bookmark); err != nil || !created {
+		t.Fatalf("setup bookmark: created=%v err=%v", created, err)
+	}
+	if exists, err := s.BookmarkExists(ctx, 100, 501); err != nil || !exists {
+		t.Fatalf("bookmark exists=%v err=%v, want true", exists, err)
+	}
+	in.TGMessageID = 501
+	if inserted, deleted, err := s.DeleteBookmarkWithInbound(ctx, in, 100, 501); err != nil || !inserted || !deleted {
+		t.Fatalf("first removal = inserted %v, deleted %v, err %v", inserted, deleted, err)
+	}
+	if inserted, deleted, err := s.DeleteBookmarkWithInbound(ctx, in, 100, 501); err != nil || inserted || deleted {
+		t.Fatalf("repeat removal = inserted %v, deleted %v, err %v", inserted, deleted, err)
+	}
+	if exists, err := s.BookmarkExists(ctx, 100, 501); err != nil || exists {
+		t.Fatalf("bookmark remains: exists=%v err=%v", exists, err)
+	}
+	if inserted, deleted, err := s.DeleteBookmarkWithInbound(ctx, Inbound{UpdateID: 3, ChatID: 100, TGMessageID: 501, FromID: 5, Kind: "callback", Body: "bm:9:confirm", CreatedAt: t0}, 100, 501); err != nil || !inserted || deleted {
+		t.Fatalf("stale removal = inserted %v, deleted %v, err %v; want true, false, nil", inserted, deleted, err)
+	}
+	if _, _, err := s.DeleteBookmarkWithInbound(ctx, Inbound{UpdateID: 4, ChatID: 100, TGMessageID: 502, CreatedAt: t0}, 100, 501); err == nil {
+		t.Fatal("mismatched callback message accepted")
+	}
+}
+
 func TestOutboxRowBySentMessage(t *testing.T) {
 	s := newStore(t)
 	th, _ := topic(t, s, 55)

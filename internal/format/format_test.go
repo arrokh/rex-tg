@@ -44,6 +44,7 @@ func TestRenderHTML(t *testing.T) {
 		{"nested ordered", "1. a\n   - b\n2. c", "1. a\n  • b\n2. c"},
 		{"fenced go", "```go\nfmt.Println(\"<x>\")\n```", "<pre><code class=\"language-go\">fmt.Println(\"&lt;x&gt;\")</code></pre>"},
 		{"fenced no lang", "```\nplain\n```", "<pre><code>plain</code></pre>"},
+		{"fenced Mermaid", "```mermaid\nflowchart TD\n  A[Start] --> B[Done]\n```", "<pre><code class=\"language-mermaid\">flowchart TD\n  A[Start] --&gt; B[Done]</code></pre>"},
 		{"tilde fence", "~~~sh\nls\n~~~", "<pre><code class=\"language-sh\">ls</code></pre>"},
 		{"indented code", "    a := 1\n    b := 2", "<pre><code>a := 1\nb := 2</code></pre>"},
 		{"unsafe lang", "```a\"b\nx\n```", "<pre><code>x</code></pre>"},

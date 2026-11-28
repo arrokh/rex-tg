@@ -431,7 +431,7 @@ func (s *Server) threadGone(chatID, threadID int64) bool {
 func (s *Server) wire(m *Message) telegram.Message {
 	out := telegram.Message{
 		MessageID: m.ID, MessageThreadID: m.ThreadID, IsTopicMessage: m.ThreadID != 0,
-		Chat: telegram.Chat{ID: m.ChatID, Type: "private"}, Date: time.Now().Unix(),
+		Chat: telegram.Chat{ID: m.ChatID, Type: "private"}, Date: time.Now().Unix(), ReplyMarkup: m.Markup,
 	}
 	if m.FromBot {
 		out.From = &telegram.User{ID: 1, IsBot: true, FirstName: "TestBot", Username: "test_bot"}

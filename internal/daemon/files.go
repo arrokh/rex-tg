@@ -57,7 +57,7 @@ func (d *daemon) fileOfferItem(th store.Thread, a turn.Post) (store.OutboxItem, 
 		return store.OutboxItem{}, false
 	}
 	home, _ := os.UserHomeDir()
-	paths := findFiles(a.Markdown, home, conv.CWD, exts)
+	paths := groupFileOfferPaths(findFiles(a.Markdown, home, conv.CWD, exts))
 	if len(paths) == 0 {
 		return store.OutboxItem{}, false
 	}
@@ -82,15 +82,42 @@ func (d *daemon) fileOfferItem(th store.Thread, a turn.Post) (store.OutboxItem, 
 		return store.OutboxItem{}, false
 	}
 	var sb strings.Builder
-	sb.WriteString("📎 <b>Files in this answer</b>. Open a preview or send a file as an attachment.")
-	for _, p := range paths {
-		sb.WriteString("\n• <code>" + esc(format.Truncate(d.tildePath(p), maxShownPath)) + "</code>")
-		if fi, err := os.Stat(p); err == nil {
-			sb.WriteString(" · " + sizeText(fi.Size()))
+	sb.WriteString("📎 <b>Files in this answer</b>\nOpen a preview or send a file as an attachment.")
+	lastDir := ""
+	for i, p := range paths {
+		dir := filepath.Dir(p)
+		if i == 0 || dir != lastDir {
+			sb.WriteString("\n\n<code>" + esc(format.Truncate(d.tildePath(dir), maxShownPath)) + "</code>\n\n")
+		} else {
+			sb.WriteString("\n\n")
 		}
+		sb.WriteString(strconv.Itoa(i+1) + ". <code>" + esc(format.Truncate(filepath.Base(p), maxShownPath)) + "</code>")
+		if fi, err := os.Stat(p); err == nil {
+			sb.WriteString("\n   " + sizeText(fi.Size()))
+		}
+		lastDir = dir
 	}
 	return store.OutboxItem{ThreadID: th.ID, Key: key, Kind: fileOfferKind, Silent: true,
 		Parts: []store.PartContent{{Content: sb.String(), Format: store.FormatHTML}}}, true
+}
+
+// groupFileOfferPaths keeps files from one directory together, preserving
+// the order in which each directory and its files first appeared.
+func groupFileOfferPaths(paths []string) []string {
+	groups := make(map[string][]string)
+	var dirs []string
+	for _, path := range paths {
+		dir := filepath.Dir(path)
+		if _, ok := groups[dir]; !ok {
+			dirs = append(dirs, dir)
+		}
+		groups[dir] = append(groups[dir], path)
+	}
+	grouped := make([]string, 0, len(paths))
+	for _, dir := range dirs {
+		grouped = append(grouped, groups[dir]...)
+	}
+	return grouped
 }
 
 // sizeText is a file size for people: "812 B", "14 KB", "3.2 MB".
@@ -130,15 +157,16 @@ func fileOfferMarkup(st *store.Store, base string) func(store.Part) *telegram.In
 			return nil
 		}
 		var rows [][]telegram.InlineKeyboardButton
-		for i, path := range o.Paths {
+		for i := range o.Paths {
+			number := strconv.Itoa(i + 1)
 			var row []telegram.InlineKeyboardButton
 			if strings.TrimSpace(base) != "" && i < len(o.Previews) && o.Previews[i] != "" {
 				row = append(row, telegram.InlineKeyboardButton{
-					Text: "👁 " + format.Truncate(filepath.Base(path), 32), WebApp: &telegram.WebAppInfo{URL: miniAppURL(base, o.Previews[i])},
+					Text: "👁 " + number, WebApp: &telegram.WebAppInfo{URL: miniAppURL(base, o.Previews[i])},
 				})
 			}
 			row = append(row, telegram.InlineKeyboardButton{
-				Text:         "📎 Attach " + format.Truncate(filepath.Base(path), 32),
+				Text:         "📎 " + number,
 				CallbackData: fmt.Sprintf("%s:%d:%d", fileOfferData, p.OutboxID, i),
 			})
 			rows = append(rows, row)

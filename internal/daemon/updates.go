@@ -222,10 +222,17 @@ func (d *daemon) onCallback(u telegram.Update) {
 		d.answerCallback(cb.ID, "", false)
 		return
 	}
-	if parts := strings.Split(cb.Data, ":"); len(parts) == 2 && parts[0] == bookmarkCallback {
+	parts := strings.Split(cb.Data, ":")
+	if len(parts) >= 2 && parts[0] == bookmarkCallback {
 		if id, err := strconv.ParseInt(parts[1], 10, 64); err == nil && id > 0 {
-			d.bookmarkButton(u, cb, id)
-			return
+			switch {
+			case len(parts) == 2:
+				d.bookmarkButton(u, cb, id)
+				return
+			case len(parts) == 3 && parts[2] == bookmarkConfirmAction:
+				d.bookmarkRemoveConfirm(u, cb, id)
+				return
+			}
 		}
 	}
 	ok, err := d.st.InsertInbound(d.ctx, store.Inbound{
@@ -241,7 +248,6 @@ func (d *daemon) onCallback(u telegram.Update) {
 	if !ok {
 		return // answered before the restart
 	}
-	parts := strings.Split(cb.Data, ":")
 	arg := func(i int) (int64, bool) {
 		if i >= len(parts) {
 			return 0, false
@@ -336,6 +342,19 @@ func (d *daemon) onCallback(u telegram.Update) {
 		if len(parts) == 3 {
 			d.fileOfferButton(cb, parts)
 			return
+		}
+	case bookmarkCallback:
+		if len(parts) == 3 {
+			if id, ok := arg(1); ok && id > 0 {
+				switch parts[2] {
+				case bookmarkRemoveAction:
+					d.bookmarkRemovePrompt(cb, id)
+					return
+				case bookmarkCancelAction:
+					d.bookmarkRemoveCancel(cb, id)
+					return
+				}
+			}
 		}
 	case "cf":
 		d.controlButton(u.UpdateID, cb, parts[1:])

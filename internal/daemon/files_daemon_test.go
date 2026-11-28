@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,8 +34,8 @@ func TestFileOfferSendsAFileOnlyOnTap(t *testing.T) {
 	if offer.ID < answer.ID || !offer.Silent || offer.Markup == nil || len(offer.Markup.InlineKeyboard) != 2 {
 		t.Fatalf("offer %+v, answer %d: want a silent offer with 2 buttons after the answer", offer, answer.ID)
 	}
-	if got := offer.Markup.InlineKeyboard[0][0].Text; !strings.Contains(got, "Attach report.pdf") {
-		t.Errorf("file action label = %q, want explicit attachment fallback", got)
+	if got := offer.Markup.InlineKeyboard[0][0].Text; got != "📎 1" {
+		t.Errorf("file action label = %q, want the numbered attachment button", got)
 	}
 	documents := func(name string) []tgtest.Message {
 		var out []tgtest.Message
@@ -47,9 +48,9 @@ func TestFileOfferSendsAFileOnlyOnTap(t *testing.T) {
 	}
 	e.never("an upload before a tap", 300*time.Millisecond, func() bool { return len(documents("report.pdf"))+len(documents("data.csv")) > 0 })
 
-	e.pressButton(offer, buttonData(offer, "report.pdf"))
+	e.pressButton(offer, buttonData(offer, "📎 1"))
 	e.waitFor("the PDF", func() bool { return len(documents("report.pdf")) == 1 })
-	e.pressButton(offer, buttonData(offer, "report.pdf"))
+	e.pressButton(offer, buttonData(offer, "📎 1"))
 	e.waitFor("the second tap's answer", func() bool {
 		for _, s := range e.callbackTexts() {
 			if strings.Contains(s, "sent already") {
@@ -77,7 +78,7 @@ func TestFileOfferSendsAFileOnlyOnTap(t *testing.T) {
 	if err := os.Symlink(hidden, csv); err != nil {
 		t.Fatal(err)
 	}
-	e.pressButton(offer, buttonData(offer, "data.csv"))
+	e.pressButton(offer, buttonData(offer, "📎 2"))
 	e.waitFor("the refusal", func() bool {
 		for _, s := range e.callbackTexts() {
 			if strings.Contains(s, "not in a place rex-tg sends files from") {
@@ -89,6 +90,44 @@ func TestFileOfferSendsAFileOnlyOnTap(t *testing.T) {
 	e.never("an upload of the linked file", 300*time.Millisecond, func() bool {
 		return len(documents("data.csv"))+len(documents("keys.csv")) > 0
 	})
+}
+
+func TestFileOfferGroupsDirectoriesAndNumbersFiles(t *testing.T) {
+	e, p, thread := piTopicCfg(t, "pi-file-groups", func(e *env) {
+		e.cfg.Display.SendFiles = []string{"pdf", "md", "html"}
+	})
+	root := t.TempDir()
+	remote := filepath.Join(root, "applications", "remote-people")
+	pdf := filepath.Join(remote, "[Resume] Noor Octavian Anwar-Full Stack Engineer Remote People.pdf")
+	project := filepath.Join(root, "PROJECTS.md")
+	html := filepath.Join(remote, "0-hr-interview.html")
+	for _, file := range []struct {
+		path string
+		data string
+	}{{pdf, "pdf"}, {project, "docs!"}, {html, "html!!!"}} {
+		if err := os.MkdirAll(filepath.Dir(file.path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file.path, []byte(file.data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.User("show these files")
+	p.Final("Files: `" + pdf + "`, " + project + ", " + html)
+	offer := e.waitText(thread, "Files in this answer")
+	want := "<code>" + remote + "</code>\n\n1. <code>" + filepath.Base(pdf) + "</code>\n   3 B\n\n2. <code>" + filepath.Base(html) + "</code>\n   7 B\n\n<code>" + root + "</code>\n\n3. <code>PROJECTS.md</code>\n   5 B"
+	if !strings.Contains(offer.Text, want) {
+		t.Fatalf("grouped file offer = %q, want grouped names, blank lines, and sizes on the next line containing %q", offer.Text, want)
+	}
+	if offer.Markup == nil || len(offer.Markup.InlineKeyboard) != 3 {
+		t.Fatalf("file buttons = %+v, want one numbered row per file", offer.Markup)
+	}
+	for i, row := range offer.Markup.InlineKeyboard {
+		want := "📎 " + strconv.Itoa(i+1)
+		if len(row) != 1 || row[0].Text != want {
+			t.Errorf("file button row %d = %+v, want %q", i+1, row, want)
+		}
+	}
 }
 
 // A file offer with the Mini App enabled has an authenticated, scoped preview
@@ -129,7 +168,7 @@ func TestFileOfferIncludesMiniAppPreviewAndAttachmentFallback(t *testing.T) {
 				}
 				pageID = u.Query().Get("p")
 			}
-			if button.CallbackData != "" && strings.Contains(button.Text, "Attach summary.md") {
+			if button.CallbackData != "" && button.Text == "📎 1" {
 				attach = true
 			}
 		}
