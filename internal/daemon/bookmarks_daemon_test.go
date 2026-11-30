@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -88,17 +89,22 @@ func TestBookmarkReplyKeepsMainChatSourceFromTopic(t *testing.T) {
 	}
 }
 
-func TestBookmarkButtonStoresWholeRedactedAnswer(t *testing.T) {
+func TestLegacyBookmarkCallbackSavesFullAnswerAndRemovesControls(t *testing.T) {
 	e, p, thread := piTopicCfg(t, "pi-bookmark-answer", func(*env) {})
 	answer := "# Plan\n\nThe complete **answer** remains available.\n\nLast detail."
 	p.User("write a plan")
 	time.Sleep(10 * time.Millisecond)
 	p.Final(answer)
 	message := e.waitText(thread, "The complete")
-	data := buttonData(message, "Bookmark")
-	if !strings.HasPrefix(data, "bm:") {
-		t.Fatalf("answer has no Bookmark callback: %+v", message.Markup)
+	if buttonData(message, "Bookmark") != "" {
+		t.Fatalf("new answer still has a Bookmark button: %+v", message.Markup)
 	}
+	threadID := storeThreadID(t, e)
+	row, found, err := e.peek().OutboxRowBySentMessage(context.Background(), threadID, message.ID)
+	if err != nil || !found {
+		t.Fatalf("answer outbox row: found=%v err=%v", found, err)
+	}
+	data := fmt.Sprintf("bm:%d", row.ID) // simulate a callback from a message sent by an older release
 	e.pressButton(message, data)
 	e.waitFor("saved answer callback", func() bool {
 		for _, text := range e.callbackTexts() {
@@ -108,57 +114,22 @@ func TestBookmarkButtonStoresWholeRedactedAnswer(t *testing.T) {
 		}
 		return false
 	})
-	e.waitFor("remove action beside Bookmark", func() bool {
-		current, ok := e.message(message.ID)
-		return ok && strings.HasSuffix(buttonData(current, "Remove"), ":remove")
-	})
-	e.pressButton(message, data)
-	e.waitFor("duplicate bookmark callback", func() bool {
-		texts := e.callbackTexts()
-		return len(texts) >= 2 && texts[len(texts)-1] == "Already in Bookmarks."
-	})
-
-	current, ok := e.message(message.ID)
-	if !ok || buttonData(current, "Bookmark") != data || !strings.HasSuffix(buttonData(current, "Remove"), ":remove") {
-		t.Fatalf("saved answer keyboard = %+v, want Save and Remove actions", current.Markup)
-	}
-	removeData := buttonData(current, "Remove")
-	e.pressButton(current, removeData)
-	var confirmData string
-	e.waitFor("remove confirmation buttons", func() bool {
-		current, ok = e.message(message.ID)
-		confirmData = buttonData(current, "Remove saved copy")
-		return ok && strings.HasSuffix(confirmData, ":confirm") && strings.HasSuffix(buttonData(current, "Keep"), ":cancel")
-	})
 	st := e.peek()
 	rows, err := st.ListBookmarks(context.Background(), chatID, nil, 0, 10)
 	if err != nil || len(rows) != 1 {
-		t.Fatalf("bookmark was removed before confirmation: rows=%+v err=%v", rows, err)
+		t.Fatalf("bookmarks = %+v, err=%v", rows, err)
 	}
 	b := rows[0]
 	if b.MessageID != message.ID || b.MessageThreadID != thread || b.FullText != answer || b.TextFormat != store.BookmarkTextMarkdown {
 		t.Fatalf("full answer bookmark = %+v", b)
 	}
-	e.pressButton(current, confirmData)
-	e.waitFor("confirmed bookmark removal", func() bool {
-		texts := e.callbackTexts()
-		return len(texts) >= 3 && texts[len(texts)-1] == "Saved copy removed."
+	e.waitFor("legacy controls removed", func() bool {
+		current, ok := e.message(message.ID)
+		return ok && buttonData(current, "Bookmark") == "" && buttonData(current, "Remove") == ""
 	})
-	e.waitFor("remove action cleared", func() bool {
-		current, ok = e.message(message.ID)
-		return ok && buttonData(current, "Bookmark") == data && buttonData(current, "Remove") == ""
-	})
-	if deleted, ok := e.message(message.ID); !ok || deleted.Deleted || !strings.Contains(deleted.Text, "The complete") {
-		t.Fatalf("bookmark removal changed the Telegram message: %+v", deleted)
-	}
-
-	rows, err = st.ListBookmarks(context.Background(), chatID, nil, 0, 10)
-	if err != nil || len(rows) != 0 {
-		t.Fatalf("confirmed remove left bookmarks %+v, err=%v", rows, err)
-	}
 }
 
-func TestBookmarkCommandAddsRemoveActionToAnswer(t *testing.T) {
+func TestBookmarkCommandDoesNotAddInlineAction(t *testing.T) {
 	e, p, thread := piTopicCfg(t, "pi-bookmark-command-answer", func(*env) {})
 	p.User("write an answer")
 	time.Sleep(10 * time.Millisecond)
@@ -166,19 +137,24 @@ func TestBookmarkCommandAddsRemoveActionToAnswer(t *testing.T) {
 	message := e.waitText(thread, "Save this answer")
 	e.tg.PushReply(chatID, thread, ownerID, message.ID, "", "/bookmark")
 	e.waitText(thread, "Saved to Bookmarks")
-	e.waitFor("answer remove action", func() bool {
-		current, ok := e.message(message.ID)
-		return ok && strings.HasSuffix(buttonData(current, "Remove"), ":remove")
-	})
+	current, ok := e.message(message.ID)
+	if !ok || buttonData(current, "Bookmark") != "" || buttonData(current, "Remove") != "" {
+		t.Fatalf("/bookmark added chat controls: %+v", current.Markup)
+	}
 }
 
-func TestBookmarkRemovalCanBeCancelled(t *testing.T) {
+func TestLegacyBookmarkRemovalCanBeCancelledWithoutRestoringControls(t *testing.T) {
 	e, p, thread := piTopicCfg(t, "pi-bookmark-cancel", func(*env) {})
 	p.User("write an answer")
 	time.Sleep(10 * time.Millisecond)
 	p.Final("Keep this saved copy.")
 	message := e.waitText(thread, "Keep this saved copy")
-	data := buttonData(message, "Bookmark")
+	threadID := storeThreadID(t, e)
+	row, found, err := e.peek().OutboxRowBySentMessage(context.Background(), threadID, message.ID)
+	if err != nil || !found {
+		t.Fatalf("answer outbox row: found=%v err=%v", found, err)
+	}
+	data := fmt.Sprintf("bm:%d", row.ID)
 	e.pressButton(message, data)
 	e.waitFor("saved answer", func() bool {
 		for _, text := range e.callbackTexts() {
@@ -188,12 +164,8 @@ func TestBookmarkRemovalCanBeCancelled(t *testing.T) {
 		}
 		return false
 	})
-	e.waitFor("remove action", func() bool {
-		current, ok := e.message(message.ID)
-		return ok && strings.HasSuffix(buttonData(current, "Remove"), ":remove")
-	})
 	current, _ := e.message(message.ID)
-	e.pressButton(current, buttonData(current, "Remove"))
+	e.pressButton(current, fmt.Sprintf("bm:%d:remove", row.ID))
 	var cancelData string
 	e.waitFor("confirmation cancel action", func() bool {
 		current, _ = e.message(message.ID)
@@ -205,9 +177,9 @@ func TestBookmarkRemovalCanBeCancelled(t *testing.T) {
 		texts := e.callbackTexts()
 		return len(texts) >= 3 && texts[len(texts)-1] == "Kept the saved copy."
 	})
-	e.waitFor("remove action restored", func() bool {
+	e.waitFor("legacy controls removed", func() bool {
 		current, _ = e.message(message.ID)
-		return strings.HasSuffix(buttonData(current, "Remove"), ":remove")
+		return buttonData(current, "Bookmark") == "" && buttonData(current, "Remove") == ""
 	})
 	rows, err := e.peek().ListBookmarks(context.Background(), chatID, nil, 0, 10)
 	if err != nil || len(rows) != 1 || rows[0].FullText != "Keep this saved copy." {

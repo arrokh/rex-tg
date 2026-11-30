@@ -460,7 +460,14 @@
   body.annot { padding-bottom: calc(92px + max(env(safe-area-inset-bottom, 0px), var(--sai-bottom, 0px))); }
   .alist { display: flex; flex-direction: column; gap: 12px; }
   .ans-card { border-radius: 12px; background: var(--code); padding: 6px 12px 10px; min-width: 0; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hint) 14%, transparent); }
-  .ans-head { display: flex; align-items: center; padding: 6px 0 2px; font-size: 0.75rem; font-weight: 600; color: var(--hint); font-variant-numeric: tabular-nums; }
+  .ans-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 0; font-size: 0.75rem; font-weight: 600; color: var(--hint); font-variant-numeric: tabular-nums; }
+  .ans-at { flex: 1; min-width: 0; }
+  .ans-bookmark { flex: none; width: 44px; height: 44px; border-radius: 50%; background: transparent; color: var(--link); box-shadow: none; }
+  .ans-bookmark svg { display: block; width: 20px; height: 20px; }
+  .ans-bookmark:not(:disabled):hover { background: color-mix(in srgb, var(--link) 12%, transparent); }
+  .ans-bookmark.saved { color: var(--ok); }
+  .ans-bookmark.pending { opacity: 0.6; }
+  .ans-bookmark:disabled { cursor: default; }
   .ans { min-width: 0; -webkit-touch-callout: default; }
   .answer-browser-action { display: flex; justify-content: flex-end; margin: 0 0 12px; }
   .ans [data-bk] { position: relative; border-radius: 6px; cursor: pointer; -webkit-tap-highlight-color: color-mix(in srgb, var(--btn) 25%, transparent); }
@@ -493,6 +500,8 @@
   }
   .abar[hidden] { display: none; }
   .abar .btn { min-height: 46px; min-width: 120px; font-size: 16px; }
+  .abar .review-keys { display: none; margin-left: 8px; padding-left: 8px; border-left: 1px solid color-mix(in srgb, var(--btn-fg) 45%, transparent); font: 500 0.75rem/1 -apple-system, system-ui, sans-serif; opacity: 0.85; }
+  @media (hover: hover) and (pointer: fine) { .abar .review-keys { display: inline; } }
   .acount { font-weight: 600; font-variant-numeric: tabular-nums; }
   .selpill {
     position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(96px + max(env(safe-area-inset-bottom, 0px), var(--sai-bottom, 0px))); z-index: 11; min-height: 44px; padding: 0 18px;

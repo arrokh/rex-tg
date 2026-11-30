@@ -2903,6 +2903,9 @@
     var count = el("span", "acount", "");
     count.setAttribute("aria-live", "polite");
     var review = button("Review", "btn primary");
+    var reviewKeys = el("kbd", "review-keys", "⇧⌘↵");
+    reviewKeys.setAttribute("aria-hidden", "true");
+    review.appendChild(reviewKeys);
     bar.appendChild(count);
     bar.appendChild(review);
     document.body.appendChild(bar);
@@ -2911,7 +2914,6 @@
     document.body.appendChild(pill);
 
     var blocks = {};   // by note id: the elements of the loaded answers
-    var items = {};    // by answer id: { at }
     var oldest = 0, more = true, loading = false, failed = "", firstLoad = true, titleChecked = false;
 
     function syncBar() {
@@ -3265,7 +3267,16 @@
         setTimeout(function () { try { mta.focus(); } catch (e) { /* none */ } }, 30);
       }, function () { reviewClose = null; });
     }
+    review.setAttribute("aria-keyshortcuts", "Meta+Shift+Enter Control+Shift+Enter");
     review.addEventListener("click", reviewSheet);
+    document.addEventListener("keydown", function (ev) {
+      if (externalAnswerMode || ev.defaultPrevented || ev.isComposing || ev.key !== "Enter" || !ev.shiftKey || !(ev.metaKey || ev.ctrlKey) || ev.altKey) { return; }
+      if (document.querySelector(".scrim")) { return; }
+      var target = ev.target;
+      if (target.closest && target.closest("input,textarea,select,[contenteditable]:not([contenteditable='false'])")) { return; }
+      ev.preventDefault();
+      review.click();
+    });
 
     // The server advertises direct sending only when this page has a current
     // signed identity or a key paired with the owner's Tailscale login.
@@ -3375,6 +3386,7 @@
         var nid = it.id + ":" + ord;
         e.setAttribute("data-bk", nid);
         e.setAttribute("tabindex", "0");
+        e.setAttribute("aria-keyshortcuts", "ArrowDown ArrowUp j k Enter Space");
         e._bk = { id: nid, item: it.id, at: it.at, ord: ord, quote: q };
         e._bkRegistry = blocks;
         (blocks[nid] = blocks[nid] || []).push(e);
@@ -3391,16 +3403,68 @@
       return null;
     }
 
+    page.addEventListener("keydown", function (ev) {
+      if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) { return; }
+      var key = ev.key.toLowerCase();
+      var direction = key === "arrowdown" || key === "j" ? 1 : key === "arrowup" || key === "k" ? -1 : 0;
+      if (!direction || (ev.shiftKey && key.indexOf("arrow") === 0)) { return; }
+      if (ev.target.closest && ev.target.closest("a,button,input,textarea,select,[contenteditable]:not([contenteditable='false'])")) { return; }
+      var current = blockOf(ev.target, page);
+      if (!current) { return; }
+      var targets = page.querySelectorAll(".ans [data-bk]");
+      var index = Array.prototype.indexOf.call(targets, current);
+      var next = index < 0 ? null : targets[index + direction];
+      if (!next) { return; }
+      ev.preventDefault();
+      next.focus();
+    });
+
     function openBlock(e) {
       var b = e._bk;
       noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote });
     }
 
+    var bookmarkIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.75 3.75h10.5A1.75 1.75 0 0 1 19 5.5V21l-7-4.25L5 21V5.5a1.75 1.75 0 0 1 1.75-1.75Z"/></svg>';
+    var savedBookmarkIcon = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.75 3.75h10.5A1.75 1.75 0 0 1 19 5.5V21l-7-4.25L5 21V5.5a1.75 1.75 0 0 1 1.75-1.75Z"/></svg>';
+
+    function setBookmarkButton(item, control, saving) {
+      control.innerHTML = item.bookmarked ? savedBookmarkIcon : bookmarkIcon;
+      control.classList.toggle("saved", !!item.bookmarked);
+      control.classList.toggle("pending", !!saving);
+      control.disabled = !!item.bookmarked || !!saving;
+      var label = saving ? "Saving answer to Bookmarks" : item.bookmarked ? "Answer saved to Bookmarks" : "Save full answer to Bookmarks";
+      control.setAttribute("aria-label", label);
+      control.title = label;
+      if (saving) { control.setAttribute("aria-busy", "true"); }
+      else { control.removeAttribute("aria-busy"); }
+    }
+
+    function saveAnswerBookmark(item, control) {
+      if (control.disabled || !item.bookmarkable) { return; }
+      setBookmarkButton(item, control, true);
+      api("api/annotate/bookmark?id=" + encodeURIComponent(id), { answer: item.id })
+        .then(function (r) {
+          if (!r.bookmarked) { throw new Error("This answer is no longer available to save."); }
+          item.bookmarked = true;
+          setBookmarkButton(item, control, false);
+          toast({ ok: true, message: r.created ? "Answer saved to Bookmarks." : "This answer is already in Bookmarks." });
+        })
+        .catch(function (e) {
+          setBookmarkButton(item, control, false);
+          toast({ ok: false, message: e.message || "Could not save this answer. Try again." });
+        });
+    }
+
     function card(it) {
-      items[it.id] = it;
       var c = el("article", "ans-card");
       var h = el("div", "ans-head");
       h.appendChild(el("span", "ans-at", it.at));
+      if (!externalAnswerMode && pg && pg.kind === "annotate" && it.bookmarkable) {
+        var saveAnswer = button("", "ibtn ans-bookmark");
+        setBookmarkButton(it, saveAnswer, false);
+        saveAnswer.addEventListener("click", function () { saveAnswerBookmark(it, saveAnswer); });
+        h.appendChild(saveAnswer);
+      }
       c.appendChild(h);
       var body = el("div", "ans content");
       body.innerHTML = it.html; // rendered and escaped by rex-tg
@@ -3423,6 +3487,7 @@
         if (b) { openBlock(b); }
       });
       body.addEventListener("keydown", function (ev) {
+        if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) { return; }
         if (ev.key !== "Enter" && ev.key !== " ") { return; }
         if (ev.target._bk) { ev.preventDefault(); openBlock(ev.target); }
       });
@@ -3532,7 +3597,6 @@
 
     if (whole) {
       var one = { id: 1, at: (pg && pg.at) || "" };
-      items[one.id] = one;
       page.className = "ans";
       clearRepeatedPageTitle(pg && pg.title, page.textContent, true);
       if (canOpenExternalAnswer && !externalAnswerMode) {

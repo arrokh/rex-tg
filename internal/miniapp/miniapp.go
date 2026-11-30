@@ -8,8 +8,9 @@
 // Mini App API requests carry either Telegram-signed init data or the current
 // keyboard key. External Bookmarks, Whole answers, and HTML, video, and PDF
 // previews instead check the owner's Tailscale login and never accept the Mini
-// App key in their URLs. Keyboard-key Annotate sends additionally require the
-// owner's verified Tailscale login. The page shell itself holds no data.
+// App key in their URLs. Keyboard-key Annotate sends and bookmark writes
+// additionally require the owner's verified Tailscale login. The page shell
+// itself holds no data.
 package miniapp
 
 import (
@@ -152,7 +153,8 @@ func (s *Server) WithChanges(on func() bool, redact func(string) string, turn fu
 
 // WithLaunch turns on the keyboard buttons' pages (launch.go). keyOK checks
 // the key that a button's address carries; it authorizes reads and validated
-// control-panel actions. Annotate sends require a verified owner Tailscale login.
+// control-panel actions. Annotate sends and answer bookmarks require a verified
+// owner Tailscale login.
 func (s *Server) WithLaunch(l Launcher, keyOK func(string) bool) *Server {
 	s.launch, s.keyOK = l, keyOK
 	return s
@@ -292,7 +294,8 @@ var (
 // /api/changes?id=…&base=…[&path=…][&new=1], /api/bookmarks?id=…&topic=…&before=…,
 // GET and POST /api/bookmark?id=…&bookmark=…, and the control panel's /api/control?id=…,
 // /api/control/folders?id=…&path=…[&hidden=1], POST /api/control/do?id=…,
-// /api/templates?id=…, and /api/templates/send?id=…
+// /api/templates?id=…, /api/templates/send?id=…, and
+// POST /api/annotate/bookmark?id=…
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
@@ -342,6 +345,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/config/do", s.configDo)
 	mux.HandleFunc("GET /api/launch", s.launchPage)
 	mux.HandleFunc("GET /api/annotate", s.annotateList)
+	mux.HandleFunc("POST /api/annotate/bookmark", s.annotateBookmark)
 	mux.HandleFunc("POST /api/annotate/draft", s.annotateDraft)
 	mux.HandleFunc("POST /api/annotate/send", s.annotateSend)
 	mux.HandleFunc("GET /api/bookmarks", s.bookmarksList)

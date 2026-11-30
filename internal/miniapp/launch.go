@@ -57,10 +57,12 @@ type Launcher interface {
 
 // AnswerItem is one answer of the agent on the Annotate page.
 type AnswerItem struct {
-	ID       int64 // its outbox id
-	At       time.Time
-	Markdown string // the answer as Markdown, or as plain text when Plain
-	Plain    bool
+	ID           int64 // its outbox id
+	At           time.Time
+	Markdown     string // the answer as Markdown, or as plain text when Plain
+	Plain        bool
+	Bookmarkable bool // a sent answer part exists in the owner's chat
+	Bookmarked   bool
 }
 
 // Annotations is the daemon's side of the Annotate page.
@@ -70,6 +72,9 @@ type Annotations interface {
 	// newest), and whether there are older ones. Other sessions' answers
 	// never show.
 	Answers(ctx context.Context, thread, conv, before int64, n int) (items []AnswerItem, more bool, err error)
+	// BookmarkAnswer saves the full snapshot of an answer from this topic and
+	// session. An unavailable or out-of-scope answer returns Saved=false.
+	BookmarkAnswer(ctx context.Context, thread, conv, answer int64) (AnswerBookmarkResult, error)
 	// SaveDraft stores notes for legacy keyboard pages that send them through
 	// Telegram (sendData). A draft alone sends nothing; current pages use the
 	// page-bound, Tailscale-authenticated send action.

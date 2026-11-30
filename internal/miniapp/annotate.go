@@ -35,9 +35,17 @@ type AnnotateList struct {
 
 // AnnotateItem is one answer, rendered.
 type AnnotateItem struct {
-	ID   int64  `json:"id"`
-	At   string `json:"at"` // "Jan 2 15:04"
-	HTML string `json:"html"`
+	ID           int64  `json:"id"`
+	At           string `json:"at"` // "Jan 2 15:04"
+	HTML         string `json:"html"`
+	Bookmarkable bool   `json:"bookmarkable"`
+	Bookmarked   bool   `json:"bookmarked"`
+}
+
+// AnswerBookmarkResult is the result of saving an Annotate answer.
+type AnswerBookmarkResult struct {
+	Saved   bool `json:"bookmarked"`
+	Created bool `json:"created"`
 }
 
 // launchPage answers a keyboard button: the page to open (launch.go).
@@ -104,7 +112,10 @@ func (s *Server) annotateList(w http.ResponseWriter, r *http.Request) {
 		} else {
 			body = RenderAnswer(it.Markdown)
 		}
-		out.Items = append(out.Items, AnnotateItem{ID: it.ID, At: it.At.Local().Format("Jan 2 15:04"), HTML: body})
+		out.Items = append(out.Items, AnnotateItem{
+			ID: it.ID, At: it.At.Local().Format("Jan 2 15:04"), HTML: body,
+			Bookmarkable: it.Bookmarkable, Bookmarked: it.Bookmarked,
+		})
 	}
 	_ = json.NewEncoder(w).Encode(out)
 }
@@ -150,6 +161,55 @@ func (s *Server) annotateDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"draft": id})
+}
+
+// annotateBookmark saves one answer's complete snapshot to global Bookmarks.
+// A signed page needs fresh Telegram init data; a keyboard page needs the
+// owner's verified Tailscale login.
+func (s *Server) annotateBookmark(w http.ResponseWriter, r *http.Request) {
+	if !s.allowed(w, r) {
+		return
+	}
+	if !s.canSendBoundMessage(r) {
+		http.Error(w, `{"error":"Saving bookmarks requires fresh Telegram data, or a verified owner Tailscale login for keyboard launches."}`, http.StatusForbidden)
+		return
+	}
+	p, ok := s.loadKind(w, r, KindAnnotate)
+	if !ok {
+		return
+	}
+	if p.Thread <= 0 || p.Conv <= 0 || s.annot == nil {
+		http.Error(w, `{"error":"This Annotate page cannot save answers."}`, http.StatusBadRequest)
+		return
+	}
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		http.Error(w, `{"error":"Send JSON."}`, http.StatusUnsupportedMediaType)
+		return
+	}
+	var body struct {
+		Answer int64 `json:"answer"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		http.Error(w, `{"error":"This answer bookmark is not valid."}`, http.StatusBadRequest)
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF || body.Answer <= 0 {
+		http.Error(w, `{"error":"This answer bookmark is not valid."}`, http.StatusBadRequest)
+		return
+	}
+	result, err := s.annot.BookmarkAnswer(r.Context(), p.Thread, p.Conv, body.Answer)
+	if err != nil {
+		http.Error(w, `{"error":"Could not save this answer. Try again."}`, http.StatusServiceUnavailable)
+		return
+	}
+	if !result.Saved {
+		http.Error(w, `{"error":"This answer is no longer available to save."}`, http.StatusNotFound)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(result)
 }
 
 // annotateSend sends the notes of an Annotate or answer page to its topic's

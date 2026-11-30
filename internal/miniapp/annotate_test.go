@@ -28,15 +28,29 @@ func (f *fakeLauncher) Launch(_ context.Context, view string, thread int64) Laun
 type fakeAnnotations struct {
 	before, conv int64
 	drafts       map[int64]string
+	bookmarks    map[int64]bool
+	bookmarkCall [][3]int64
 }
 
 func (f *fakeAnnotations) Answers(_ context.Context, thread, conv, before int64, n int) ([]AnswerItem, bool, error) {
 	f.before, f.conv = before, conv
 	at := time.Date(2026, 11, 16, 10, 20, 0, 0, time.Local)
 	return []AnswerItem{
-		{ID: 12, At: at, Markdown: "All **done**."},
-		{ID: 9, At: at.Add(-time.Hour), Markdown: "a <b>tag</b>\nnext line\n\nnew paragraph", Plain: true},
+		{ID: 12, At: at, Markdown: "All **done**.", Bookmarkable: true},
+		{ID: 9, At: at.Add(-time.Hour), Markdown: "a <b>tag</b>\nnext line\n\nnew paragraph", Plain: true, Bookmarkable: true, Bookmarked: true},
 	}, true, nil
+}
+
+func (f *fakeAnnotations) BookmarkAnswer(_ context.Context, thread, conv, answer int64) (AnswerBookmarkResult, error) {
+	f.bookmarkCall = append(f.bookmarkCall, [3]int64{thread, conv, answer})
+	if f.bookmarks == nil {
+		f.bookmarks = map[int64]bool{}
+	}
+	if f.bookmarks[answer] {
+		return AnswerBookmarkResult{Saved: true}, nil
+	}
+	f.bookmarks[answer] = true
+	return AnswerBookmarkResult{Saved: true, Created: true}, nil
 }
 
 func (f *fakeAnnotations) SaveDraft(_ context.Context, thread, conv int64, text string) (string, error) {
@@ -223,8 +237,11 @@ func TestAnnotate(t *testing.T) {
 	}
 	items := body["items"].([]any)
 	first, second := items[0].(map[string]any), items[1].(map[string]any)
-	if first["id"] != float64(12) || first["at"] != "Nov 16 10:20" || !strings.Contains(first["html"].(string), "<strong>done</strong>") {
+	if first["id"] != float64(12) || first["at"] != "Nov 16 10:20" || !strings.Contains(first["html"].(string), "<strong>done</strong>") || first["bookmarkable"] != true || first["bookmarked"] != false {
 		t.Errorf("markdown item: %v", first)
+	}
+	if second["bookmarked"] != true {
+		t.Errorf("saved state missing from item: %v", second)
 	}
 	if h := second["html"].(string); !strings.Contains(h, "a &lt;b&gt;tag&lt;/b&gt;<br>next line</p>") || !strings.Contains(h, "<p>new paragraph</p>") {
 		t.Errorf("plain item: %q", h)
@@ -243,6 +260,95 @@ func TestAnnotate(t *testing.T) {
 		}
 	}
 	if code, _ := c.do("POST", "/api/annotate/draft?id=an1", key, `{"text":"x"}`); code != http.StatusUnsupportedMediaType {
+		t.Errorf("not JSON: %d", code)
+	}
+}
+
+func TestAnnotateKeyboardNavigationAndReviewShortcut(t *testing.T) {
+	js := string(appJS)
+	for _, want := range []string{
+		`page.addEventListener("keydown", function (ev) {`,
+		`var targets = page.querySelectorAll(".ans [data-bk]");`,
+		`key === "arrowdown" || key === "j"`,
+		`key === "arrowup" || key === "k"`,
+		`next.focus();`,
+		`e.setAttribute("aria-keyshortcuts", "ArrowDown ArrowUp j k Enter Space");`,
+		`review.setAttribute("aria-keyshortcuts", "Meta+Shift+Enter Control+Shift+Enter");`,
+		`var reviewKeys = el("kbd", "review-keys", "⇧⌘↵");`,
+		`reviewKeys.setAttribute("aria-hidden", "true");`,
+		`if (document.querySelector(".scrim")) { return; }`,
+		`review.click();`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks Annotate keyboard behavior %q", want)
+		}
+	}
+}
+
+func TestAnnotateBookmarkButtonUsesSavedStateAndBoundAction(t *testing.T) {
+	js, html := string(appJS), string(appHTML)
+	for _, want := range []string{
+		`pg.kind === "annotate" && it.bookmarkable`,
+		`button("", "ibtn ans-bookmark")`,
+		`api("api/annotate/bookmark?id=" + encodeURIComponent(id), { answer: item.id })`,
+		`control.setAttribute("aria-label", label);`,
+		`item.bookmarked = true;`,
+		`setBookmarkButton(it, saveAnswer, false);`,
+		`!externalAnswerMode`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks Annotate bookmark-card behavior %q", want)
+		}
+	}
+	for _, want := range []string{
+		`.ans-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 0;`,
+		`.ans-bookmark { flex: none; width: 44px; height: 44px; border-radius: 50%; background: transparent; color: var(--link); box-shadow: none; }`,
+		`.ans-bookmark:not(:disabled):hover { background: color-mix(in srgb, var(--link) 12%, transparent); }`,
+		`@media (hover: hover) and (pointer: fine) { .abar .review-keys { display: inline; } }`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("app.html lacks integrated bookmark-card layout %q", want)
+		}
+	}
+}
+
+// Saving a bookmark is page-bound and idempotent. It needs fresh signed
+// Telegram data or a keyboard key from the verified owner Tailscale login.
+func TestAnnotateBookmark(t *testing.T) {
+	s, _, _, fa := newKeyServer(t)
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	c := caller{t, srv.URL}
+	body := `{"answer":12}`
+	signed := map[string]string{"X-Telegram-Init-Data": sign(t, fakeToken, fields(42, time.Now())), "Content-Type": "application/json"}
+	if code, result := c.do("POST", "/api/annotate/bookmark?id=an1", signed, body); code != http.StatusOK || result["bookmarked"] != true || result["created"] != true {
+		t.Fatalf("save bookmark: %d %v", code, result)
+	}
+	if code, result := c.do("POST", "/api/annotate/bookmark?id=an1", signed, body); code != http.StatusOK || result["bookmarked"] != true || result["created"] != false {
+		t.Fatalf("repeat bookmark: %d %v", code, result)
+	}
+	if len(fa.bookmarkCall) != 2 || fa.bookmarkCall[0] != [3]int64{7, 5, 12} {
+		t.Fatalf("bookmark calls = %v", fa.bookmarkCall)
+	}
+	for _, tc := range []struct {
+		path string
+		hdr  map[string]string
+		body string
+		want int
+	}{
+		{"/api/annotate/bookmark?id=a1", signed, body, http.StatusNotFound},
+		{"/api/annotate/bookmark?id=an1", signed, `{"answer":0}`, http.StatusBadRequest},
+		{"/api/annotate/bookmark?id=an1", signed, `{"answer":12,"other":1}`, http.StatusBadRequest},
+		{"/api/annotate/bookmark?id=an1", signed, `{"answer":12} {}`, http.StatusBadRequest},
+		{"/api/annotate/bookmark?id=an1", map[string]string{"X-Rex-Key": testKey, "Content-Type": "application/json"}, body, http.StatusForbidden},
+		{"/api/annotate/bookmark?id=an1", map[string]string{"X-Telegram-Init-Data": sign(t, fakeToken, fields(42, time.Now().Add(-2*time.Hour))), "Content-Type": "application/json"}, body, http.StatusForbidden},
+		{"/api/annotate/bookmark?id=an1", signed, body[:0], http.StatusBadRequest},
+	} {
+		if code, _ := c.do("POST", tc.path, tc.hdr, tc.body); code != tc.want {
+			t.Errorf("%s %.40q: status %d, want %d", tc.path, tc.body, code, tc.want)
+		}
+	}
+	if code, _ := c.do("POST", "/api/annotate/bookmark?id=an1", map[string]string{"X-Telegram-Init-Data": signed["X-Telegram-Init-Data"]}, body); code != http.StatusUnsupportedMediaType {
 		t.Errorf("not JSON: %d", code)
 	}
 }
@@ -311,11 +417,12 @@ func TestKeyboardKeyCanSendNotesFromOwnerTailscaleLogin(t *testing.T) {
 		"an1": {Kind: KindAnnotate, Title: "✍️ api", Thread: 7, Conv: 5},
 	}
 	fc := &fakeControl{}
+	fa := &fakeAnnotations{}
 	fl := &fakeLogins{allow: map[string]bool{"me@example.com": true}}
 	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) { p, ok := pages[id]; return p, ok }, nil).
 		WithControl(fc, t.TempDir()).
 		WithLaunch(&fakeLauncher{}, func(k string) bool { return k == testKey }).
-		WithAnnotate(&fakeAnnotations{}).
+		WithAnnotate(fa).
 		WithTailnetOnly(true).
 		WithLogins(fl)
 	srv := httptest.NewServer(s.Handler())
@@ -334,10 +441,17 @@ func TestKeyboardKeyCanSendNotesFromOwnerTailscaleLogin(t *testing.T) {
 	if len(fc.did) != 1 || fc.did[0].Op != OpNotes || fc.did[0].Thread != 7 || fc.did[0].Conv != 5 || fc.did[0].Text != "> answer\n\nfix this" {
 		t.Fatalf("actions: %+v", fc.did)
 	}
+	bookmarkBody := `{"answer":12}`
+	if code, result := c.do("POST", "/api/annotate/bookmark?id=an1", post, bookmarkBody); code != http.StatusOK || result["bookmarked"] != true || result["created"] != true {
+		t.Fatalf("key bookmark: %d %v", code, result)
+	}
 
 	stranger := map[string]string{"X-Rex-Key": testKey, "Tailscale-User-Login": "other@example.com", "Content-Type": "application/json"}
 	if code, _ := c.do("POST", "/api/annotate/send?id=an1", stranger, body); code != http.StatusForbidden || len(fc.did) != 1 {
 		t.Errorf("send from another login: %d, actions %+v", code, fc.did)
+	}
+	if code, _ := c.do("POST", "/api/annotate/bookmark?id=an1", stranger, bookmarkBody); code != http.StatusForbidden || len(fa.bookmarkCall) != 1 {
+		t.Errorf("bookmark from another login: %d, calls %v", code, fa.bookmarkCall)
 	}
 }
 

@@ -90,6 +90,37 @@ func TestInsertBookmarkWithInboundIsAtomicAndIdempotent(t *testing.T) {
 	}
 }
 
+func TestInsertBookmarkWithoutInboundIsIdempotent(t *testing.T) {
+	s := newStore(t)
+	bookmark := Bookmark{
+		ChatID: 100, MessageID: 701, MessageThreadID: 12, SourceTopicName: "topic",
+		MessageDate: t0, SavedAt: t0, Title: "Answer", FullText: "**complete answer**",
+		TextFormat: BookmarkTextMarkdown, ContentKind: "answer", ContentLabel: "Agent answer",
+	}
+	if created, err := s.InsertBookmark(ctx, bookmark); err != nil || !created {
+		t.Fatalf("first insert = %v, %v; want true, nil", created, err)
+	}
+	bookmark.Title = "do not replace the first snapshot"
+	if created, err := s.InsertBookmark(ctx, bookmark); err != nil || created {
+		t.Fatalf("repeat insert = %v, %v; want false, nil", created, err)
+	}
+	got, err := s.Bookmark(ctx, 1)
+	if err != nil || got.Title != "Answer" || got.FullText != "**complete answer**" {
+		t.Fatalf("saved snapshot = %+v, err=%v", got, err)
+	}
+	if exists, err := s.BookmarkExists(ctx, 100, 701); err != nil || !exists {
+		t.Fatalf("bookmark exists = %v, err=%v", exists, err)
+	}
+	bad := bookmark
+	bad.MessageID, bad.TextFormat = 702, "html"
+	if _, err := s.InsertBookmark(ctx, bad); err == nil {
+		t.Fatal("invalid text format accepted")
+	}
+	if exists, err := s.BookmarkExists(ctx, 100, 702); err != nil || exists {
+		t.Fatalf("invalid bookmark persisted: exists=%v err=%v", exists, err)
+	}
+}
+
 func TestBookmarkListPaginationAndTopics(t *testing.T) {
 	s := newStore(t)
 	cases := []struct {
