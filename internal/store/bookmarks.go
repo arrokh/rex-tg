@@ -44,6 +44,16 @@ func insertBookmark(ctx context.Context, q querier, b Bookmark, now time.Time) (
 	return n > 0, err
 }
 
+// InsertBookmark stores one saved snapshot. Its unique (chat_id, message_id)
+// identity makes retries idempotent; it returns whether this call created it.
+func (s *Store) InsertBookmark(ctx context.Context, bookmark Bookmark) (bool, error) {
+	created, err := insertBookmark(ctx, s.db, bookmark, s.now())
+	if err != nil {
+		return false, err
+	}
+	return created, nil
+}
+
 // InsertBookmarkWithInbound atomically stores an inbound command or callback
 // update and its bookmark. Each insert is idempotent independently: updateInserted
 // reports a new update_id, and bookmarkCreated reports a new (chat_id,

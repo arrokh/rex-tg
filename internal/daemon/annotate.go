@@ -261,7 +261,18 @@ func (d *daemon) Answers(ctx context.Context, thread, conv, before int64, n int)
 			if !ok {
 				continue
 			}
-			items = append(items, miniapp.AnswerItem{ID: r.ID, At: r.CreatedAt, Markdown: md, Plain: plain})
+			item := miniapp.AnswerItem{ID: r.ID, At: r.CreatedAt, Markdown: md, Plain: plain}
+			if part, ok := answerBookmarkPart(r); ok {
+				chatID := d.kvInt("owner_chat_id")
+				if chatID > 0 && part.ChatID == chatID {
+					item.Bookmarkable = true
+					item.Bookmarked, err = answerBookmarked(ctx, d.st, r, chatID)
+					if err != nil {
+						return nil, false, err
+					}
+				}
+			}
+			items = append(items, item)
 			if len(items) > n {
 				return items[:n], true, nil
 			}
@@ -270,6 +281,130 @@ func (d *daemon) Answers(ctx context.Context, thread, conv, before int64, n int)
 			return items, false, nil
 		}
 	}
+}
+
+// BookmarkAnswer saves an answer's full redacted snapshot from the page's
+// bound topic and session. Repeating the request is idempotent.
+func (d *daemon) BookmarkAnswer(ctx context.Context, thread, conv, answerID int64) (miniapp.AnswerBookmarkResult, error) {
+	if thread <= 0 || conv <= 0 || answerID <= 0 {
+		return miniapp.AnswerBookmarkResult{}, nil
+	}
+	c, err := d.st.Conversation(ctx, conv)
+	if errors.Is(err, store.ErrNotFound) {
+		return miniapp.AnswerBookmarkResult{}, nil
+	}
+	if err != nil {
+		return miniapp.AnswerBookmarkResult{}, err
+	}
+	if c.ThreadID != thread || c.NativeID == "" {
+		return miniapp.AnswerBookmarkResult{}, nil
+	}
+	row, err := d.st.OutboxRow(ctx, answerID)
+	if errors.Is(err, store.ErrNotFound) {
+		return miniapp.AnswerBookmarkResult{}, nil
+	}
+	if err != nil {
+		return miniapp.AnswerBookmarkResult{}, err
+	}
+	if row.ThreadID != thread || (row.Kind != "answer" && row.Kind != "backfill") || !outboxKeyBelongsToSession(row.Key, sessionKeyPrefix(c)) {
+		return miniapp.AnswerBookmarkResult{}, nil
+	}
+	part, ok := answerBookmarkPart(row)
+	chatID := d.kvInt("owner_chat_id")
+	if !ok || chatID <= 0 || part.ChatID != chatID {
+		return miniapp.AnswerBookmarkResult{}, nil
+	}
+	if _, _, ok := answerSource(row, func(key string) (string, bool) { return d.answerPageText(thread, key) }); !ok {
+		return miniapp.AnswerBookmarkResult{}, nil
+	}
+	if saved, err := answerBookmarked(ctx, d.st, row, chatID); err != nil {
+		return miniapp.AnswerBookmarkResult{}, err
+	} else if saved {
+		return miniapp.AnswerBookmarkResult{Saved: true}, nil
+	}
+	at := row.SentAt
+	if at.IsZero() {
+		at = row.CreatedAt
+	}
+	target := &telegram.Message{
+		MessageID: part.TGMessageID, MessageThreadID: part.MessageThreadID,
+		Date: at.Unix(), Chat: telegram.Chat{ID: chatID},
+	}
+	bookmark, _, err := d.bookmarkForMessage(ctx, chatID, part.MessageThreadID, target, &row)
+	if err != nil {
+		return miniapp.AnswerBookmarkResult{}, err
+	}
+	created, err := d.st.InsertBookmark(ctx, bookmark)
+	if err != nil {
+		return miniapp.AnswerBookmarkResult{}, err
+	}
+	result := miniapp.AnswerBookmarkResult{Saved: created, Created: created}
+	if !created {
+		result.Saved, err = d.st.BookmarkExists(ctx, chatID, part.TGMessageID)
+		if err != nil {
+			return miniapp.AnswerBookmarkResult{}, err
+		}
+	}
+	return result, nil
+}
+
+// answerBookmarkParts lists sent text parts that can represent an answer
+// bookmark. It matches the answer parts that can carry inline markup.
+func answerBookmarkParts(row store.OutboxRow) []store.Part {
+	var out []store.Part
+	for _, part := range row.Parts {
+		if part.State != store.OutboxSent || part.TGMessageID <= 0 {
+			continue
+		}
+		switch part.Format {
+		case store.FormatHTML, store.FormatPlain, store.FormatRich:
+		case store.FormatDocument:
+			if !strings.EqualFold(part.Filename, "answer.md") {
+				continue
+			}
+		default:
+			continue
+		}
+		out = append(out, part)
+	}
+	return out
+}
+
+// answerBookmarkPart returns the newest sent text part that can represent an
+// answer bookmark.
+func answerBookmarkPart(row store.OutboxRow) (store.Part, bool) {
+	parts := answerBookmarkParts(row)
+	if len(parts) == 0 {
+		return store.Part{}, false
+	}
+	return parts[len(parts)-1], true
+}
+
+func answerBookmarked(ctx context.Context, st *store.Store, row store.OutboxRow, chatID int64) (bool, error) {
+	for _, part := range row.Parts {
+		if part.State != store.OutboxSent || part.TGMessageID <= 0 || part.ChatID != chatID {
+			continue
+		}
+		exists, err := st.BookmarkExists(ctx, chatID, part.TGMessageID)
+		if err != nil || exists {
+			return exists, err
+		}
+	}
+	return false, nil
+}
+
+func outboxKeyBelongsToSession(key, session string) bool {
+	if key == "" || session == "" {
+		return false
+	}
+	for _, prefix := range []string{session, "backfill:" + session, "held:" + session} {
+		for _, sep := range []string{":", "@"} {
+			if strings.HasPrefix(key, prefix+sep) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // answerPageText is the whole text of a long answer, while its page exists.

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,29 @@ import (
 	"rex-tg/internal/store"
 	"rex-tg/internal/telegram"
 )
+
+func TestBookmarkActionKeyboardRemovesLegacyControls(t *testing.T) {
+	current := &telegram.InlineKeyboardMarkup{InlineKeyboard: [][]telegram.InlineKeyboardButton{
+		{{Text: "📄 Whole answer", CallbackData: "page:answer"}},
+		{{Text: "🔖 Bookmark", CallbackData: "bm:42"}, {Text: "🗑 Remove", CallbackData: "bm:42:remove"}},
+		{{Text: "Continue", CallbackData: "qr:0:hash"}},
+	}}
+	clean := bookmarkActionKeyboard(current, 0, false)
+	if clean == nil || len(clean.InlineKeyboard) != 2 || clean.InlineKeyboard[0][0].Text != "📄 Whole answer" || clean.InlineKeyboard[1][0].Text != "Continue" {
+		t.Fatalf("cleaned legacy keyboard = %+v", clean)
+	}
+	for _, row := range clean.InlineKeyboard {
+		for _, button := range row {
+			if strings.HasPrefix(button.CallbackData, "bm:") {
+				t.Fatalf("legacy Bookmark control remains: %+v", button)
+			}
+		}
+	}
+	confirm := bookmarkActionKeyboard(current, 42, true)
+	if confirm == nil || len(confirm.InlineKeyboard) != 3 || confirm.InlineKeyboard[1][0].CallbackData != "bm:42:confirm" || confirm.InlineKeyboard[1][1].CallbackData != "bm:42:cancel" {
+		t.Fatalf("legacy removal confirmation = %+v", confirm)
+	}
+}
 
 func TestBookmarkMessageContentPreservesTextLinkEntities(t *testing.T) {
 	const label = "Read the guide"

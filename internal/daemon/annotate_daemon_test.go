@@ -194,6 +194,83 @@ func TestAnnotateSendsNotesOnce(t *testing.T) {
 	}
 }
 
+func TestAnnotateItemSavesFullAnswerToBookmarks(t *testing.T) {
+	addr := freeAddr(t)
+	e, p, thread := piTopicCfg(t, "pi-annotate-bookmark", func(e *env) {
+		e.cfg.MiniApp.URL = "https://mac.example.ts.net:8443"
+		e.cfg.MiniApp.Listen = addr
+	})
+	answer := "# Plan\n\nThe complete **answer** is saved from Annotate.\n\nLast detail."
+	p.User("write a plan")
+	time.Sleep(10 * time.Millisecond)
+	p.Final(answer)
+	message := e.waitText(thread, "The complete")
+	if buttonData(message, "Bookmark") != "" {
+		t.Fatalf("new answer has a Bookmark button: %+v", message.Markup)
+	}
+	threadID := storeThreadID(t, e)
+	row, found, err := e.peek().OutboxRowBySentMessage(context.Background(), threadID, message.ID)
+	if err != nil || !found {
+		t.Fatalf("answer outbox row: found=%v err=%v", found, err)
+	}
+	key, ok, err := e.peek().Get(context.Background(), "kb_key")
+	if err != nil || !ok {
+		t.Fatalf("keyboard key: %q %v", key, err)
+	}
+
+	var pageID string
+	e.waitFor("the Annotate page", func() bool {
+		code, body := miniKeyCall(t, addr, http.MethodGet, fmt.Sprintf("/api/launch?go=annotate&t=%d", threadID), key, "")
+		if code != http.StatusOK || body["page"] == nil {
+			return false
+		}
+		pageID = body["page"].(string)
+		return true
+	})
+	code, listed := miniKeyCall(t, addr, http.MethodGet, "/api/annotate?id="+pageID, key, "")
+	if code != http.StatusOK {
+		t.Fatalf("Annotate list: %d %v", code, listed)
+	}
+	items := listed["items"].([]any)
+	first := items[0].(map[string]any)
+	if first["id"] != float64(row.ID) || first["bookmarkable"] != true || first["bookmarked"] != false {
+		t.Fatalf("answer bookmark state = %v", first)
+	}
+
+	path := "/api/annotate/bookmark?id=" + pageID
+	if code, result := miniKeyCall(t, addr, http.MethodPost, path, key, `{"answer":999999}`); code != http.StatusNotFound {
+		t.Fatalf("missing answer was saved: %d %v", code, result)
+	}
+	body := fmt.Sprintf(`{"answer":%d}`, row.ID)
+	code, result := miniKeyCall(t, addr, http.MethodPost, path, key, body)
+	if code != http.StatusOK || result["bookmarked"] != true || result["created"] != true {
+		t.Fatalf("save answer bookmark: %d %v", code, result)
+	}
+	code, result = miniKeyCall(t, addr, http.MethodPost, path, key, body)
+	if code != http.StatusOK || result["bookmarked"] != true || result["created"] != false {
+		t.Fatalf("repeat answer bookmark: %d %v", code, result)
+	}
+	code, listed = miniKeyCall(t, addr, http.MethodGet, "/api/annotate?id="+pageID, key, "")
+	savedState := false
+	for _, value := range listed["items"].([]any) {
+		item := value.(map[string]any)
+		if item["id"] == float64(row.ID) {
+			savedState = item["bookmarked"] == true
+		}
+	}
+	if code != http.StatusOK || !savedState {
+		t.Fatalf("saved state not shown: %d %v", code, listed)
+	}
+	bookmarks, err := e.peek().ListBookmarks(context.Background(), chatID, nil, 0, 10)
+	if err != nil || len(bookmarks) != 1 {
+		t.Fatalf("bookmarks = %+v, err=%v", bookmarks, err)
+	}
+	b := bookmarks[0]
+	if b.MessageID != message.ID || b.MessageThreadID != thread || b.FullText != answer || b.TextFormat != store.BookmarkTextMarkdown {
+		t.Fatalf("saved answer snapshot = %+v", b)
+	}
+}
+
 func TestKeyboardAnnotateSendsDirectlyAndKeepsNotesOnce(t *testing.T) {
 	addr := freeAddr(t)
 	e, _, thread := piTopicCfg(t, "pi-key-annotate", func(e *env) {

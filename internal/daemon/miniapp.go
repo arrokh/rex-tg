@@ -247,8 +247,8 @@ func quickHash(text string) string {
 }
 
 // answerMarkup is the sender's hook for answer buttons. An answer's last text
-// message or answer.md document gets its Mini App pages, Bookmark action, and
-// quick replies; a backfilled answer gets only Bookmark. It runs in the sender.
+// message or answer.md document gets its Mini App pages and quick replies. It
+// runs in the sender; backfilled answers have no inline actions.
 func answerMarkup(st *store.Store, quick []string, base string) func(store.Part) *telegram.InlineKeyboardMarkup {
 	return func(p store.Part) *telegram.InlineKeyboardMarkup {
 		if p.Kind != "answer" && p.Kind != "backfill" {
@@ -273,14 +273,14 @@ func answerMarkup(st *store.Store, quick []string, base string) func(store.Part)
 			return nil
 		}
 		if p.Kind == "backfill" {
-			return answerButtons(st, nil, "", p.ThreadID, p.Key, p.OutboxID)
+			return nil
 		}
-		return answerButtons(st, quick, base, p.ThreadID, p.Key, p.OutboxID)
+		return answerButtons(st, quick, base, p.ThreadID, p.Key)
 	}
 }
 
 // answerButtons builds the keyboard of an answer (any goroutine).
-func answerButtons(st *store.Store, quick []string, base string, thread int64, key string, outboxID int64) *telegram.InlineKeyboardMarkup {
+func answerButtons(st *store.Store, quick []string, base string, thread int64, key string) *telegram.InlineKeyboardMarkup {
 	var rows [][]telegram.InlineKeyboardButton
 	if strings.TrimSpace(base) != "" {
 		var pages []telegram.InlineKeyboardButton
@@ -297,9 +297,6 @@ func answerButtons(st *store.Store, quick []string, base string, thread int64, k
 			// for a phone.
 			rows = append(rows, []telegram.InlineKeyboardButton{b})
 		}
-	}
-	if outboxID > 0 {
-		rows = append(rows, []telegram.InlineKeyboardButton{{Text: "🔖 Bookmark", CallbackData: fmt.Sprintf("%s:%d", bookmarkCallback, outboxID)}})
 	}
 	var row []telegram.InlineKeyboardButton
 	for i, q := range quick {
@@ -517,7 +514,7 @@ func (d *daemon) refreshAnswerButtons(thread int64, key string, try int) {
 		}
 		return
 	}
-	markup := answerButtons(d.st, d.cfg.Display.QuickReplies, miniBase(d.cfg), thread, key, last.OutboxID)
+	markup := answerButtons(d.st, d.cfg.Display.QuickReplies, miniBase(d.cfg), thread, key)
 	chat, msg := last.ChatID, last.TGMessageID
 	d.spawn(func() {
 		_ = d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {

@@ -111,6 +111,9 @@ func TestExternalAnswerAPIIsReadOnlyAndPageScoped(t *testing.T) {
 			t.Errorf("%s: status=%d, want %d", tc.name, code, http.StatusForbidden)
 		}
 	}
+	if code, _ := c.do("POST", "/api/annotate/bookmark?id=whole", externalOwner, `{"answer":1}`); code != http.StatusForbidden {
+		t.Errorf("external Whole answer can save a bookmark: %d", code)
+	}
 }
 
 func TestExternalAnswerUIUsesTailscaleWithoutMiniAppCredentials(t *testing.T) {
