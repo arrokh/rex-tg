@@ -270,6 +270,23 @@ func TestAnnotateKeyboardNavigationAndReviewShortcut(t *testing.T) {
 		`document.addEventListener("keydown", function (ev) {
       if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) { return; }`,
 		`var targets = page.querySelectorAll(".ans [data-bk]");`,
+		`var initialFocusPending = true, initialFocusAfterSheet = false;`,
+		`function focusInitialBlock(afterSheet) {`,
+		`var target = page.querySelector(".ans [data-bk]");`,
+		`if (document.querySelector(".scrim")) { return; }`,
+		`if (afterSheet) { initialFocusAfterSheet = true; }`,
+		`if (!initialFocusAfterSheet && active && active !== document.body && active !== page) { return; }`,
+		`initialFocusAfterSheet = false;`,
+		`target.focus({ preventScroll: true });`,
+		`if (!again) { restorePagePosition(); focusInitialBlock(true); }`,
+		`}, function () { reviewClose = null; focusInitialBlock(true); });`,
+		`more = !!r.more && !!(r.items && r.items.length);
+          refreshBadges();
+          focusInitialBlock();`,
+		`markBlocks(page, one);
+        wire(page, one);
+        refreshBadges();
+        focusInitialBlock();`,
 		`key === "arrowdown" || key === "j"`,
 		`key === "arrowup" || key === "k"`,
 		`var index = current ? Array.prototype.indexOf.call(targets, current) : -1;`,
