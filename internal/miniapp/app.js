@@ -2904,7 +2904,7 @@
     bar.hidden = externalAnswerMode;
     var count = el("span", "acount", "");
     count.setAttribute("aria-live", "polite");
-    var navHint = el("span", "anavhint", "↑↓ / J K move · Enter/Space note");
+    var navHint = el("span", "anavhint", "J / K move · Enter/Space note");
     var review = button("Review", "btn primary");
     var reviewKeys = el("kbd", "review-keys", "⇧⌘↵");
     reviewKeys.setAttribute("aria-hidden", "true");
@@ -3409,7 +3409,7 @@
         var nid = it.id + ":" + ord;
         e.setAttribute("data-bk", nid);
         e.setAttribute("tabindex", "0");
-        e.setAttribute("aria-keyshortcuts", "ArrowDown ArrowUp j k Enter Space");
+        e.setAttribute("aria-keyshortcuts", "j k Enter Space");
         e._bk = { id: nid, item: it.id, at: it.at, ord: ord, quote: q };
         e._bkRegistry = blocks;
         (blocks[nid] = blocks[nid] || []).push(e);
@@ -3429,8 +3429,8 @@
     document.addEventListener("keydown", function (ev) {
       if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) { return; }
       var key = ev.key.toLowerCase();
-      var direction = key === "arrowdown" || key === "j" ? 1 : key === "arrowup" || key === "k" ? -1 : 0;
-      if (!direction || (ev.shiftKey && key.indexOf("arrow") === 0) || document.querySelector(".scrim")) { return; }
+      var direction = key === "j" ? 1 : key === "k" ? -1 : 0;
+      if (!direction || document.querySelector(".scrim")) { return; }
       if (ev.target.closest && ev.target.closest("a,button,input,textarea,select,[contenteditable]:not([contenteditable='false'])")) { return; }
       var current = blockOf(ev.target, page);
       var targets = page.querySelectorAll(".ans [data-bk]");
