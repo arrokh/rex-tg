@@ -2899,14 +2899,18 @@
     }
 
     var bar = el("div", "abar");
+    bar.setAttribute("role", "region");
+    bar.setAttribute("aria-label", "Annotate controls");
     bar.hidden = externalAnswerMode;
     var count = el("span", "acount", "");
     count.setAttribute("aria-live", "polite");
+    var navHint = el("span", "anavhint", "↑↓ / J K move · Enter/Space note");
     var review = button("Review", "btn primary");
     var reviewKeys = el("kbd", "review-keys", "⇧⌘↵");
     reviewKeys.setAttribute("aria-hidden", "true");
     review.appendChild(reviewKeys);
     bar.appendChild(count);
+    bar.appendChild(navHint);
     bar.appendChild(review);
     document.body.appendChild(bar);
     var pill = button("✍️ Note on selection", "selpill");
@@ -3403,17 +3407,18 @@
       return null;
     }
 
-    page.addEventListener("keydown", function (ev) {
+    document.addEventListener("keydown", function (ev) {
       if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) { return; }
       var key = ev.key.toLowerCase();
       var direction = key === "arrowdown" || key === "j" ? 1 : key === "arrowup" || key === "k" ? -1 : 0;
-      if (!direction || (ev.shiftKey && key.indexOf("arrow") === 0)) { return; }
+      if (!direction || (ev.shiftKey && key.indexOf("arrow") === 0) || document.querySelector(".scrim")) { return; }
       if (ev.target.closest && ev.target.closest("a,button,input,textarea,select,[contenteditable]:not([contenteditable='false'])")) { return; }
       var current = blockOf(ev.target, page);
-      if (!current) { return; }
       var targets = page.querySelectorAll(".ans [data-bk]");
-      var index = Array.prototype.indexOf.call(targets, current);
-      var next = index < 0 ? null : targets[index + direction];
+      if (!targets.length) { return; }
+      var index = current ? Array.prototype.indexOf.call(targets, current) : -1;
+      if (index < 0) { index = direction > 0 ? -1 : targets.length; }
+      var next = targets[index + direction];
       if (!next) { return; }
       ev.preventDefault();
       next.focus();

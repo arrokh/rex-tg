@@ -265,13 +265,21 @@ func TestAnnotate(t *testing.T) {
 }
 
 func TestAnnotateKeyboardNavigationAndReviewShortcut(t *testing.T) {
-	js := string(appJS)
+	js, html := string(appJS), string(appHTML)
 	for _, want := range []string{
-		`page.addEventListener("keydown", function (ev) {`,
+		`document.addEventListener("keydown", function (ev) {
+      if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) { return; }`,
 		`var targets = page.querySelectorAll(".ans [data-bk]");`,
 		`key === "arrowdown" || key === "j"`,
 		`key === "arrowup" || key === "k"`,
+		`var index = current ? Array.prototype.indexOf.call(targets, current) : -1;`,
+		`if (index < 0) { index = direction > 0 ? -1 : targets.length; }`,
+		`if (!direction || (ev.shiftKey && key.indexOf("arrow") === 0) || document.querySelector(".scrim")) { return; }`,
 		`next.focus();`,
+		`bar.setAttribute("role", "region");`,
+		`bar.setAttribute("aria-label", "Annotate controls");`,
+		`var navHint = el("span", "anavhint", "↑↓ / J K move · Enter/Space note");`,
+		`bar.appendChild(navHint);`,
 		`e.setAttribute("aria-keyshortcuts", "ArrowDown ArrowUp j k Enter Space");`,
 		`review.setAttribute("aria-keyshortcuts", "Meta+Shift+Enter Control+Shift+Enter");`,
 		`var reviewKeys = el("kbd", "review-keys", "⇧⌘↵");`,
@@ -281,6 +289,15 @@ func TestAnnotateKeyboardNavigationAndReviewShortcut(t *testing.T) {
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks Annotate keyboard behavior %q", want)
+		}
+	}
+	for _, want := range []string{
+		`.anavhint { flex: 1 1 auto; min-width: 0; color: var(--hint); text-align: center;`,
+		`@media (max-width: 360px) { .abar { gap: 8px; } .anavhint { font-size: 0.625rem; } }`,
+		`.abar .review-keys { display: none; margin-left: 8px; padding-left: 8px; border-left: 1px solid color-mix(in srgb, var(--btn-fg) 45%, transparent); font: 500 0.75rem/1 -apple-system, system-ui, sans-serif; opacity: 1; }`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("app.html lacks Annotate keyboard hint %q", want)
 		}
 	}
 }
