@@ -2918,18 +2918,21 @@
     document.body.appendChild(pill);
 
     var blocks = {};   // by note id: the elements of the loaded answers
-    var initialFocusPending = true, initialFocusAfterSheet = false;
+    var initialFocusPending = true, initialFocusAfterSheet = null;
     // A Mini App may open with body focused. Focus the first answer after it is rendered.
+    // After a sheet closes, defer only while its opener remains focused.
     function focusInitialBlock(afterSheet) {
       if (!initialFocusPending) { return; }
       if (document.querySelector(".scrim")) { return; }
-      if (afterSheet) { initialFocusAfterSheet = true; }
       var active = document.activeElement;
-      if (!initialFocusAfterSheet && active && active !== document.body && active !== page) { return; }
       var target = page.querySelector(".ans [data-bk]");
+      if (afterSheet && !target) { initialFocusAfterSheet = active; return; }
+      var returnedFromSheet = initialFocusAfterSheet && active === initialFocusAfterSheet;
+      if (initialFocusAfterSheet && !returnedFromSheet) { initialFocusAfterSheet = null; }
+      if (!afterSheet && !returnedFromSheet && active && active !== document.body && active !== page) { return; }
       if (!target) { return; }
       initialFocusPending = false;
-      initialFocusAfterSheet = false;
+      initialFocusAfterSheet = null;
       try { target.focus({ preventScroll: true }); } catch (e) {
         try { target.focus(); } catch (e2) { /* focus is unavailable */ }
       }
