@@ -2918,6 +2918,22 @@
     document.body.appendChild(pill);
 
     var blocks = {};   // by note id: the elements of the loaded answers
+    var initialFocusPending = true, initialFocusAfterSheet = false;
+    // A Mini App may open with body focused. Focus the first answer after it is rendered.
+    function focusInitialBlock(afterSheet) {
+      if (!initialFocusPending) { return; }
+      if (document.querySelector(".scrim")) { return; }
+      if (afterSheet) { initialFocusAfterSheet = true; }
+      var active = document.activeElement;
+      if (!initialFocusAfterSheet && active && active !== document.body && active !== page) { return; }
+      var target = page.querySelector(".ans [data-bk]");
+      if (!target) { return; }
+      initialFocusPending = false;
+      initialFocusAfterSheet = false;
+      try { target.focus({ preventScroll: true }); } catch (e) {
+        try { target.focus(); } catch (e2) { /* focus is unavailable */ }
+      }
+    }
     var oldest = 0, more = true, loading = false, failed = "", firstLoad = true, titleChecked = false;
 
     function syncBar() {
@@ -3059,7 +3075,7 @@
         });
         setTimeout(function () { try { ta.focus(); } catch (e) { /* none */ } }, 30);
       }, function () {
-        if (!again) { restorePagePosition(); }
+        if (!again) { restorePagePosition(); focusInitialBlock(true); }
         if (again) { again(); }
       });
     }
@@ -3269,7 +3285,7 @@
           return false;
         });
         setTimeout(function () { try { mta.focus(); } catch (e) { /* none */ } }, 30);
-      }, function () { reviewClose = null; });
+      }, function () { reviewClose = null; focusInitialBlock(true); });
     }
     review.setAttribute("aria-keyshortcuts", "Meta+Shift+Enter Control+Shift+Enter");
     review.addEventListener("click", reviewSheet);
@@ -3549,6 +3565,7 @@
           }
           more = !!r.more && !!(r.items && r.items.length);
           refreshBadges();
+          focusInitialBlock();
         })
         .catch(function (e) { failed = e.message || "The answers could not be loaded."; })
         .then(function () {
@@ -3616,6 +3633,7 @@
         markBlocks(page, one);
         wire(page, one);
         refreshBadges();
+        focusInitialBlock();
       }
     } else {
       syncBar();
