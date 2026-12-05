@@ -51,7 +51,11 @@ func TestGetMe(t *testing.T) {
 
 func TestSendMessageFields(t *testing.T) {
 	s, c := setup(t)
-	kb := &telegram.InlineKeyboardMarkup{InlineKeyboard: [][]telegram.InlineKeyboardButton{{{Text: "Go", CallbackData: "go"}, {Text: "Docs", URL: "https://example.com"}}}}
+	kb := &telegram.InlineKeyboardMarkup{InlineKeyboard: [][]telegram.InlineKeyboardButton{{
+		{Text: "Go", CallbackData: "go"},
+		{Text: "Docs", URL: "https://example.com"},
+		{Text: "Copy", CopyText: &telegram.CopyTextButton{Text: "/work/report.pdf"}},
+	}}}
 	m, err := c.SendMessage(context.Background(), telegram.SendMessageParams{
 		ChatID: chat, MessageThreadID: 7, Text: "<b>hi</b>", ParseMode: "HTML",
 		DisableNotification: true, ReplyMarkup: kb, ReplyToMessageID: 3,
@@ -77,7 +81,8 @@ func TestSendMessageFields(t *testing.T) {
 		t.Fatalf("reply_parameters = %v", p["reply_parameters"])
 	}
 	stored := s.Messages(chat)
-	if len(stored) != 1 || stored[0].Markup == nil || stored[0].Markup.InlineKeyboard[0][1].URL != "https://example.com" || !stored[0].Silent {
+	if len(stored) != 1 || stored[0].Markup == nil || stored[0].Markup.InlineKeyboard[0][1].URL != "https://example.com" ||
+		stored[0].Markup.InlineKeyboard[0][2].CopyText == nil || stored[0].Markup.InlineKeyboard[0][2].CopyText.Text != "/work/report.pdf" || !stored[0].Silent {
 		t.Fatalf("stored = %+v", stored)
 	}
 }

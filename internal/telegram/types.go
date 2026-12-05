@@ -154,12 +154,18 @@ type InlineKeyboardMarkup struct {
 	InlineKeyboard [][]InlineKeyboardButton `json:"inline_keyboard"`
 }
 
-// InlineKeyboardButton is one button; set CallbackData or URL.
+// InlineKeyboardButton is one button; set one action field.
 type InlineKeyboardButton struct {
-	Text         string      `json:"text"`
-	CallbackData string      `json:"callback_data,omitempty"`
-	URL          string      `json:"url,omitempty"`
-	WebApp       *WebAppInfo `json:"web_app,omitempty"` // opens a Mini App (private chats only)
+	Text         string          `json:"text"`
+	CallbackData string          `json:"callback_data,omitempty"`
+	URL          string          `json:"url,omitempty"`
+	WebApp       *WebAppInfo     `json:"web_app,omitempty"`   // opens a Mini App (private chats only)
+	CopyText     *CopyTextButton `json:"copy_text,omitempty"` // copies text to the user's clipboard
+}
+
+// CopyTextButton is the text an inline button copies to the user's clipboard.
+type CopyTextButton struct {
+	Text string `json:"text"`
 }
 
 // ReplyKeyboardMarkup is a keyboard of buttons that Telegram shows in place

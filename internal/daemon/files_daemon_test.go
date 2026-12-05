@@ -122,11 +122,38 @@ func TestFileOfferGroupsDirectoriesAndNumbersFiles(t *testing.T) {
 	if offer.Markup == nil || len(offer.Markup.InlineKeyboard) != 3 {
 		t.Fatalf("file buttons = %+v, want one numbered row per file", offer.Markup)
 	}
+	wantPaths := []string{pdf, html, project} // the remote folder stays grouped
 	for i, row := range offer.Markup.InlineKeyboard {
-		want := "📎 " + strconv.Itoa(i+1)
-		if len(row) != 1 || row[0].Text != want {
-			t.Errorf("file button row %d = %+v, want %q", i+1, row, want)
+		number := strconv.Itoa(i + 1)
+		if len(row) != 2 || row[0].Text != "📎 "+number || row[1].Text != "📋 "+number {
+			t.Errorf("file button row %d = %+v, want attachment and copy-path actions", i+1, row)
+			continue
 		}
+		if row[1].CopyText == nil || row[1].CopyText.Text != wantPaths[i] {
+			t.Errorf("copy-path button %d = %+v, want full path %q", i+1, row[1], wantPaths[i])
+		}
+	}
+}
+
+func TestFileOfferOmitsCopyButtonForPathOverTelegramLimit(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-file-long-path")
+	dir := t.TempDir()
+	for len(filepath.Join(dir, "report.pdf")) <= 256 {
+		dir = filepath.Join(dir, strings.Repeat("d", 40))
+	}
+	path := filepath.Join(dir, "report.pdf")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("pdf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.User("show this file")
+	p.Final("Here is `" + path + "`.")
+	offer := e.waitText(thread, "Files in this answer")
+	if offer.Markup == nil || len(offer.Markup.InlineKeyboard) != 1 || len(offer.Markup.InlineKeyboard[0]) != 1 ||
+		offer.Markup.InlineKeyboard[0][0].Text != "📎 1" {
+		t.Fatalf("long-path buttons = %+v, want only the attachment action", offer.Markup)
 	}
 }
 
@@ -159,6 +186,7 @@ func TestFileOfferIncludesMiniAppPreviewAndAttachmentFallback(t *testing.T) {
 	}
 	var pageID string
 	var attach bool
+	var copyPath string
 	for _, row := range offer.Markup.InlineKeyboard {
 		for _, button := range row {
 			if button.WebApp != nil {
@@ -171,10 +199,13 @@ func TestFileOfferIncludesMiniAppPreviewAndAttachmentFallback(t *testing.T) {
 			if button.CallbackData != "" && button.Text == "📎 1" {
 				attach = true
 			}
+			if button.CopyText != nil {
+				copyPath = button.CopyText.Text
+			}
 		}
 	}
-	if pageID == "" || !attach {
-		t.Fatalf("offer buttons = %+v; want scoped Mini App preview and attachment fallback", offer.Markup.InlineKeyboard)
+	if pageID == "" || !attach || copyPath != path {
+		t.Fatalf("offer buttons = %+v; want scoped preview, attachment fallback, and copy path %q", offer.Markup.InlineKeyboard, path)
 	}
 	raw, ok, err := e.peek().Get(context.Background(), "page:"+pageID)
 	var pg miniapp.Page

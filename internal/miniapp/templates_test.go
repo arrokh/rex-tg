@@ -69,6 +69,28 @@ func TestTemplateSendIsBoundToPageAndOwner(t *testing.T) {
 	}
 }
 
+func TestTemplateSelectionUsesCheckOrderAndCanBeCleared(t *testing.T) {
+	js := string(appJS)
+	for _, want := range []string{
+		"var items = [], legacyItems = readTemplates(), selectedIDs = [];",
+		"return selectedIDs.map(function (selectedID) { return byID[selectedID]; }).filter(Boolean);",
+		"if (index < 0) { selectedIDs.push(template.id); }",
+		"else { selectedIDs.splice(index, 1); }",
+		"selectedIDs = [];",
+		`chosen.map(function (t) { return t.text; }).join("\n\n")`,
+		`button("Uncheck all", "btn")`,
+		`select.setAttribute("data-template-select", t.id);`,
+		`select.setAttribute("aria-pressed", rank ? "true" : "false");`,
+		`" (selection order " + rank + ")"`,
+		`sendTemplate({ text: text });`,
+		`utf8Length(text) > 16000`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks ordered template-selection behavior %q", want)
+		}
+	}
+}
+
 func TestTemplateSendRequiresJSONAndValidText(t *testing.T) {
 	pages := map[string]Page{"tpl": {Kind: KindTemplates, Title: "Templates", Thread: 7, Conv: 5}}
 	fc := &fakeControl{}
