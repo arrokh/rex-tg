@@ -60,6 +60,29 @@ func draftFresh(dr annotDraft, now time.Time) bool {
 
 // ---- Launch ----
 
+// annotateCommand opens the same topic page from an inline Web App button.
+// The inline launch uses signed Telegram data, not the reply keyboard's key.
+func (d *daemon) annotateCommand(chat, topic int64) {
+	if !d.miniAppReady() || topic == 0 {
+		d.say(chat, topic, annotateText, nil)
+		return
+	}
+	th, ok, err := d.st.ThreadByTopic(d.ctx, chat, topic)
+	if err != nil || !ok || th.Status == store.ThreadClosed {
+		d.say(chat, topic, annotateText, nil)
+		return
+	}
+	launch := d.Launch(d.ctx, miniapp.ViewAnnotate, th.ID)
+	if launch.Page == "" {
+		d.say(chat, topic, annotateText, nil)
+		return
+	}
+	markup := &telegram.InlineKeyboardMarkup{InlineKeyboard: [][]telegram.InlineKeyboardButton{{
+		{Text: "✍️ Open Annotate", WebApp: &telegram.WebAppInfo{URL: miniAppURL(d.cfg.MiniApp.URL, launch.Page)}},
+	}}}
+	d.say(chat, topic, "Open Annotate for this topic.", markup)
+}
+
 // Launch returns the page that a keyboard button opens (any goroutine). It
 // sends nothing to the chat.
 func (d *daemon) Launch(ctx context.Context, view string, thread int64) miniapp.LaunchResult {

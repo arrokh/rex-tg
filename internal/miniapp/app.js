@@ -89,7 +89,8 @@
   var id = params.get("p") || "";
   var externalBookmarksMode = params.get("from") === "external-bookmarks";
   var externalAnswerMode = params.get("from") === "external-answer";
-  var externalMode = externalBookmarksMode || externalAnswerMode;
+  var externalAnnotateMode = params.get("from") === "external-annotate";
+  var externalMode = externalBookmarksMode || externalAnswerMode || externalAnnotateMode;
   if (externalBookmarksMode) { document.body.classList.add("external-bookmarks"); }
   if (externalAnswerMode) { document.body.classList.add("external-answer"); }
   var canOpenExternalHTML = false, canOpenExternalVideo = false, canOpenExternalPDF = false, canOpenExternalBookmarks = false, canOpenExternalAnswer = false;
@@ -133,6 +134,7 @@
     var headers;
     if (externalBookmarksMode) { headers = { "X-Rex-External-Bookmarks": "1" }; }
     else if (externalAnswerMode) { headers = { "X-Rex-External-Answer": "1" }; }
+    else if (externalAnnotateMode) { headers = { "X-Rex-External-Annotate": "1" }; }
     else if (keyMode) { headers = { "X-Rex-Key": key }; }
     else { headers = { "X-Telegram-Init-Data": initData }; }
     var opt = { headers: headers };
@@ -2805,16 +2807,16 @@
   // here); with whole set, it makes the one answer already in page
   // annotatable (the "Whole answer" page), except in read-only external mode.
   // pg is the page's own data.
-  function annotatePage(pg, whole) {
+  function annotatePage(pg, whole, initial) {
     document.body.classList.remove("fill");
     document.body.classList.add("annot");
     if (!whole) {
       page.className = "annot-page";
-      page.textContent = "";
+      if (!initial) { page.textContent = ""; }
     }
 
     // --- the saved notes of this page (kept on this phone) ---
-    var storeKey = "rex-tg.annotate." + id;
+    var storeKey = (externalAnnotateMode ? "rex-tg.browser-annotate." : "rex-tg.annotate.") + id;
     // Older builds kept successfully sent notes in a "Bring back" backup.
     // Drop those copies: a sent note should not appear as a pending note.
     if (!externalAnswerMode) { save(storeKey + ".sent", null); }
@@ -2837,7 +2839,8 @@
       save(storeKey, keep ? JSON.stringify({ notes: notes, msg: msg, pend: pend || undefined }) : null);
     }
     var mode = load("rex-tg.annotate.mode");
-    if (annotModes.indexOf(mode) < 0) { mode = "send"; }
+    if (externalAnnotateMode) { mode = "copy"; }
+    else if (annotModes.indexOf(mode) < 0) { mode = "send"; }
     var bot = (pg && pg.bot) || "";
 
     function order(a, b) {
@@ -2889,13 +2892,27 @@
     }
 
     // --- the layout ---
-    var list = el("div", "alist");
+    var list = initial ? initial.list : el("div", "alist");
     var foot = el("div", "afoot");
     var sentinel = el("div", "asent");
     if (!whole) {
-      page.appendChild(list);
+      if (!initial) { page.appendChild(list); }
       page.appendChild(foot);
       page.appendChild(sentinel);
+    }
+
+    if (!whole && pg.can_open_external_annotate) {
+      var browser = el("div", "answer-browser-action");
+      var openBrowser = button("Open in browser", "btn small");
+      openBrowser.addEventListener("click", function () {
+        var url = new URL("/app?p=" + encodeURIComponent(id) + "&from=external-annotate", window.location.href).href;
+        if (tg && typeof tg.openLink === "function") {
+          try { tg.openLink(url); return; } catch (e) { /* use the browser fallback */ }
+        }
+        window.open(url, "_blank", "noopener,noreferrer");
+      });
+      browser.appendChild(openBrowser);
+      page.insertBefore(browser, list);
     }
 
     var bar = el("div", "abar");
@@ -2910,6 +2927,7 @@
     reviewKeys.setAttribute("aria-hidden", "true");
     review.appendChild(reviewKeys);
     bar.appendChild(count);
+    bar.appendChild(navHint);
     bar.appendChild(navHint);
     bar.appendChild(review);
     document.body.appendChild(bar);
@@ -3156,12 +3174,12 @@
           });
           hint.textContent = mode === "send" && !sendPath() ? noSendText() : "";
         }
-        annotModes.forEach(function (m) {
+        (externalAnnotateMode ? ["copy"] : annotModes).forEach(function (m) {
           var b = el("button", "", annotModeLabel[m]);
           b.type = "button";
           b.setAttribute("role", "radio");
           b.setAttribute("data-mode", m);
-          b.addEventListener("click", function () { hap("light"); mode = m; save("rex-tg.annotate.mode", m === "send" ? null : m); sync(); });
+          b.addEventListener("click", function () { hap("light"); mode = m; if (!externalAnnotateMode) { save("rex-tg.annotate.mode", m === "send" ? null : m); } sync(); });
           seg2.appendChild(b);
         });
         mta.addEventListener("input", function () { msg = mta.value; persist(); sync(); });
@@ -3483,7 +3501,7 @@
       var c = el("article", "ans-card");
       var h = el("div", "ans-head");
       h.appendChild(el("span", "ans-at", it.at));
-      if (!externalAnswerMode && pg && pg.kind === "annotate" && it.bookmarkable) {
+      if (!externalAnnotateMode && !externalAnswerMode && pg && pg.kind === "annotate" && it.bookmarkable) {
         var saveAnswer = button("", "ibtn ans-bookmark");
         setBookmarkButton(it, saveAnswer, false);
         saveAnswer.addEventListener("click", function () { saveAnswerBookmark(it, saveAnswer); });
@@ -3638,6 +3656,21 @@
         refreshBadges();
         focusInitialBlock();
       }
+    } else if (initial) {
+      initial.data.items.forEach(function (it, index) {
+        var body = list.children[index].querySelector(".ans");
+        markBlocks(body, it);
+        scrollTables(body);
+        wire(body, it);
+        renderMermaid(body);
+        oldest = it.id;
+      });
+      firstLoad = false;
+      more = !!initial.data.more && !!oldest;
+      refreshBadges();
+      focusInitialBlock();
+      drawFoot();
+      watch();
     } else {
       syncBar();
       loadMore();
@@ -4283,6 +4316,14 @@
   // --- the page ---
 
   var fromKb = params.get("from") === "kb";
+  if (externalAnnotateMode) {
+    var initialList = page.querySelector("[data-initial-annotate]");
+    var initialData = JSON.parse(initialList.getAttribute("data-initial-annotate"));
+    initialList.removeAttribute("data-initial-annotate");
+    setTitle(initialData.title);
+    annotatePage({kind: "annotate"}, false, {list: initialList, data: initialData});
+    return;
+  }
   if (!id && goView) {
     launch(goView, params.get("t") || "");
     return;

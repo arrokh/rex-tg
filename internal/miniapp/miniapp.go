@@ -302,6 +302,10 @@ func (s *Server) Handler() http.Handler {
 		s.headers(w, "text/html; charset=utf-8")
 		external := r.URL.Query().Get("from") == "external-bookmarks" || r.URL.Query().Get("from") == "external-answer"
 		shell := appHTML
+		if r.URL.Query().Get("from") == "external-annotate" {
+			s.externalAnnotate(w, r)
+			return
+		}
 		if external {
 			w.Header().Set("X-Frame-Options", "DENY")
 			policy := strings.Replace(w.Header().Get("Content-Security-Policy"), " https://telegram.org", "", 1)
@@ -514,6 +518,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	out["can_open_external_pdf"] = s.externalFileAvailable(p)
 	out["can_open_external_bookmarks"] = p.Kind == KindBookmarks && s.externalBookmarksAvailable(tailnetLogin(r))
 	out["can_open_external_answer"] = p.Kind == KindAnswer && s.externalAnswerAvailable(tailnetLogin(r))
+	out["can_open_external_annotate"] = p.Kind == KindAnnotate && s.externalAnnotateAvailable(tailnetLogin(r))
 
 	if s.annot != nil && s.control != nil && (p.Kind == KindAnnotate || p.Kind == KindAnswer) && p.Thread > 0 && p.Conv > 0 {
 		out["can_send_notes"] = s.canSendBoundMessage(r)
@@ -616,7 +621,7 @@ func (s *Server) readFile(r *http.Request, root, rel, offeredFile string) (View,
 }
 
 func hasExternalMode(r *http.Request) bool {
-	return r.Header.Get(externalBookmarksHeader) != "" || r.Header.Get(externalAnswerHeader) != ""
+	return r.Header.Get(externalBookmarksHeader) != "" || r.Header.Get(externalAnswerHeader) != "" || r.Header.Get(externalAnnotateHeader) != ""
 }
 
 func (s *Server) externalRequestOK(r *http.Request) bool {
@@ -624,6 +629,10 @@ func (s *Server) externalRequestOK(r *http.Request) bool {
 		return false
 	}
 	bookmarks, answer := r.Header.Get(externalBookmarksHeader), r.Header.Get(externalAnswerHeader)
+	annotate := r.Header.Get(externalAnnotateHeader)
+	if annotate != "" {
+		return annotate == "1" && bookmarks == "" && answer == "" && s.externalAnnotateRequestOK(r)
+	}
 	if bookmarks == "1" && answer == "" {
 		return s.externalBookmarksRequestOK(r)
 	}

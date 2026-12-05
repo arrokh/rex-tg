@@ -120,7 +120,7 @@ func TestExternalAnswerUIUsesTailscaleWithoutMiniAppCredentials(t *testing.T) {
 	js := string(appJS)
 	for _, want := range []string{
 		`var externalAnswerMode = params.get("from") === "external-answer";`,
-		`var externalMode = externalBookmarksMode || externalAnswerMode;`,
+		`var externalMode = externalBookmarksMode || externalAnswerMode || externalAnnotateMode;`,
 		`var initData = externalMode ? "" : (tg ? tg.initData : "");`,
 		`var key = externalMode ? "" : (params.get("k") || "");`,
 		`{ "X-Rex-External-Answer": "1" }`,
