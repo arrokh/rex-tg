@@ -3657,10 +3657,17 @@
     add.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
     toolbar.appendChild(intro);
     toolbar.appendChild(add);
+    var batch = el("div", "template-batch");
+    var sendSelected = button("Send selected (0)", "btn primary");
+    var uncheckAll = button("Uncheck all", "btn");
+    batch.appendChild(sendSelected);
+    batch.appendChild(uncheckAll);
+    batch.hidden = true;
     var list = el("div", "template-list");
     var hint = el("p", "hint", "");
     var pendingBox = el("div", "template-pending");
     page.appendChild(toolbar);
+    page.appendChild(batch);
     page.appendChild(hint);
     page.appendChild(pendingBox);
     page.appendChild(list);
@@ -3696,8 +3703,32 @@
         return true;
       } catch (e) { return false; }
     }
-    var items = [], legacyItems = readTemplates();
+    var items = [], legacyItems = readTemplates(), selectedIDs = [];
     pending = readPending();
+
+    function selectedTemplates() {
+      var byID = {};
+      items.forEach(function (t) { byID[t.id] = t; });
+      return selectedIDs.map(function (selectedID) { return byID[selectedID]; }).filter(Boolean);
+    }
+    function selectionRank(templateID) { return selectedIDs.indexOf(templateID) + 1; }
+    function toggleTemplateSelection(template) {
+      if (sending || reordering || !templatesReady) { return; }
+      var index = selectedIDs.indexOf(template.id);
+      if (index < 0) { selectedIDs.push(template.id); }
+      else { selectedIDs.splice(index, 1); }
+      hap("light");
+      draw();
+      var next = list.querySelector('[data-template-select="' + template.id + '"]');
+      if (next) { next.focus(); }
+    }
+    function clearTemplateSelection() {
+      if (!selectedIDs.length || sending || reordering) { return; }
+      selectedIDs = [];
+      draw();
+      var first = list.querySelector(".template-select");
+      if (first) { first.focus(); }
+    }
 
     function setTemplates(remote, deleted) {
       var saved = remote || [], ids = {};
@@ -3708,6 +3739,9 @@
       legacyItems = legacyItems.filter(function (t) { return !ids[t.id]; });
       save(templatesKey, legacyItems.length ? JSON.stringify(legacyItems) : null);
       items = saved.concat(legacyItems);
+      var available = {};
+      items.forEach(function (t) { available[t.id] = true; });
+      selectedIDs = selectedIDs.filter(function (selectedID) { return available[selectedID]; });
       migrationWarning = legacyItems.length
         ? "Some templates saved on this device are not synced yet. They remain available here."
         : "";
@@ -3842,6 +3876,18 @@
       run(item, live);
     }
 
+    function sendSelectedTemplates() {
+      if (!canSend || sending || reordering || !templatesReady) { return; }
+      var chosen = selectedTemplates();
+      var text = chosen.map(function (t) { return t.text; }).join("\n\n");
+      if (!text.trim()) { return; }
+      if (utf8Length(text) > 16000) {
+        toast({ ok: false, message: "Selected templates exceed 16,000 bytes. Uncheck some templates and try again." });
+        return;
+      }
+      sendTemplate({ text: text });
+    }
+
     function run(item, live) {
       var action = live || { act: act(), at: Date.now(), text: item.text };
       if (!live) { action.text = item.text; }
@@ -3894,10 +3940,21 @@
     function draw() {
       list.textContent = "";
       var sharedCount = Math.max(0, items.length - legacyItems.length);
+      var chosen = selectedTemplates();
+      var selectedText = chosen.map(function (t) { return t.text; }).join("\n\n");
+      var selectionTooLong = utf8Length(selectedText) > 16000;
       add.disabled = !canEdit || sending || reordering || !templatesReady || items.length >= maxTemplates;
-      hint.textContent = reordering ? "Saving template order…" : (migrationWarning || (!canEdit
-        ? "Saving needs fresh Telegram data, or a verified owner Tailscale login for keyboard launches. Reopen Templates to refresh."
-        : (!canSend ? "Sending needs fresh Telegram data, or a verified owner Tailscale login for keyboard launches. Reopen Templates to refresh." : "Use the arrows to reorder shared templates.")));
+      batch.hidden = !chosen.length;
+      sendSelected.textContent = "Send selected (" + chosen.length + ")";
+      sendSelected.disabled = !canSend || sending || reordering || !templatesReady || selectionTooLong;
+      sendSelected.title = selectionTooLong ? "The combined message exceeds 16,000 bytes." : "";
+      uncheckAll.disabled = sending || reordering || !templatesReady;
+      hint.textContent = reordering ? "Saving template order…" : (selectionTooLong
+        ? "Selected templates exceed 16,000 bytes. Uncheck some templates to send them together."
+        : chosen.length ? "Selected templates send as one message in the order checked."
+        : migrationWarning || (!canEdit
+          ? "Saving needs fresh Telegram data, or a verified owner Tailscale login for keyboard launches. Reopen Templates to refresh."
+          : (!canSend ? "Sending needs fresh Telegram data, or a verified owner Tailscale login for keyboard launches. Reopen Templates to refresh." : "Use the arrows to reorder shared templates.")));
       pendingBox.textContent = "";
       if (pending) {
         pendingBox.appendChild(el("p", "template-pending-text", "A previous send may still reach the agent. Retry the same send ID, or check the topic before sending again."));
@@ -3922,8 +3979,22 @@
         var heading = el("div", "template-heading");
         var title = el("h2", "template-title", t.name);
         heading.appendChild(title);
+        var order = el("div", "template-order");
+        var rank = selectionRank(t.id);
+        var selectLabel = rank
+          ? "Uncheck template " + t.name + " (selection order " + rank + ")"
+          : "Select template " + t.name;
+        var select = button("", "btn template-select", selectLabel);
+        select.title = selectLabel;
+        select.setAttribute("data-template-select", t.id);
+        select.setAttribute("aria-pressed", rank ? "true" : "false");
+        select.disabled = sending || reordering || !templatesReady;
+        select.innerHTML = (rank
+          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>'
+          : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>') + (rank ? "<span>" + rank + "</span>" : "");
+        select.addEventListener("click", function () { toggleTemplateSelection(t); });
+        order.appendChild(select);
         if (index < sharedCount) {
-          var order = el("div", "template-order");
           [-1, 1].forEach(function (direction) {
             var up = direction < 0;
             var move = button("", "btn template-move", "Move template " + (up ? "up" : "down"));
@@ -3935,8 +4006,8 @@
             move.addEventListener("click", function () { moveTemplate(index, direction); });
             order.appendChild(move);
           });
-          heading.appendChild(order);
         }
+        heading.appendChild(order);
         var body = el("p", "template-body", t.text);
         var actions = el("div", "template-actions");
         var sendLabel = sending && pending && pending.text === t.text ? "Sending…" : pending && pending.text === t.text ? "Check send" : "Send to agent";
@@ -3957,6 +4028,8 @@
     }
 
     add.addEventListener("click", function () { editTemplate(null); });
+    sendSelected.addEventListener("click", sendSelectedTemplates);
+    uncheckAll.addEventListener("click", clearTemplateSelection);
     draw();
     api("api/templates?id=" + encodeURIComponent(id)).then(function (r) {
       if (!legacyItems.length) { return r; }

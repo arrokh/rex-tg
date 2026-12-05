@@ -169,6 +169,14 @@ func fileOfferMarkup(st *store.Store, base string) func(store.Part) *telegram.In
 				Text:         "📎 " + number,
 				CallbackData: fmt.Sprintf("%s:%d:%d", fileOfferData, p.OutboxID, i),
 			})
+			// Telegram limits copied text to 256 UTF-16 characters. Do not
+			// let a long path make the entire offer keyboard invalid.
+			if format.UTF16Len(o.Paths[i]) <= 256 {
+				row = append(row, telegram.InlineKeyboardButton{
+					Text:     "📋 " + number,
+					CopyText: &telegram.CopyTextButton{Text: o.Paths[i]},
+				})
+			}
 			rows = append(rows, row)
 		}
 		return &telegram.InlineKeyboardMarkup{InlineKeyboard: rows}
