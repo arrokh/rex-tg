@@ -99,10 +99,18 @@ func (s *Server) annotateList(w http.ResponseWriter, r *http.Request) {
 		}
 		before = n
 	}
-	items, more, err := s.annot.Answers(r.Context(), p.Thread, p.Conv, before, annotatePage)
+	out, err := s.renderAnnotateList(r, p, before)
 	if err != nil {
 		http.Error(w, `{"error":"Could not read the answers. Try again."}`, http.StatusServiceUnavailable)
 		return
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func (s *Server) renderAnnotateList(r *http.Request, p Page, before int64) (AnnotateList, error) {
+	items, more, err := s.annot.Answers(r.Context(), p.Thread, p.Conv, before, annotatePage)
+	if err != nil {
+		return AnnotateList{}, err
 	}
 	out := AnnotateList{Title: p.Title, Bot: s.annot.BotName(), Items: make([]AnnotateItem, 0, len(items)), More: more}
 	for _, it := range items {
@@ -117,7 +125,7 @@ func (s *Server) annotateList(w http.ResponseWriter, r *http.Request) {
 			Bookmarkable: it.Bookmarkable, Bookmarked: it.Bookmarked,
 		})
 	}
-	_ = json.NewEncoder(w).Encode(out)
+	return out, nil
 }
 
 // annotateDraft keeps a draft for an older Annotate page. It sends nothing:

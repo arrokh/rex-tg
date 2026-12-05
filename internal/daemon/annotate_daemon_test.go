@@ -313,6 +313,25 @@ func TestKeyboardAnnotateSendsDirectlyAndKeepsNotesOnce(t *testing.T) {
 	}
 }
 
+func TestAnnotateCommandOpensSignedInlinePage(t *testing.T) {
+	addr := freeAddr(t)
+	e, _, topic := piTopicCfg(t, "pi-inline-annotate", func(e *env) {
+		e.cfg.MiniApp.URL = "https://mac.example.ts.net:8443"
+		e.cfg.MiniApp.Listen = addr
+	})
+	e.say(topic, "/annotate")
+	e.waitText(topic, "Open Annotate for this topic.")
+	url := webAppURL(e, topic, "Open Annotate")
+	id := pageID(url)
+	if id == "" || url != "https://mac.example.ts.net:8443/app?p="+id {
+		t.Fatal("expected a direct page URL without a keyboard key")
+	}
+	code, page := miniGet(t, e, addr, "/api/page?id="+id, ownerID)
+	if code != http.StatusOK || page["kind"] != "annotate" || page["thread"] != float64(storeThreadID(t, e)) || page["can_send_notes"] != true {
+		t.Fatalf("signed Annotate page: %d %v", code, page)
+	}
+}
+
 // Notes on a whole answer go to the agent from the answer's page, signed:
 // the page knows its topic, and the same act sends once.
 func TestWholeAnswerNotesGoToTheAgent(t *testing.T) {

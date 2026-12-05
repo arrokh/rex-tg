@@ -66,7 +66,7 @@ func (d *daemon) mainCommand(r inbound.Route, chat, thread int64, inTopic bool) 
 	case "config":
 		d.say(chat, thread, "⚙️ Config needs the Mini App. Use /model or /effort in a linked topic to configure that session.", nil)
 	case "annotate":
-		d.say(chat, thread, annotateText, nil)
+		d.annotateCommand(chat, thread)
 	case "templates":
 		d.templatesCommand(chat, thread)
 	case "bookmarks":
