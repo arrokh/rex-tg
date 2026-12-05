@@ -424,7 +424,7 @@ Requires `[miniapp] url` and HTTPS via Tailscale Serve. Keep the listener on loo
 
 | Page / feature | Behavior |
 | --- | --- |
-| Control panel | Agents, Topics, and New agent tabs; search, state filters, grouping, open topics, rename, unlink, and clean up stopped topics. |
+| Control panel | Agents, Topics, Board, and New agent tabs; search, state filters, grouping, open topics, rename, unlink, and clean up stopped topics. Board groups linked sessions by Rex state, keeps Idle distinct from Done, and opens Annotate for the exact topic/session binding. |
 | Folder explorer | Starts in your home folder; shows folders, optional hidden entries, pinned/recent folders, and repository badges. Forget one/all recent folders without deleting files. |
 | Live screen | Read-only terminal colors, refresh while visible, pause, fit width, and scroll-to-bottom controls. It sends no input. |
 | File browser | Read-only folder tree; redacted text/Markdown and supported image/video previews. HTML/video/PDF browser links require the owner's Tailscale identity; PDFs open externally as `application/pdf` with byte-range support. Path containment, ignored-file filtering, and credential-name filtering apply. |

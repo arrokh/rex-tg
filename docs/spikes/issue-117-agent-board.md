@@ -1,0 +1,38 @@
+# Issue #117: Agent Board verification
+
+Date: 2026-12-06.
+
+This record covers the integration of the Board UI and Rex-tg exact-session launch path. It records implementation evidence, not a guarantee about Telegram clients or every Rex version.
+
+## Contract
+
+- The Board uses the Rex state on the existing Panel agent record: `working`, `blocked`, `idle`, `done`, and `error`. Unrecognized values map to `unknown`. In particular, `idle` remains distinct from `done`.
+- A card needs both the open topic ID and its current conversation ID. The server checks that the topic is live or offline, still points to that conversation, and that the conversation points back to the topic, in one store transaction.
+- Exact Annotate launches pin the page to that conversation. A stale binding returns HTTP 409; it does not open the replacement session, select a topic, or create one. The original keyboard Annotate launch without a conversation ID keeps its existing behavior.
+- The Board filter uses the pinned Zag 1.49.0 radio-group bundle. It is served from the Mini App's origin and loaded when the Board opens. No runtime Node service or CDN request is used. Provenance, licenses, hashes, and rebuild steps are in [`internal/miniapp/third_party/board-filter-sdk/README.md`](../../internal/miniapp/third_party/board-filter-sdk/README.md).
+
+## Size
+
+Measured on Go 1.27.3 with `go build -o <temp>/rex-tg ./cmd/rex-tg`:
+
+| Item | Bytes |
+| --- | ---: |
+| Base binary at `50cb9489bee67c0410454d1952dc447746095234` | 28,994,194 |
+| Integrated binary | 29,061,154 |
+| Binary increase | 66,960 (0.231%) |
+| Board filter bundle, uncompressed | 40,792 |
+| Board filter bundle, gzip | 13,944 |
+| `app.html` source, base → integrated | 46,468 → 51,063 (+4,595) |
+| `app.js` source, base → integrated | 195,232 → 209,283 (+14,051) |
+
+The browser receives the filter as gzip. The app-shell figures are source sizes; the Board code is part of the existing HTML and JavaScript shell.
+
+## Verification
+
+- `go test ./internal/miniapp ./internal/daemon ./internal/store` passed.
+- `make check` passed, including gofmt verification, vet, staticcheck, and `go test -race ./...`.
+- `go vet -tags e2e ./...` passed.
+- `make e2e` passed using the isolated end-to-end suite.
+- `agent-browser session list` reported no active sessions; no browser sessions were closed.
+- The UI lane reported passing synthetic Chrome checks for desktop and phone layout, keyboard status filtering, per-session Annotate histories, stale-card handling, and Board return state. Those checks used synthetic fixtures.
+- Telegram WebViews were **not** run on iOS or Android. No test Telegram account or device setup was authorized. No real user data, sessions, or credentials were used.

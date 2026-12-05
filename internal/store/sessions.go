@@ -474,6 +474,46 @@ func (s *Store) ThreadByConversation(ctx context.Context, convID int64) (Thread,
 		(SELECT thread_id FROM conversation WHERE id=?)`, convID, convID)
 }
 
+// CurrentTopicConversation reads a topic and its exact current conversation
+// from one SQLite snapshot. Open live or offline topics are accepted; stale,
+// closed, missing, or incorrectly owned bindings return ok=false.
+func (s *Store) CurrentTopicConversation(ctx context.Context, threadID, convID int64) (Thread, Conversation, bool, error) {
+	if threadID <= 0 || convID <= 0 {
+		return Thread{}, Conversation{}, false, nil
+	}
+	var th Thread
+	var conv Conversation
+	var ok bool
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		t, err := getThread(ctx, tx, threadID)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if (t.Status != ThreadLive && t.Status != ThreadOffline) || t.CurrentConversationID != convID {
+			return nil
+		}
+		c, err := getConv(ctx, tx, convID)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if c.ThreadID != threadID {
+			return nil
+		}
+		th, conv, ok = t, c, true
+		return nil
+	})
+	if err != nil {
+		return Thread{}, Conversation{}, false, fmt.Errorf("store: current topic conversation: %w", err)
+	}
+	return th, conv, ok, nil
+}
+
 // ThreadLinkByConversation returns an open topic referenced by the conversation,
 // even when the conversation is historical there. Session resume uses this to
 // avoid taking over a topic that still belongs to a running session.

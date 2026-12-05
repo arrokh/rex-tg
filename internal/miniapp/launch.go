@@ -2,6 +2,7 @@ package miniapp
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -54,6 +55,16 @@ type Launcher interface {
 	// button names no topic). It sends nothing to the chat.
 	Launch(ctx context.Context, view string, thread int64) LaunchResult
 }
+
+// ExactAnnotateLauncher opens Annotate only if thread and conv still form
+// the topic's exact current binding. It must pin the returned page to conv.
+type ExactAnnotateLauncher interface {
+	LaunchAnnotateExact(ctx context.Context, thread, conv int64) (LaunchResult, error)
+}
+
+// ErrStaleAnnotateBinding means the selected thread and conversation are no
+// longer the exact current binding of an open topic.
+var ErrStaleAnnotateBinding = errors.New("miniapp: stale Annotate binding")
 
 // AnswerItem is one answer of the agent on the Annotate page.
 type AnswerItem struct {

@@ -1,0 +1,104 @@
+"""Loopback-only synthetic HTTP server for Mini App Board browser checks."""
+
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = Path(__file__).resolve().parent
+
+
+class FixtureServer(ThreadingHTTPServer):
+    def __init__(self, address):
+        super().__init__(address, Handler)
+        self.phase = "initial"
+        self.launch_requests = []
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: FixtureServer
+
+    def log_message(self, _format, *_args):
+        return
+
+    def send_bytes(self, body, content_type, status=200, headers=None):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        if headers:
+            for name, value in headers.items():
+                self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_json(self, payload, status=200):
+        self.send_bytes(json.dumps(payload).encode(), "application/json; charset=utf-8", status)
+
+    def do_GET(self):
+        request = urlsplit(self.path)
+        query = parse_qs(request.query)
+        path = request.path
+        if path == "/test/state/move":
+            self.server.phase = "moved"
+            self.send_json({"phase": self.server.phase})
+            return
+        if path == "/test/requests":
+            self.send_json(self.server.launch_requests)
+            return
+        if path == "/app":
+            body = (ROOT / "app.html").read_bytes()
+            csp = "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'"
+            self.send_bytes(body, "text/html; charset=utf-8", headers={"Content-Security-Policy": csp, "Cache-Control": "no-store"})
+            return
+        if path == "/app.js":
+            self.send_bytes((ROOT / "app.js").read_bytes(), "text/javascript; charset=utf-8")
+            return
+        if path == "/board-filter-1.49.0.js":
+            self.send_bytes((ROOT / "third_party/board-filter-1.49.0.js.gz").read_bytes(), "text/javascript; charset=utf-8", headers={"Content-Encoding": "gzip", "Cache-Control": "public, max-age=604800, immutable"})
+            return
+        if path == "/api/page":
+            page_id = query.get("id", [""])[0]
+            if page_id == "fixture-control":
+                self.send_json({"kind": "control", "title": "Synthetic Panel"})
+            elif page_id.startswith("fixture-annotate-"):
+                conv = page_id.rsplit("-", 1)[-1]
+                self.send_json({"kind": "annotate", "title": "Synthetic Annotate " + conv, "thread": 9100, "conv": int(conv)})
+            else:
+                self.send_json({"error": "Synthetic page not found."}, 404)
+            return
+        if path == "/api/control":
+            filename = "control-state-moved.json" if self.server.phase == "moved" else "control-state.json"
+            self.send_bytes((FIXTURES / filename).read_bytes(), "application/json; charset=utf-8")
+            return
+        if path == "/api/launch":
+            thread = query.get("t", [""])[0]
+            conv = query.get("conv", [""])[0]
+            self.server.launch_requests.append({"go": query.get("go", [""])[0], "thread": thread, "conv": conv})
+            if thread == "9107" and conv == "507":
+                self.server.phase = "moved"
+                self.send_json({"error": "The linked session changed."}, 409)
+                return
+            known = {"501": "9101", "502": "9102", "503": "9103", "504": "9104", "505": "9105", "506": "9106", "508": "9108", "509": "9109", "510": "9110", "607": "9107"}
+            if query.get("go", [""])[0] == "annotate" and known.get(conv) == thread:
+                self.send_json({"page": "fixture-annotate-" + conv})
+            else:
+                self.send_json({"error": "Synthetic session binding mismatch."}, 400)
+            return
+        if path == "/api/annotate":
+            page_id = query.get("id", [""])[0]
+            conv = page_id.rsplit("-", 1)[-1]
+            self.send_json({
+                "title": "Synthetic history for session " + conv,
+                "bot": "fixturebot",
+                "items": [{"id": 1, "at": "Jan 2 10:00", "html": "<p>Synthetic answer for session " + conv + "</p>", "bookmarkable": False, "bookmarked": False}],
+                "more": False
+            })
+            return
+        self.send_json({"error": "Synthetic route not found."}, 404)
+
+
+if __name__ == "__main__":
+    server = FixtureServer(("127.0.0.1", 8765))
+    print("Board fixture listening on http://127.0.0.1:8765/app?p=fixture-control&k=fixture-key", flush=True)
+    server.serve_forever()

@@ -20,6 +20,7 @@ rex-tg connects an agent in a local Rex pane to a topic in your private Telegram
 
 - [Architecture](architecture.md): components, data flow, recovery, and limitations.
 - [Design](design.md), [package contracts](implementation.md), and [transcript formats](agent-transcripts.md): implementation details for contributors.
+- [Issue #117 Board verification](spikes/issue-117-agent-board.md): state and launch contract, bundle size, checks, and device-test limits.
 - [Contributing](../CONTRIBUTING.md) and [security policy](../SECURITY.md): how to help and where to report problems.
 
 ## Related tool
