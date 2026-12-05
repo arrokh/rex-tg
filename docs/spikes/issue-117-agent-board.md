@@ -33,6 +33,6 @@ The browser receives the filter as gzip. The app-shell figures are source sizes;
 - `make check` passed, including gofmt verification, vet, staticcheck, and `go test -race ./...`.
 - `go vet -tags e2e ./...` passed.
 - `make e2e` passed using the isolated end-to-end suite.
-- `agent-browser session list` reported no active sessions; no browser sessions were closed.
-- The UI lane reported passing synthetic Chrome checks for desktop and phone layout, keyboard status filtering, per-session Annotate histories, stale-card handling, and Board return state. Those checks used synthetic fixtures.
-- Telegram WebViews were **not** run on iOS or Android. No test Telegram account or device setup was authorized. No real user data, sessions, or credentials were used.
+- The synthetic browser regression can be run with `python3 internal/miniapp/testdata/board/server.py`, then opening `http://127.0.0.1:8765/test/smoke` in a browser. It checks rendered state columns and filters, keyboard navigation and focus outline, distinct sessions in one folder, stale-link refusal, exact Annotate binding, and return focus. The responsive-grid check follows the browser viewport. The fixture omits Telegram's external script and contacts no Telegram or Rex service.
+- The earlier UI lane reported passing synthetic Chrome checks for desktop and phone layout, keyboard status filtering, per-session Annotate histories, stale-card handling, and Board return state. Those checks used synthetic fixtures.
+- Telegram WebView device acceptance remains **deferred**: WebViews were **not** run on iOS or Android. No test Telegram account or device setup was authorized. No real user data, sessions, or credentials were used.

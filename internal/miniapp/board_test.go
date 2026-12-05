@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 )
 
@@ -42,33 +41,6 @@ func TestBoardFilterAssetIsBundledAndServedAsImmutableGzip(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("served Board SDK differs from the versioned bundle: served=%d bundled=%d bytes", len(got), len(want))
-	}
-}
-
-func TestBoardUsesExactRexStateAndSessionBinding(t *testing.T) {
-	js, html := string(appJS), string(appHTML)
-	for _, want := range []string{
-		`boardStateValues = ["working", "blocked", "idle", "done", "error"]`,
-		`unknown: "Unknown", empty: "State unavailable"`,
-		`api("api/launch?go=annotate&t=" + encodeURIComponent(pair.thread) + "&conv=" + encodeURIComponent(pair.conv))`,
-		`e && e.status === 409`,
-		`Its session link changed, so Annotate was not opened. The Board has refreshed`,
-		`rootBack = backToBoard;`,
-		`‹ Back to Board`,
-		`board-filter-1.49.0.js`,
-	} {
-		if !strings.Contains(js, want) {
-			t.Errorf("app.js lacks Board behavior %q", want)
-		}
-	}
-	for _, want := range []string{
-		`.board-grid { display: grid;`,
-		`@media (max-width: 640px) { .board-grid { grid-template-columns: minmax(0, 1fr); } }`,
-		`.board-filter-item[data-focus-visible="true"]`,
-	} {
-		if !strings.Contains(html, want) {
-			t.Errorf("app.html lacks Board layout or accessible-filter styling %q", want)
-		}
 	}
 }
 

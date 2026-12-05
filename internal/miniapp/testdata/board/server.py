@@ -46,8 +46,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/test/requests":
             self.send_json(self.server.launch_requests)
             return
+        if path == "/test/smoke":
+            body = (FIXTURES / "smoke.html").read_bytes()
+            self.send_bytes(body, "text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+            return
         if path == "/app":
             body = (ROOT / "app.html").read_bytes()
+            telegram_script = b'<script src="https://telegram.org/js/telegram-web-app.js"></script>'
+            body = body.replace(telegram_script, b"")
             csp = "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'"
             self.send_bytes(body, "text/html; charset=utf-8", headers={"Content-Security-Policy": csp, "Cache-Control": "no-store"})
             return
@@ -100,5 +106,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     server = FixtureServer(("127.0.0.1", 8765))
-    print("Board fixture listening on http://127.0.0.1:8765/app?p=fixture-control&k=fixture-key", flush=True)
+    print("Board fixture smoke at http://127.0.0.1:8765/test/smoke", flush=True)
     server.serve_forever()
