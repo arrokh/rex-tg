@@ -3168,11 +3168,11 @@ func buttonURL(m tgtest.Message, sub string) string {
 	return ""
 }
 
-// Telegram does not tell the bot that the user deleted a topic. The /agents
-// button still works: rex-tg finds the topic gone and makes a new one for the
-// same session.
-func TestDeletedTopicIsMadeAgainFromAgents(t *testing.T) {
+// A verified Telegram topic deletion detaches only the local link and never
+// replaces the deleted topic around the same pane.
+func TestDeletedTopicDetachesAutomaticallyFromAgents(t *testing.T) {
 	e, _, thread := piTopic(t, "pi-deleted")
+	createCalls := len(e.tg.Calls("createForumTopic"))
 	e.tg.DeleteTopic(chatID, thread) // the user deletes the topic in Telegram
 
 	list := e.agentsList()
@@ -3181,27 +3181,83 @@ func TestDeletedTopicIsMadeAgainFromAgents(t *testing.T) {
 		t.Fatalf("the topic button must report the tap, not open a link: %+v", list.Markup)
 	}
 	e.pressButton(list, data)
-	var fresh int64
-	e.waitFor("a new topic", func() bool {
-		for _, tp := range e.tg.Topics(chatID) {
-			if !tp.Deleted && tp.ThreadID != thread {
-				fresh = tp.ThreadID
-			}
-		}
-		return fresh != 0
+	e.waitFor("the deleted topic link to detach locally", func() bool {
+		th, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, thread)
+		return err == nil && ok && th.Status == store.ThreadClosed
 	})
-	e.waitFor("the link to the new topic", func() bool {
-		for _, m := range e.botMessages(0) {
-			if strings.Contains(m.Text, "Opened") && strings.HasSuffix(buttonURL(m, "Open topic"), fmt.Sprintf("/%d", fresh)) {
-				return true
-			}
-		}
-		return false
+	if got := len(e.tg.Calls("createForumTopic")); got != createCalls {
+		t.Fatalf("verified deletion created a replacement Telegram topic: calls %d, want %d", got, createCalls)
+	}
+}
+
+// An idle deleted topic is found by bounded name sync, without a Telegram send
+// or a user opening /agents.
+func TestDeletedIdleTopicDetachesLocally(t *testing.T) {
+	e, _, thread := piTopic(t, "pi-deleted-idle")
+	createCalls := len(e.tg.Calls("createForumTopic"))
+	e.stop()
+	e.tg.DeleteTopic(chatID, thread)
+	e.start() // name sync runs as soon as this daemon starts
+	e.waitFor("idle deleted topic to detach locally", func() bool {
+		th, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, thread)
+		return err == nil && ok && th.Status == store.ThreadClosed
 	})
-	e.waitText(fresh, "Linked")
-	e.waitText(fresh, "ready") // the backfill
-	e.say(fresh, "still there?")
-	e.waitFor("the paste", func() bool { return len(e.pastes()) == 1 })
+	if got := len(e.tg.Calls("createForumTopic")); got != createCalls {
+		t.Fatalf("idle deletion created a replacement Telegram topic: calls %d, want %d", got, createCalls)
+	}
+}
+
+// TOPIC_CLOSED is not proof of deletion, but the independent check still
+// detaches a locally unusable Telegram topic.
+func TestClosedTopicSendFailureDetachesOnlyLocalLink(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-topic-closed")
+	e.tg.FailNext("sendMessage", 1, 400, "TOPIC_CLOSED", 0)
+	e.tg.FailNext("editForumTopic", 1, 400, "TOPIC_CLOSED", 0)
+	before := len(e.tg.Calls("editForumTopic"))
+	p.User("produce an answer")
+	p.Final("answer after topic close")
+	e.waitFor("sender to independently validate the topic", func() bool {
+		return len(e.tg.Calls("editForumTopic")) > before
+	})
+	e.waitFor("closed topic to detach locally", func() bool {
+		th, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, thread)
+		return err == nil && ok && th.Status == store.ThreadClosed
+	})
+}
+
+// If an original send error is contradicted by the independent edit, keep the
+// still-present topic linked.
+func TestPresentTopicValidationKeepsLink(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-topic-present")
+	e.tg.FailNext("sendMessage", 1, 400, "TOPIC_DELETED", 0)
+	before := len(e.tg.Calls("editForumTopic"))
+	p.User("produce an answer")
+	p.Final("answer despite a false topic error")
+	e.waitFor("sender to independently validate the topic", func() bool {
+		return len(e.tg.Calls("editForumTopic")) > before
+	})
+	th, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, thread)
+	if err != nil || !ok || th.Status != store.ThreadLive {
+		t.Fatalf("present-topic validation detached the topic: %+v ok=%v err=%v", th, ok, err)
+	}
+}
+
+// A transient result from the independent validation is not deletion proof,
+// so the sender keeps the link.
+func TestTransientTopicValidationKeepsLink(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-topic-transient")
+	e.tg.FailNext("sendMessage", 1, 400, "TOPIC_DELETED", 0)
+	e.tg.FailNext("editForumTopic", 1, 429, "Too Many Requests", 1)
+	before := len(e.tg.Calls("editForumTopic"))
+	p.User("produce an answer")
+	p.Final("answer with uncertain topic")
+	e.waitFor("sender to attempt independent validation", func() bool {
+		return len(e.tg.Calls("editForumTopic")) > before
+	})
+	th, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, thread)
+	if err != nil || !ok || th.Status != store.ThreadLive {
+		t.Fatalf("transient validation detached the topic: %+v ok=%v err=%v", th, ok, err)
+	}
 }
 
 // A topic is named after its pane when the pane has its own name, else after

@@ -9,6 +9,59 @@ import (
 	"rex-tg/internal/store"
 )
 
+func TestSuppressedResumeRequiresExactHookIdentity(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(100, cwdA))
+	e.piHook("b1", "session_start", "p1", "startup", e.at(1))
+	original := e.conv(agents.Pi, "p1")
+	th := e.link(original)
+
+	// The original Pi exits; its offline topic is kept for the active recreate.
+	e.rx.setBlock(sess1, "b1", shellProc(777))
+	wantKinds(t, e.event(rex.ProcessChanged, "b1"), SessionStopped, TopicOffline)
+	e.reg.SuppressGuessFor(original.ID, true)
+	e.rx.setBlock(sess1, "b2", piProc(101, cwdA))
+
+	for i, tc := range []struct {
+		name, transcript, cwd string
+	}{
+		{name: "different transcript", transcript: original.Transcript + ".other", cwd: original.CWD},
+		{name: "different cwd", transcript: original.Transcript, cwd: original.CWD + "-other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := e.hook(agents.Pi, "session_start", "b2", e.at(float64(5+i)), map[string]any{
+				"hook_event_name": "session_start", "reason": "resume", "session_file": tc.transcript,
+				"cwd": tc.cwd, "session_id": original.NativeID,
+			})
+			if len(ch) != 0 {
+				t.Fatalf("mismatched hook changes = %v", kinds(ch))
+			}
+			got := e.conv(agents.Pi, original.NativeID)
+			if got.ID != original.ID || got.Transcript != original.Transcript || got.CWD != original.CWD {
+				t.Fatalf("mismatched hook changed original conversation: %+v", got)
+			}
+			if got := e.thread(th.ID); got.Status != store.ThreadOffline || got.CurrentConversationID != original.ID {
+				t.Fatalf("mismatched hook claimed original topic: %+v", got)
+			}
+			if got := e.pane("b2"); got.ConversationID != 0 {
+				t.Fatalf("mismatched hook occupied new pane with old conversation: %+v", got)
+			}
+		})
+	}
+
+	ch := e.hook(agents.Pi, "session_start", "b2", e.at(8), map[string]any{
+		"hook_event_name": "session_start", "reason": "resume", "session_file": original.Transcript,
+		"cwd": original.CWD, "session_id": original.NativeID,
+	})
+	wantKinds(t, ch, Resume, TopicLive)
+	if got := e.thread(th.ID); got.Status != store.ThreadLive || got.CurrentConversationID != original.ID {
+		t.Fatalf("exact resume did not reclaim its topic: %+v", got)
+	}
+	if got := e.pane("b2"); got.ConversationID != original.ID || got.Source != store.SourceHook {
+		t.Fatalf("exact resume pane = %+v", got)
+	}
+}
+
 func TestClaudeSessionStartedWithTailStart(t *testing.T) {
 	e := newEnv(t)
 	e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))

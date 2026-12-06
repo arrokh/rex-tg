@@ -41,6 +41,7 @@ const (
 		"/unlink - stop mirroring this session\n" +
 		"/queue - see waiting messages and send the eligible FIFO prefix now\n" +
 		"/last - post the newest answer held from the Mac, once\n" +
+		"/recreate - gracefully restart an idle Pi in a new tab, keeping its topic and session\n" +
 		"/bookmark or /b - save the message you are replying to\n" +
 		"/bookmarks - open saved messages\n" +
 		"/attach - choose an unattached Rex agent for this topic\n" +
@@ -406,6 +407,8 @@ func (d *daemon) topicCommand(u telegram.Update, m *telegram.Message, th store.T
 		d.resend(th, upd, r.Args)
 	case "queue":
 		d.queueCommand(th)
+	case "recreate":
+		d.recreateCommand(th, upd, r.Args)
 	case "last":
 		if r.Args != "" {
 			reply("last", "Usage: /last")

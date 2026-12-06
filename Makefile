@@ -18,7 +18,7 @@ CORE_TESTS := TestPairing TestAgentsListsPiPane TestOpenTopicWithIntroAndBackfil
 	TestMessageWaitsForIdleThenTypes TestRefusedWhenShellInFront TestProgressMessageBecomesSummary \
 	TestPermissionAlert TestPiVimReachesInsertBeforeThePaste TestClaudeVisualModeIsLeftBeforeThePaste \
 	TestUnknownReplyIsCheckedAndSentOnce TestFailedTypingIsNeverRetried TestRestartRecovery \
-	TestPaneClosedClosesTopicAndKeepsHistory TestAgentDyingMidTurnEndsTheTurn TestDeletedTopicIsMadeAgainFromAgents \
+	TestPaneClosedClosesTopicAndKeepsHistory TestAgentDyingMidTurnEndsTheTurn TestDeletedTopicDetachesAutomaticallyFromAgents \
 	TestNewStartsAnAgentAndOpensItsTopic TestFinalAnswerImageIsSentAfterTheAnswer
 empty :=
 space := $(empty) $(empty)

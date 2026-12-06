@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rex-tg Board fixture smoke</title>
+<style>
+  body { margin: 16px; font: 16px/1.5 system-ui, sans-serif; }
+  #result { font-weight: 700; }
+  #log { white-space: pre-wrap; }
+  iframe { display: block; width: 100%; height: 75vh; border: 1px solid #888; }
+</style>
+</head>
+<body>
+<h1>Agent Board browser smoke</h1>
+<p id="result" data-result="running" role="status">Running synthetic Board checks…</p>
+<pre id="log"></pre>
+<iframe id="app" title="Synthetic rex-tg Mini App"></iframe>
+<script>
+(function () {
+  var frame = document.getElementById("app");
+  var result = document.getElementById("result");
+  var log = document.getElementById("log");
+
+  function report(ok, message) {
+    if (!ok) { throw new Error("Assertion failed: " + message); }
+    log.textContent += "PASS " + message + "\n";
+  }
+  function waitFor(check, message, timeout) {
+    timeout = timeout || 8000;
+    return new Promise(function (resolve, reject) {
+      var start = Date.now();
+      function poll() {
+        try {
+          var value = check();
+          if (value) { resolve(value); return; }
+        } catch (e) { /* the iframe may be navigating */ }
+        if (Date.now() - start >= timeout) { reject(new Error("Timed out waiting for " + message)); return; }
+        setTimeout(poll, 50);
+      }
+      poll();
+    });
+  }
+  function appDocument() { return frame.contentDocument; }
+  function boardCards() { return Array.prototype.slice.call(appDocument().querySelectorAll(".board-card")); }
+  function currentQuery() { return new URL(frame.contentWindow.location.href).searchParams; }
+  function filter(value) {
+    var input = appDocument().querySelector('.board-filter-item input[value="' + value + '"]');
+    if (!input) { throw new Error("Missing Board filter " + value); }
+    input.click();
+  }
+
+  async function run() {
+    try {
+      localStorage.removeItem("rex-tg.panel.board-filter");
+      localStorage.removeItem("rex-tg.panel.tab");
+      sessionStorage.removeItem("rex-tg.key");
+      sessionStorage.removeItem("rex-tg.panel.board-return");
+    } catch (e) { /* a clean browser profile starts empty */ }
+    frame.src = "/app?p=fixture-control&k=" + encodeURIComponent("fixture-" + "key");
+    await waitFor(function () {
+      return appDocument() && appDocument().getElementById("title") && appDocument().getElementById("title").textContent === "Synthetic Panel";
+    }, "the synthetic Panel page");
+    var doc = appDocument();
+    var boardTab = Array.prototype.slice.call(doc.querySelectorAll('[role="tab"]')).find(function (tab) {
+      return tab.textContent.trim() === "Board";
+    });
+    report(!!boardTab, "Panel exposes the Board tab");
+    boardTab.click();
+    await waitFor(function () { return doc.querySelector(".board-filter-item input") && boardCards().length === 10; }, "the Board and filter SDK");
+
+    var cards = boardCards();
+    var statuses = cards.map(function (card) { return card.getAttribute("data-board-status"); });
+    report(statuses.filter(function (value) { return value === "working"; }).length === 4, "working Rex states remain in the working column");
+    report(["blocked", "idle", "done", "error", "unknown", "empty"].every(function (value) { return statuses.indexOf(value) >= 0; }), "blocked, idle, done, error, unknown, and empty states stay distinct");
+    var apiFolderCards = cards.filter(function (card) {
+      return card.querySelector(".board-card-folder").textContent === "/tmp/rex-tg-board-fixture/api";
+    });
+    report(apiFolderCards.length === 2 && apiFolderCards[0] !== apiFolderCards[1], "two linked sessions in one folder render as separate cards");
+    report(!cards.some(function (card) { return card.textContent.indexOf("Synthetic unlinked session") >= 0; }), "unlinked sessions have no Board card");
+
+    var grid = doc.querySelector(".board-grid");
+    var columns = doc.defaultView.getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length;
+    report(doc.defaultView.getComputedStyle(grid).display === "grid", "Board cards use the responsive grid layout");
+    if (doc.defaultView.innerWidth <= 640) {
+      report(columns === 1, "phone-width Board layout uses one column");
+    } else {
+      report(columns > 1, "desktop-width Board layout uses multiple columns");
+    }
+    var filterRoot = doc.querySelector(".board-filter");
+    report(filterRoot.getAttribute("role") === "radiogroup" && filterRoot.getAttribute("aria-label") === "Filter by status", "status filter has an accessible radio-group name");
+    var allFilter = doc.querySelector('.board-filter-item input[value="all"]');
+    allFilter.focus();
+    allFilter.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await waitFor(function () {
+      var workingInput = doc.querySelector('.board-filter-item input[value="working"]');
+      return workingInput.checked && doc.activeElement === workingInput;
+    }, "keyboard status-filter navigation");
+    report(true, "ArrowRight moves the filter and keeps keyboard focus");
+    var workingItem = doc.querySelector('.board-filter-item input[value="working"]').closest(".board-filter-item");
+    var focusStyle = doc.defaultView.getComputedStyle(workingItem);
+    report(workingItem.hasAttribute("data-focus-visible") && focusStyle.outlineStyle !== "none" && parseFloat(focusStyle.outlineWidth) > 0, "keyboard focus receives a visible filter outline");
+
+    var expectedCounts = { working: 4, blocked: 1, idle: 1, done: 1, error: 1, unknown: 1, empty: 1 };
+    for (var value of Object.keys(expectedCounts)) {
+      filter(value);
+      await waitFor(function () {
+        var filtered = boardCards();
+        return filtered.length === expectedCounts[value] && filtered.every(function (card) {
+          return card.getAttribute("data-board-status") === value;
+        });
+      }, "filter " + value);
+      report(true, "filter " + value + " shows only matching sessions");
+    }
+    filter("all");
+    await waitFor(function () { return boardCards().length === 10; }, "all Board cards after clearing the filter");
+
+    var staleCard = doc.querySelector('[data-board-thread="9107"][data-board-conv="507"]');
+    report(!!staleCard, "fixture contains a card with a stale session binding");
+    staleCard.click();
+    await waitFor(function () {
+      var notice = doc.querySelector(".board-message");
+      return notice && notice.textContent.indexOf("session link changed") >= 0 &&
+        doc.querySelector('[data-board-thread="9107"][data-board-conv="607"]') &&
+        !doc.querySelector('[data-board-thread="9107"][data-board-conv="507"]');
+    }, "stale-card refusal and refreshed current session");
+    report(currentQuery().get("p") === "fixture-control", "a stale card does not navigate to Annotate");
+    var requests = await fetch("/test/requests").then(function (response) { return response.json(); });
+    report(requests.some(function (request) {
+      return request.go === "annotate" && request.thread === "9107" && request.conv === "507";
+    }), "stale-card launch sends the exact topic and conversation pair");
+
+    doc.querySelector('[data-board-thread="9107"][data-board-conv="607"]').click();
+    await waitFor(function () {
+      var query = currentQuery();
+      return query.get("p") === "fixture-annotate-607" && query.get("from") === "board" &&
+        appDocument().body.textContent.indexOf("Synthetic history for session 607") >= 0;
+    }, "Annotate pinned to the current conversation");
+    report(!!appDocument().querySelector('.backlink[aria-label="Back to the Board"]'), "Board-launched Annotate provides a Board return action");
+    appDocument().querySelector('.backlink[aria-label="Back to the Board"]').click();
+    await waitFor(function () {
+      return currentQuery().get("p") === "fixture-control" &&
+        appDocument().querySelector('[data-board-thread="9107"][data-board-conv="607"]');
+    }, "return to the Board with the current session link");
+    await waitFor(function () {
+      return appDocument().activeElement && appDocument().activeElement.id === "board-session-9107-607";
+    }, "focus restored to the returned Board card");
+    report(true, "return navigation restores the current card and focus");
+    result.dataset.result = "passed";
+    result.textContent = "PASS — synthetic Board browser checks completed.";
+  }
+
+  run().catch(function (error) {
+    log.textContent += "FAIL " + (error && error.message || error) + "\n";
+    result.dataset.result = "failed";
+    result.textContent = "FAIL — synthetic Board browser checks did not complete.";
+  });
+})();
+</script>
+</body>
+</html>

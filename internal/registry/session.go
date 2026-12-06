@@ -235,6 +235,10 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 	if err != nil {
 		return nil, fmt.Errorf("registry: find conversation: %w", err)
 	}
+	if found && r.suppressedGuesses[old.ID] &&
+		(how != store.SourceHook || s.Transcript != old.Transcript || s.CWD != old.CWD) {
+		return nil, nil // recreate requires the exact native-session hook identity
+	}
 	if found && pane.ConversationID == old.ID {
 		// Same session as before. Keep pid, name, and source current.
 		if pane.PID != mem.proc.pid || pane.ProcessName != mem.proc.name || (how == store.SourceHook && pane.Source != how) {

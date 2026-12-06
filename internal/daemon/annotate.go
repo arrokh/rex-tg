@@ -26,8 +26,9 @@ import (
 // web_app_data handler still accepts drafts from pages opened before this path.
 
 var (
-	_ miniapp.Launcher    = (*daemon)(nil)
-	_ miniapp.Annotations = (*daemon)(nil)
+	_ miniapp.Launcher              = (*daemon)(nil)
+	_ miniapp.ExactAnnotateLauncher = (*daemon)(nil)
+	_ miniapp.Annotations           = (*daemon)(nil)
 )
 
 const (
@@ -85,6 +86,31 @@ func (d *daemon) annotateCommand(chat, topic int64) {
 
 // Launch returns the page that a keyboard button opens (any goroutine). It
 // sends nothing to the chat.
+func (d *daemon) LaunchAnnotateExact(ctx context.Context, thread, conv int64) (miniapp.LaunchResult, error) {
+	if !d.miniAppReady() {
+		return miniapp.LaunchResult{Error: "The Mini App is not ready."}, nil
+	}
+	th, session, ok, err := d.st.CurrentTopicConversation(ctx, thread, conv)
+	if err != nil {
+		return miniapp.LaunchResult{}, err
+	}
+	if !ok {
+		return miniapp.LaunchResult{}, miniapp.ErrStaleAnnotateBinding
+	}
+	return d.annotatePage(th, session), nil
+}
+
+func (d *daemon) annotatePage(th store.Thread, conv store.Conversation) miniapp.LaunchResult {
+	id, err := d.livePageOf(miniapp.Page{
+		Kind: miniapp.KindAnnotate, Title: "✍️ " + topicShownName(th) + " · " + sessionLabel(conv),
+		Thread: th.ID, Conv: conv.ID, Dir: conv.CWD,
+	}, fmt.Sprintf("conv:%d", conv.ID))
+	if err != nil {
+		return miniapp.LaunchResult{Error: "Could not open Annotate."}
+	}
+	return miniapp.LaunchResult{Page: id}
+}
+
 func (d *daemon) Launch(ctx context.Context, view string, thread int64) miniapp.LaunchResult {
 	fail := func(s string) miniapp.LaunchResult { return miniapp.LaunchResult{Error: s} }
 	if !d.miniAppReady() {
@@ -159,12 +185,7 @@ func (d *daemon) Launch(ctx context.Context, view string, thread int64) miniapp.
 		if th.CurrentConversationID == 0 || err != nil {
 			return fail("This topic has no agent session yet.")
 		}
-		title := "✍️ " + topicShownName(th) + " · " + sessionLabel(conv)
-		id, err := d.livePageOf(miniapp.Page{Kind: miniapp.KindAnnotate, Title: title, Thread: th.ID, Conv: conv.ID, Dir: conv.CWD}, fmt.Sprintf("conv:%d", conv.ID))
-		if err != nil {
-			return fail("Could not open Annotate.")
-		}
-		return miniapp.LaunchResult{Page: id}
+		return d.annotatePage(th, conv)
 	case miniapp.ViewTemplates:
 		conv, err := d.st.Conversation(ctx, th.CurrentConversationID)
 		if th.CurrentConversationID == 0 || err != nil {

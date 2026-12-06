@@ -1,0 +1,93 @@
+{
+  "at": "10:10:00",
+  "paused": false,
+  "agents": [
+    {
+      "title": "Synthetic API cache plan",
+      "agent": "pi",
+      "folder": "/tmp/rex-tg-board-fixture/api",
+      "state": "idle",
+      "rexState": "working",
+      "topic": { "thread": 9101, "conv": 501, "name": "Synthetic cache" }
+    },
+    {
+      "title": "Synthetic retry handling",
+      "agent": "Claude Code",
+      "folder": "/tmp/rex-tg-board-fixture/api",
+      "state": "idle",
+      "rexState": "working",
+      "topic": { "thread": 9102, "conv": 502, "name": "Synthetic retries" }
+    },
+    {
+      "title": "Synthetic auth checks",
+      "agent": "Codex",
+      "folder": "/tmp/rex-tg-board-fixture/auth",
+      "state": "waiting for you",
+      "rexState": "blocked",
+      "topic": { "thread": 9103, "conv": 503, "name": "Synthetic auth" }
+    },
+    {
+      "title": "Synthetic docs pass",
+      "agent": "pi",
+      "folder": "/tmp/rex-tg-board-fixture/docs",
+      "state": "working",
+      "rexState": "idle",
+      "topic": { "thread": 9104, "conv": 504, "name": "Synthetic docs" }
+    },
+    {
+      "title": "Synthetic done is separate",
+      "agent": "Claude Code",
+      "folder": "/tmp/rex-tg-board-fixture/done",
+      "state": "idle",
+      "rexState": "done",
+      "topic": { "thread": 9105, "conv": 505, "name": "Synthetic done" }
+    },
+    {
+      "title": "Synthetic failing check",
+      "agent": "Codex",
+      "folder": "/tmp/rex-tg-board-fixture/error",
+      "state": "error",
+      "rexState": "error",
+      "topic": { "thread": 9106, "conv": 506, "name": "Synthetic error" }
+    },
+    {
+      "title": "Synthetic explicit unknown",
+      "agent": "pi",
+      "folder": "/tmp/rex-tg-board-fixture/unknown",
+      "state": "unknown",
+      "rexState": "unknown",
+      "topic": { "thread": 9108, "conv": 508, "name": "Synthetic unknown" }
+    },
+    {
+      "title": "Synthetic empty state",
+      "agent": "Claude Code",
+      "folder": "/tmp/rex-tg-board-fixture/empty",
+      "state": "",
+      "rexState": "",
+      "topic": { "thread": 9109, "conv": 509, "name": "Synthetic no state" }
+    },
+    {
+      "title": "Synthetic moving session",
+      "agent": "Codex",
+      "folder": "/tmp/rex-tg-board-fixture/moving",
+      "state": "working",
+      "rexState": "working",
+      "topic": { "thread": 9110, "conv": 510, "name": "Synthetic moving" }
+    },
+    {
+      "title": "Synthetic stale session",
+      "agent": "pi",
+      "folder": "/tmp/rex-tg-board-fixture/stale",
+      "state": "working",
+      "rexState": "working",
+      "topic": { "thread": 9107, "conv": 507, "name": "Synthetic stale binding" }
+    },
+    {
+      "title": "Synthetic unlinked session",
+      "agent": "pi",
+      "folder": "/tmp/rex-tg-board-fixture/unlinked",
+      "state": "working",
+      "rexState": "working"
+    }
+  ]
+}

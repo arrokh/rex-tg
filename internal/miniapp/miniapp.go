@@ -284,6 +284,8 @@ var (
 	xtermCSS []byte
 	//go:embed third_party/mermaid-12.0.0.min.js.gz
 	mermaidJS []byte
+	//go:embed third_party/board-filter-1.49.0.js.gz
+	boardFilterJS []byte
 )
 
 // Handler serves /app (the page shell), /app.js, the terminal and diagram libraries,
@@ -334,6 +336,12 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
 		_, _ = w.Write(mermaidJS)
+	})
+	mux.HandleFunc("GET /board-filter-1.49.0.js", func(w http.ResponseWriter, r *http.Request) {
+		s.headers(w, "text/javascript; charset=utf-8")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+		_, _ = w.Write(boardFilterJS)
 	})
 	mux.HandleFunc("GET /api/page", s.page)
 	mux.HandleFunc("GET /api/screen", s.liveScreen)

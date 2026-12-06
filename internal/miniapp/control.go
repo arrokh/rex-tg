@@ -42,26 +42,28 @@ type ControlState struct {
 
 // ControlAgent is an agent in a Rex pane.
 type ControlAgent struct {
-	Pane    int64         `json:"pane"`              // the pane's id in rex-tg
-	Name    string        `json:"name"`              // the name of its topic, or the one a topic would get
-	Label   string        `json:"label"`             // the pane's own name in Rex ("" for none)
-	Agent   string        `json:"agent"`             // "Claude Code", "pi", "Codex"
-	Emoji   string        `json:"emoji"`             // the state's emoji
-	State   string        `json:"state"`             // "working", "idle", "waiting for you", …
-	Since   string        `json:"since,omitempty"`   // how long it has been in that state: "3m"
-	Folder  string        `json:"folder,omitempty"`  // its working folder, with ~ for the home folder
-	Title   string        `json:"title,omitempty"`   // the session's title, redacted
-	Session string        `json:"session,omitempty"` // the Rex session the pane is in
-	Tab     string        `json:"tab,omitempty"`     // the name of the Rex tab the pane is in
-	Block   string        `json:"block"`             // the pane's id in Rex (OpNew's result names it)
-	Ready   bool          `json:"ready"`             // the session is known, so a topic can open
-	Mac     bool          `json:"mac,omitempty"`     // you work in the pane on the Mac
-	Topic   *ControlTopic `json:"topic,omitempty"`   // its topic, when it has one that is not closed
+	Pane     int64         `json:"pane"`              // the pane's id in rex-tg
+	Name     string        `json:"name"`              // the name of its topic, or the one a topic would get
+	Label    string        `json:"label"`             // the pane's own name in Rex ("" for none)
+	Agent    string        `json:"agent"`             // "Claude Code", "pi", "Codex"
+	Emoji    string        `json:"emoji"`             // the state's emoji
+	State    string        `json:"state"`             // "working", "idle", "waiting for you", …
+	RexState string        `json:"rexState"`          // raw Rex state: idle, working, done, blocked, error, or unknown
+	Since    string        `json:"since,omitempty"`   // how long it has been in that state: "3m"
+	Folder   string        `json:"folder,omitempty"`  // its working folder, with ~ for the home folder
+	Title    string        `json:"title,omitempty"`   // the session's title, redacted
+	Session  string        `json:"session,omitempty"` // the Rex session the pane is in
+	Tab      string        `json:"tab,omitempty"`     // the name of the Rex tab the pane is in
+	Block    string        `json:"block"`             // the pane's id in Rex (OpNew's result names it)
+	Ready    bool          `json:"ready"`             // the session is known, so a topic can open
+	Mac      bool          `json:"mac,omitempty"`     // you work in the pane on the Mac
+	Topic    *ControlTopic `json:"topic,omitempty"`   // its topic, when it has one that is not closed
 }
 
 // ControlTopic is the topic of an agent.
 type ControlTopic struct {
 	Thread int64  `json:"thread"` // the topic's id in rex-tg
+	Conv   int64  `json:"conv"`   // its current conversation ID
 	Name   string `json:"name"`
 	Status string `json:"status"` // "live" or "offline"
 	Link   string `json:"link"`   // https://t.me/<bot>/<topic>

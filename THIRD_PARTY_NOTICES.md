@@ -8,6 +8,7 @@ The root [MIT License](LICENSE) covers rex-tg's original code and documentation.
 | --- | --- | --- | --- |
 | xterm.js (`@xterm/xterm`) | 5.5.0 | `internal/miniapp/third_party/xterm-5.5.0.js` and `.css` | MIT; full copyright and permission notice in [LICENSE-xterm](internal/miniapp/third_party/LICENSE-xterm) |
 | Mermaid | 12.0.0 | `internal/miniapp/third_party/mermaid-12.0.0.min.js.gz` | MIT; full copyright and permission notice in [LICENSE-mermaid](internal/miniapp/third_party/LICENSE-mermaid) |
+| Zag vanilla radio group (Board status filter) | 1.49.0 | `internal/miniapp/third_party/board-filter-1.49.0.js.gz` | MIT; full notices for Zag and its bundled dependencies in [`board-filter-sdk/licenses`](internal/miniapp/third_party/board-filter-sdk/licenses/) |
 
 These assets are embedded in the binary and served by the Mini App. Keep the full notice with copies and redistributions. [Vendoring provenance and integrity](internal/miniapp/third_party/README.md) records the upstream package and update process. The original notice is retained unchanged.
 
