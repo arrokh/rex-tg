@@ -586,6 +586,24 @@ func (s *Store) SetThreadStatusIf(ctx context.Context, id int64, expected, statu
 	return n != 0, nil
 }
 
+// SetThreadStatusIfConversation closes only the open topic that still belongs
+// to convID. It protects delayed destructive lifecycle work from takeovers.
+func (s *Store) SetThreadStatusIfConversation(ctx context.Context, id, convID int64, status string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE thread SET status=?1,
+		closed_at = CASE WHEN ?1='closed' THEN COALESCE(closed_at, ?2) ELSE NULL END
+		WHERE id=?3 AND current_conversation_id=?4 AND status IN ('live','offline')
+		AND EXISTS (SELECT 1 FROM conversation c WHERE c.id=?4 AND c.thread_id=thread.id)`,
+		status, s.now().UnixMilli(), id, convID)
+	if err != nil {
+		return false, fmt.Errorf("store: set thread status for conversation: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: set thread status for conversation rows: %w", err)
+	}
+	return n != 0, nil
+}
+
 // SetThreadName changes a topic's name.
 func (s *Store) SetThreadName(ctx context.Context, id int64, name string) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE thread SET name=? WHERE id=?`, name, id)

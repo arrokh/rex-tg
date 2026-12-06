@@ -183,6 +183,8 @@ func (d *daemon) runRename(pl renamePlan) renameReport {
 // one: an explicit rename must reach Telegram, which may differ from what
 // rex-tg stored. An offline topic keeps its name until the agent runs again.
 func (d *daemon) renameTopicNow(pl renamePlan, rep *renameReport) {
+	unlock := d.lockTopic(pl.th.ID)
+	defer unlock()
 	th, err := d.st.Thread(d.ctx, pl.th.ID)
 	if err != nil || th.Status == store.ThreadClosed {
 		rep.skips = append(rep.skips, "the topic (it is unlinked)")

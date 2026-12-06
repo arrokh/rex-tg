@@ -133,6 +133,7 @@ The source-chat Open link waits for successful linkage and a durable intro. Back
 - A new conversation in the same pane may take over the existing topic. Old conversations remain history.
 - A resumed conversation may attach to its existing topic in a new pane while that topic is still open.
 - An agent exit or gone pane waits for the turn and any in-flight paste, then tries to close its Telegram topic after queued answers. It closes the local binding even if Telegram's call fails. This does not stop a Rex pane or session; Telegram history stays.
+- Owner-issued `/recreate` is a verified-Pi-only exception: it records the exact old process and topic before one Ctrl+D, preserves that topic only for the matching expected exit, and starts one exact-transcript tab in the same Rex session. It binds the topic only after a hook reports the same Pi native ID and transcript with a new PID. Unknown outcomes and daemon startup never trigger a retry or launch.
 - `/unlink` and a Telegram-side topic deletion close only the local binding. Telegram can delete a topic without notifying the bot; a failed send/rename or a validated Open action detects this and reconciles state.
 - Startup question buttons retain the process that displayed the question, so another instance of the same runtime cannot inherit an old answer button.
 
@@ -552,6 +553,7 @@ An unlinked Threaded Mode topic acts as the main chat. These commands also work 
 | `/rename <name>` | Rename topic, Rex pane, and eligible tab; the response reports what succeeded. |
 | `/rename auto` | Clear manual naming and resume automatic naming. |
 | `/queue` | Show the linked topic’s waiting messages and offer Send now for the eligible messages at the front of the queue. |
+| `/recreate` | Gracefully restart a verified idle Pi in a new tab using its exact transcript, preserving the same Telegram topic. Unknown outcomes are not retried. |
 | `/unlink` | Stop mirroring the topic and cancel queued/in-flight work where possible. Leaves Telegram history; does not close the agent's pane. |
 
 #### Sending commands to the agent

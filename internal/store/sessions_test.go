@@ -341,6 +341,29 @@ func TestSetThreadStatusIfDoesNotReopenClosedTopic(t *testing.T) {
 	}
 }
 
+func TestSetThreadStatusIfConversationDoesNotCloseTakeover(t *testing.T) {
+	s := newStore(t)
+	th, old := topic(t, s, 17)
+	current := conv(t, s, "current")
+	noErr(t, s.TakeOver(ctx, th.ID, current.ID))
+
+	changed, err := s.SetThreadStatusIfConversation(ctx, th.ID, old.ID, ThreadClosed)
+	noErr(t, err)
+	if changed {
+		t.Fatal("stale conversation closed the taken-over topic")
+	}
+	got := must(s.Thread(ctx, th.ID))
+	if got.Status != ThreadLive || got.CurrentConversationID != current.ID {
+		t.Fatalf("takeover changed: %+v", got)
+	}
+
+	changed, err = s.SetThreadStatusIfConversation(ctx, th.ID, current.ID, ThreadClosed)
+	noErr(t, err)
+	if !changed || must(s.Thread(ctx, th.ID)).Status != ThreadClosed {
+		t.Fatal("current conversation did not close its topic")
+	}
+}
+
 func TestCheckInvariantsDetectsBreakage(t *testing.T) {
 	s := newStore(t)
 	th, a := topic(t, s, 1)

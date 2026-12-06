@@ -129,8 +129,9 @@ type Registry struct {
 	rx  RexAPI
 	opt Options
 
-	mu    sync.Mutex
-	panes map[int64]*paneMem
+	mu                sync.Mutex
+	panes             map[int64]*paneMem
+	suppressedGuesses map[int64]bool // conversations that only an exact hook may reattach
 }
 
 // New returns a Registry.
@@ -155,7 +156,7 @@ func New(st *store.Store, rx RexAPI, opt Options) *Registry {
 			agents.Pi: pi.New(), agents.Claude: claude.New(), agents.Codex: codex.New(),
 		}
 	}
-	return &Registry{st: st, rx: rx, opt: opt, panes: map[int64]*paneMem{}}
+	return &Registry{st: st, rx: rx, opt: opt, panes: map[int64]*paneMem{}, suppressedGuesses: map[int64]bool{}}
 }
 
 // psStart runs `ps -o lstart= -p <pid>` and parses the answer.
@@ -211,6 +212,21 @@ func (r *Registry) startOf(pid int, fallback time.Time) time.Time {
 		return t
 	}
 	return fallback
+}
+
+// SuppressGuessFor requires the exact native-session hook identity before
+// convID can be reattached; scan guesses and mismatched hooks are ignored.
+func (r *Registry) SuppressGuessFor(convID int64, suppress bool) {
+	if convID <= 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if suppress {
+		r.suppressedGuesses[convID] = true
+	} else {
+		delete(r.suppressedGuesses, convID)
+	}
 }
 
 func (r *Registry) adapter(rt agents.Runtime) (agents.Adapter, bool) {

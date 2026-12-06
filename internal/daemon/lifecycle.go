@@ -29,6 +29,7 @@ var botCommands = []telegram.BotCommand{
 	{Command: "status", Description: "Daemon health"},
 	{Command: "info", Description: "Topic: session, pane, and state"},
 	{Command: "last", Description: "Topic: post the newest answer held from the Mac"},
+	{Command: "recreate", Description: "Topic: gracefully restart an idle Pi in a new tab"},
 	{Command: "bookmark", Description: "Save the message you are replying to"},
 	{Command: "b", Description: "Shortcut: save the message you are replying to"},
 	{Command: "bookmarks", Description: "Open saved messages"},
@@ -73,8 +74,11 @@ func (d *daemon) startup(ctx context.Context) error {
 		d.paused.Store(true)
 	}
 	d.pruneKnownTypes(ctx) // an update may have taught the adapters a type
-	d.loadPending(ctx)     // control commands queued before the stop
-	d.restoreHold(ctx)     // a long Telegram wait that is still on: post nothing until it ends
+	if err := d.recoverRecreateOperations(ctx); err != nil {
+		return fmt.Errorf("daemon: recover recreate operations: %w", err)
+	}
+	d.loadPending(ctx) // control commands queued before the stop
+	d.restoreHold(ctx) // a long Telegram wait that is still on: post nothing until it ends
 	if p := d.cfg.MiniAppProblem(); p != "" {
 		d.log.Error("mini app: off", "reason", p) // rex-tg doctor shows it too
 	}
