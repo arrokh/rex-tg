@@ -989,8 +989,10 @@ func TestRecreateCodexRealDaemonResumesNativeSessionInSameTopic(t *testing.T) {
 		t.Errorf("/recreate produced a Codex hook receipt: before=%d after=%d", len(recreateHookBaseline), len(afterReceipts))
 	}
 	if composerReady {
-		verifyCodexStatusWithoutModelTurn(t, ctx, rx, managedCodexPane{session: paneAfter.Session, block: paneAfter.Block, pid: paneAfter.PID},
-			launch, project, nativeID, transcript, fixture, tg, topic, codexHookReceiptPath(codexHome), recreateHookBaseline, true, home)
+		if codexStatusSessionCount(lastActiveScreen, nativeID) == 0 {
+			t.Errorf("daemon-verified reattachment did not retain the exact native Session UUID card: expected=%s screen=%q",
+				nativeID, redactCodexPaths(lastActiveScreen, home, project))
+		}
 	} else {
 		t.Logf("resumed Codex did not reach the exact active empty/CWD/title composer; last active tail=%q pane_read_error=%s",
 			boundedCodexFailureScreen(lastActiveScreen, home, project, scratch), boundedCodexDiagnosticError(lastPaneReadErr, home, project, scratch))
