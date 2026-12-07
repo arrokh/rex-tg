@@ -129,12 +129,27 @@ Common commands and settings:
 | `/mute`, `/unmute` | Answers arrive without or with sound. |
 | `/at <time or delay> <text>`, `/at`, `/at cancel <n>` | Sends text to the agent later, lists the schedules, or removes one. See [`/at`](#at). |
 | `/rename <name>`, `/rename auto` | Renames the topic, its Rex pane, and its Rex tab. `/rename auto` names them after the session again. |
-| `/recreate` | Gracefully restarts an idle, verified Pi in a new tab, using its exact transcript path and keeping the same topic. It refuses prompts, queued messages, unknown screens, stale processes, deleted or unverified topics, and unsupported runtimes. An uncertain exit or launch is never repeated; inspect the pane and `/agents` before acting. |
+| `/recreate` | Restarts an idle, managed Pi or direct Claude Code session in a new tab. It resumes the exact session and keeps the same topic and history. See [Recreate](#recreate). |
 | `/unlink` | Closes the topic in rex-tg. |
 | `/attach` | Lists resolved Rex agents with no open topic. Choose one to attach it to this existing Telegram topic. A live topic must be unlinked first. |
 | `/annotate` | Says that ✍️ Annotate opens from its button under the message box. |
 | `/rekey` | Makes a new key for the buttons under the message box; the old buttons stop working. |
 | `/help` | Lists the commands and brings the buttons back. |
+
+### Recreate
+
+Start Pi with `/new pi`. Older and externally started panes are refused because rex-tg cannot prove they stay open after exit. cux and Codex are not supported.
+
+Claude Code requires an explicit opt-in. Install current Claude hooks with `rex-tg install --only claude`, then set the following in the config and restart the daemon. Use your actual absolute paths and a trusted native Claude executable, not a script or wrapper.
+
+```toml
+[agents.claude]
+launch = ["managed-direct", "/Users/you/.claude", "/Users/you/.local/bin/claude"]
+```
+
+Start a **new** pane with Telegram `/new claude`. This mode uses local Rex with `--shell=none` and pins `CLAUDE_CONFIG_DIR` to the hook-installed `~/.claude` directory. It does not inherit account or provider environment variables from Rex or the shell. `/recreate` refuses default-shell and existing unproven panes, a changed launcher or profile, and transcripts outside the pinned project's Claude directory. Ordinary `launch = ["claude"]` and `/new cux` are unchanged. The `rex-tg new` CLI does not start `managed-direct` panes.
+
+Run `/recreate` in the agent's topic when its input is empty and idle. The bot refuses open prompts, queued messages, unknown screens, stale processes, and deleted or unverified topics. An uncertain exit or launch is never repeated. Inspect the original pane, the new tab if present, and `/agents` before acting. If a Claude Code `/exit` paste may still be in the original editor, rex-tg holds Telegram input and keys for that pane, even after a daemon restart. Clear the draft in Rex and leave the editor empty to allow pending input to continue.
 
 ### Buttons under the message box
 

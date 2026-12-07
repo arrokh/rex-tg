@@ -94,7 +94,7 @@ func TestNewStartsAnAgentAndOpensItsTopic(t *testing.T) {
 
 	var args []string
 	e.waitFor("rex new", func() bool { args = e.rexCommand("new"); return args != nil })
-	if want := []string{"new", "--cwd=" + dir, "--window=app · pi", "--interactive", "--json", "rex-tg", "--", "pi"}; !reflect.DeepEqual(args, want) {
+	if want := []string{"new", "--cwd=" + dir, "--window=app · pi", "--interactive", "--json", "--keep-open", "rex-tg", "--", "pi"}; !reflect.DeepEqual(args, want) {
 		t.Fatalf("rex %q,\nwant %q", args, want)
 	}
 	e.waitFor("the started note", func() bool {
@@ -309,7 +309,7 @@ func TestNewInALinkedTopicTakesOnlyAPath(t *testing.T) {
 
 	var args []string
 	e.waitFor("rex window new", func() bool { args = e.rexCommand("window", "new"); return args != nil })
-	want := []string{"window", "new", "--session=" + rexSess, "--cwd=" + dir, "--interactive", "--focus=false", "--json", "main · pi", "--", "pi"}
+	want := []string{"window", "new", "--session=" + rexSess, "--cwd=" + dir, "--interactive", "--focus=false", "--json", "--keep-open", "main · pi", "--", "pi"}
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("rex %q,\nwant %q", args, want)
 	}

@@ -88,7 +88,7 @@ func TestPiNeutralEmptyPrompt(t *testing.T) {
 	}
 }
 
-func TestPiExitRequiresObservedProcessExit(t *testing.T) {
+func TestRecreateExitRequiresObservedProcessExit(t *testing.T) {
 	for name, tc := range map[string]struct {
 		proc rex.Process
 		want bool
@@ -110,8 +110,8 @@ func TestPiExitRequiresObservedProcessExit(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := piExitConfirmed(tc.proc, 42); got != tc.want {
-				t.Fatalf("piExitConfirmed = %v, want %v", got, tc.want)
+			if got := recreateExitConfirmed(tc.proc, 42); got != tc.want {
+				t.Fatalf("recreateExitConfirmed = %v, want %v", got, tc.want)
 			}
 		})
 	}

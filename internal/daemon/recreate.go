@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"rex-tg/internal/agents"
+	"rex-tg/internal/agents/claude"
 	"rex-tg/internal/agents/pi"
 	"rex-tg/internal/registry"
 	"rex-tg/internal/rex"
@@ -86,11 +87,11 @@ func (d *daemon) recreateCommand(th store.Thread, updateID int64, args string) {
 	d.busy[th.ID] = true // hold queued deliveries until this operation ends
 	d.spawn(func() {
 		defer d.emit(evRecreateDone{threadID: th.ID})
-		d.runPiRecreate(th, updateID)
+		d.runRecreate(th, updateID)
 	})
 }
 
-func (d *daemon) runPiRecreate(th store.Thread, updateID int64) {
+func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 	reply := func(text string) {
 		d.replyTopic(th, fmt.Sprintf("%d:recreate", updateID), text)
 	}
@@ -104,13 +105,23 @@ func (d *daemon) runPiRecreate(th store.Thread, updateID int64) {
 		return
 	}
 	binding, ok := d.topicBinding(th.ID, th.CurrentConversationID)
+	runtime, supported := recreateRuntimeFor(binding.conv.Runtime)
+	if !supported {
+		fail("This needs a live, hook-verified Pi or Claude Code session in an idle pane.")
+		return
+	}
+	name := runtime.name
+	paneReady := binding.pane.State == "idle"
+	if binding.conv.Runtime == agents.Claude {
+		paneReady = claudeRecreateReadyState(binding.pane.State)
+	}
 	if !ok || binding.thread.Status != store.ThreadLive || binding.thread.ChatID != d.ownerChat ||
-		binding.conv.Runtime != agents.Pi || binding.conv.NativeID == "" || binding.conv.Transcript == "" ||
+		binding.conv.NativeID == "" || binding.conv.Transcript == "" ||
 		binding.conv.CWD == "" || !filepath.IsAbs(binding.conv.Transcript) || !filepath.IsAbs(binding.conv.CWD) ||
 		!binding.hasPane || !binding.pane.GoneAt.IsZero() || binding.pane.PID <= 0 || binding.pane.Host == "" ||
 		binding.pane.Session == "" || binding.pane.Block == "" || binding.pane.ProcessName == "" ||
-		binding.pane.Source != store.SourceHook || binding.pane.State != "idle" {
-		fail("This needs a live, hook-verified Pi session in an idle pane.")
+		binding.pane.Source != store.SourceHook || !paneReady {
+		fail("This needs a live, hook-verified " + name + " session in an idle pane.")
 		return
 	}
 	queued, err := d.st.QueuedInbound(ctx, th.ID)
@@ -120,65 +131,96 @@ func (d *daemon) runPiRecreate(th store.Thread, updateID int64) {
 	}
 	alerts, err := d.st.OpenAlerts(ctx, th.ID)
 	if err != nil || len(alerts) != 0 {
-		fail("This needs an idle Pi with no open prompt.")
+		fail("This needs an idle " + name + " with no open prompt.")
 		return
 	}
 	ready, _, err := d.reg.Ready(ctx, binding.pane.ID, d.now())
 	if err != nil || !ready {
-		fail("This Pi has not reported a safely idle state.")
+		fail("This " + name + " has not reported a safely idle state.")
 		return
 	}
-	if err := verifyPiTranscript(binding.conv); err != nil {
-		fail("The saved Pi session and transcript could not be verified.")
+	if err := verifyRecreateTranscript(binding.conv, runtime.adapter); err != nil {
+		fail("The saved " + name + " session and transcript could not be verified.")
 		return
 	}
-	launch := append([]string(nil), d.cfg.Input(agents.Pi).Launch...)
+	launch := append([]string(nil), d.cfg.Input(binding.conv.Runtime).Launch...)
 	if len(launch) == 0 || launch[0] == "" {
-		fail("The configured Pi launch command is empty.")
+		fail("The configured " + name + " launch command is empty.")
 		return
+	}
+	version, fingerprint := 1, launcherFingerprint(launch)
+	if binding.conv.Runtime == agents.Claude {
+		managed, err := d.managedClaudeLaunch()
+		if err != nil || !managed.MatchesTranscript(binding.conv.CWD, binding.conv.NativeID, binding.conv.Transcript) {
+			fail("Claude /recreate needs a managed-direct launch and the exact transcript in its pinned profile. Nothing was sent.")
+			return
+		}
+		version, fingerprint = managedClaudeProvenanceVersion, managed.Fingerprint()
 	}
 	if topic := d.checkTopic(binding.thread); topic != topicCheckPresent {
 		if topic == topicCheckDeleted {
 			d.detachDeletedTopic(binding)
-			fail("The Telegram topic was deleted; Pi was not stopped or replaced.")
+			fail("The Telegram topic was deleted; " + name + " was not stopped or replaced.")
 		} else {
-			fail("The Telegram topic could not be verified; Pi was not stopped.")
+			fail("The Telegram topic could not be verified; " + name + " was not stopped.")
 		}
 		return
 	}
 
 	op := recreateOperation{
-		Version: 1, ThreadID: binding.thread.ID, ChatID: binding.thread.ChatID,
+		Version: version, ThreadID: binding.thread.ID, ChatID: binding.thread.ChatID,
 		MessageThreadID: binding.thread.MessageThreadID, ConversationID: binding.conv.ID, PaneID: binding.pane.ID,
 		Host: binding.pane.Host, Session: binding.pane.Session, Block: binding.pane.Block, PID: binding.pane.PID,
 		ProcessName: binding.pane.ProcessName, Runtime: binding.conv.Runtime, NativeID: binding.conv.NativeID,
 		Transcript: binding.conv.Transcript, CWD: binding.conv.CWD,
-		LauncherFingerprint: launcherFingerprint(launch), CreatedAt: d.now(),
+		LauncherFingerprint: fingerprint, CreatedAt: d.now(),
 	}
-	if err := d.checkPiRecreateTarget(ctx, op, binding.pane); err != nil {
-		fail("The exact idle Pi process is no longer in front; nothing was sent.")
+	if op.Runtime == agents.Claude && !d.recreatePaneRetained(ctx, binding.pane, op) {
+		fail("This Claude Code pane is not proven to have a managed-direct launch. Nothing was sent; start a new pane with /new claude.")
+		return
+	}
+	if err := d.checkRecreateTarget(ctx, op); err != nil {
+		fail("The exact idle " + name + " process is no longer in front; nothing was sent.")
+		return
+	}
+	unlockInput, err := d.beginPaneInput(ctx, op.Session, op.Block)
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+	defer unlockInput()
+	if op.Runtime != agents.Claude && !d.recreatePaneRetained(ctx, binding.pane, op) {
+		fail("This " + name + " pane is not proven to stay open after exit. Nothing was sent; start " + name + " with the current rex-tg workflow before using /recreate.")
 		return
 	}
 	check := func() error {
-		if err := d.deliveryCheck(ctx, th.ID, binding.pane); err != nil {
+		if err := d.checkRecreateTarget(ctx, op); err != nil {
 			return err
 		}
-		return d.checkPiRecreateTarget(ctx, op, binding.pane)
+		if op.Runtime == agents.Claude {
+			if !op.ExpiresAt.IsZero() && !d.now().Before(op.ExpiresAt) {
+				return errors.New("the Claude exit intent expired")
+			}
+			return d.checkClaudeRecreateIdle(ctx, op)
+		}
+		return nil
 	}
-	if _, err := d.settlePiVimChecked(ctx, binding.pane, vimNormal, check); err != nil {
-		fail("The Pi input editor could not be safely settled; nothing was sent.")
-		return
+	if runtime.settle != nil {
+		if _, err := runtime.settle(d, ctx, binding.pane, check); err != nil {
+			fail("The " + name + " input editor could not be safely settled; nothing was sent.")
+			return
+		}
 	}
 	if err := check(); err != nil {
-		fail("The exact idle Pi process changed; nothing was sent.")
+		fail("The exact idle " + name + " process changed; nothing was sent.")
 		return
 	}
-	if err := d.verifyPiNeutralPrompt(ctx, binding.pane); err != nil {
-		fail("Could not verify Pi's neutral empty idle prompt; nothing was sent.")
+	if _, err := d.captureStableRecreatePrompt(ctx, binding.pane, runtime.neutralPrompt); err != nil {
+		fail("Could not verify " + name + "'s neutral empty idle prompt; nothing was sent.")
 		return
 	}
 	if err := d.deliveryCheck(ctx, th.ID, binding.pane); err != nil {
-		fail("The topic or Pi process changed; nothing was sent.")
+		fail("The topic or " + name + " process changed; nothing was sent.")
 		return
 	}
 	queued, err = d.st.QueuedInbound(ctx, th.ID)
@@ -191,57 +233,79 @@ func (d *daemon) runPiRecreate(th store.Thread, updateID int64) {
 		fail("A prompt is open; nothing was sent.")
 		return
 	}
-	if err := d.verifyPiNeutralPrompt(ctx, binding.pane); err != nil {
-		fail("Could not verify Pi's neutral empty idle prompt; nothing was sent.")
+	if _, err := d.captureStableRecreatePrompt(ctx, binding.pane, runtime.neutralPrompt); err != nil {
+		fail("Could not verify " + name + "'s neutral empty idle prompt; nothing was sent.")
 		return
 	}
 
-	// This durable intent is written before the one non-retryable key call.
-	// A lost Rex reply is never permission to press Ctrl+D again.
+	if op.Runtime == agents.Claude {
+		if err := check(); err != nil {
+			fail("The exact idle Claude process changed; nothing was sent.")
+			return
+		}
+	}
+	// This durable intent is written before any non-retryable exit input.
 	op.Phase = recreateExitSent
-	op.ExpiresAt = d.now().Add(d.timing.RecreateExitWait + 2*d.timing.NewAgentPoll)
+	exitIntentWait := d.timing.RecreateExitWait + 2*d.timing.NewAgentPoll
+	if op.Runtime == agents.Claude {
+		exitIntentWait += d.cfg.Input(op.Runtime).PasteEnterDelay.Duration + 2*d.timing.VimPoll
+	}
+	op.ExpiresAt = d.now().Add(exitIntentWait)
+	// Fence the conversation before there can be a durable exit intent.
+	d.requireRecreateResume(op)
 	if err := d.saveRecreateOperation(op); err != nil {
+		d.reg.ClearRecreateResumeTarget(op.ConversationID)
 		d.log.Warn("recreate: save exit intent", "thread", th.ID, "err", err)
 		fail("The restart intent could not be saved; nothing was sent.")
 		return
 	}
 	if err := check(); err != nil {
 		_ = d.completeRecreateOperation(op)
-		fail("The exact Pi process changed before Ctrl+D; nothing was sent.")
+		fail("The exact " + name + " process changed before " + runtime.exitAction + "; nothing was sent.")
 		return
 	}
 	if topic := d.checkTopic(binding.thread); topic != topicCheckPresent {
 		_ = d.completeRecreateOperation(op)
 		if topic == topicCheckDeleted {
 			d.detachDeletedTopic(binding)
-			fail("The Telegram topic was deleted; Pi was not stopped or replaced.")
+			fail("The Telegram topic was deleted; " + name + " was not stopped or replaced.")
 		} else {
-			fail("The Telegram topic could not be verified; Pi was not stopped.")
+			fail("The Telegram topic could not be verified; " + name + " was not stopped.")
 		}
 		return
 	}
-	if err := d.verifyPiNeutralPrompt(ctx, binding.pane); err != nil {
+	if _, err := d.captureStableRecreatePrompt(ctx, binding.pane, runtime.neutralPrompt); err != nil {
 		_ = d.completeRecreateOperation(op)
-		fail("Could not verify Pi's neutral empty idle prompt; nothing was sent.")
+		fail("Could not verify " + name + "'s neutral empty idle prompt; nothing was sent.")
 		return
 	}
 	if err := check(); err != nil {
 		_ = d.completeRecreateOperation(op)
-		fail("The exact Pi process changed before Ctrl+D; nothing was sent.")
+		fail("The exact " + name + " process changed before " + runtime.exitAction + "; nothing was sent.")
 		return
 	}
-	if err := d.rx.SendKeys(ctx, binding.pane.Session, binding.pane.Block, "ctrl+d"); err != nil {
-		d.log.Warn("recreate: Ctrl+D outcome unknown", "thread", th.ID, "err", err)
-		fail("Ctrl+D may have reached Pi, but its exit is unknown. Nothing was retried or relaunched; inspect the pane and /agents.")
+	if err := runtime.triggerExit(d, ctx, op, binding.pane, func() error {
+		if d.checkTopic(binding.thread) != topicCheckPresent || !d.now().Before(op.ExpiresAt) {
+			return errors.New("the topic or durable exit intent could not be rechecked")
+		}
+		return check()
+	}); err != nil {
+		if errors.Is(err, errClaudeNeutralBeforeExit) {
+			_ = d.completeRecreateOperation(op)
+			fail("Could not verify " + name + "'s neutral empty idle prompt; nothing was sent.")
+			return
+		}
+		d.log.Warn("recreate: exit input outcome unknown", "thread", th.ID, "runtime", op.Runtime, "err", err)
+		fail(runtime.exitAction + " may have reached " + name + ", but its exit is unknown. Nothing was retried or relaunched; inspect the pane and /agents.")
 		return
 	}
 
-	if !d.waitPiExit(ctx, op) {
-		if d.oldPiStillForeground(ctx, op) {
+	if !d.waitRecreateExit(ctx, op) {
+		if d.oldRecreateProcessStillForeground(ctx, op) {
 			_ = d.completeRecreateOperation(op)
-			fail("Pi did not exit before the bounded wait ended. Nothing was sent again or relaunched.")
+			fail(name + " did not exit before the bounded wait ended. Nothing was sent again or relaunched.")
 		} else {
-			fail("Ctrl+D was sent once, but Pi's exit could not be confirmed. Nothing was relaunched; inspect the pane and /agents.")
+			fail(runtime.exitAction + " was sent once, but " + name + "'s exit could not be confirmed. Nothing was relaunched; inspect the pane and /agents.")
 		}
 		return
 	}
@@ -249,16 +313,16 @@ func (d *daemon) runPiRecreate(th store.Thread, updateID int64) {
 	op.ExpiresAt = time.Time{}
 	if err := d.saveRecreateOperation(op); err != nil {
 		d.log.Warn("recreate: save observed exit", "thread", th.ID, "err", err)
-		fail("Pi exited, but its restart state could not be saved. No resume was launched.")
+		fail(name + " exited, but its restart state could not be saved. No resume was launched.")
 		return
 	}
 	if !d.waitRecreateTopicOffline(ctx, op) {
-		fail("Pi exited, but its topic did not reach the expected offline state. No resume was launched.")
+		fail(name + " exited, but its topic did not reach the expected offline state. No resume was launched.")
 		return
 	}
 	if !d.validateOfflineRecreate(op) {
 		_ = d.completeRecreateOperation(op)
-		fail("The topic or original Rex pane changed after Pi exited. No resume was launched.")
+		fail("The topic or original Rex pane changed after " + name + " exited. No resume was launched.")
 		return
 	}
 	offlineThread, err := d.st.Thread(ctx, op.ThreadID)
@@ -273,11 +337,11 @@ func (d *daemon) runPiRecreate(th store.Thread, updateID int64) {
 			d.detachDeletedTopic(b)
 		}
 		_ = d.completeRecreateOperation(op)
-		fail("The Telegram topic was deleted after Pi exited; no replacement was made.")
+		fail("The Telegram topic was deleted after " + name + " exited; no replacement was made.")
 		return
 	default:
 		_ = d.completeRecreateOperation(op)
-		fail("The Telegram topic could not be verified after Pi exited. No resume was launched.")
+		fail("The Telegram topic could not be verified after " + name + " exited. No resume was launched.")
 		return
 	}
 	if !d.validateOfflineRecreate(op) {
@@ -286,12 +350,12 @@ func (d *daemon) runPiRecreate(th store.Thread, updateID int64) {
 		return
 	}
 
-	started, launchErr := d.launchPiResume(ctx, &op, launch)
+	started, launchErr := d.launchRecreateResume(ctx, &op, launch, runtime)
 	if launchErr != nil {
-		d.log.Warn("recreate: launch exact Pi resume", "thread", th.ID, "err", launchErr)
+		d.log.Warn("recreate: launch exact resume", "thread", th.ID, "runtime", op.Runtime, "err", launchErr)
 		if op.Phase != recreateLaunchIssued {
 			_ = d.completeRecreateOperation(op)
-			fail("Pi exited, but the exact resume could not be started. The old topic remains open.")
+			fail(name + " exited, but the exact resume could not be started. The old topic remains open.")
 		} else {
 			fail("The resume launch outcome is unknown. It will not be repeated; inspect the new tab and /agents.")
 		}
@@ -303,28 +367,69 @@ func (d *daemon) runPiRecreate(th store.Thread, updateID int64) {
 		fail("The resume tab may have started, but its outcome could not be saved. It will not be repeated; inspect /agents.")
 		return
 	}
-	if !d.waitExactPiResume(ctx, op, started) {
-		fail("Pi started in a new tab, but the exact native session and transcript were not confirmed. It was not attached to this topic or relaunched.")
+	d.requireRecreateResume(op)
+	if !d.waitExactRecreateResume(ctx, op) {
+		fail(name + " started in a new tab, but the exact native session and transcript were not confirmed. It was not attached to this topic or relaunched.")
 		return
 	}
 	if err := d.completeRecreateOperation(op); err != nil {
 		d.log.Warn("recreate: complete operation", "thread", th.ID, "err", err)
 	}
-	reply("♻️ Pi resumed the same session in a new tab. This topic and its history were kept.")
+	reply("♻️ " + name + " resumed the same session in a new tab. This topic and its history were kept.")
 }
 
-func verifyPiTranscript(conv store.Conversation) error {
+type recreateRuntime struct {
+	name          string
+	adapter       agents.Adapter
+	neutralPrompt func(string) bool
+	settle        func(*daemon, context.Context, store.Pane, func() error) (bool, error)
+	triggerExit   func(*daemon, context.Context, recreateOperation, store.Pane, func() error) error
+	exitAction    string
+	resumeCommand func([]string, recreateOperation) []string
+}
+
+func recreateRuntimeFor(rt agents.Runtime) (recreateRuntime, bool) {
+	switch rt {
+	case agents.Pi:
+		return recreateRuntime{
+			name: "Pi", adapter: pi.New(), neutralPrompt: piNeutralEmptyPrompt,
+			settle: func(d *daemon, ctx context.Context, pane store.Pane, check func() error) (bool, error) {
+				return d.settlePiVimChecked(ctx, pane, vimNormal, check)
+			},
+			triggerExit: func(d *daemon, ctx context.Context, _ recreateOperation, pane store.Pane, _ func() error) error {
+				return d.rx.SendKeys(ctx, pane.Session, pane.Block, "ctrl+d")
+			},
+			exitAction: "Ctrl+D",
+			resumeCommand: func(launch []string, op recreateOperation) []string {
+				return piResumeCommand(launch, op.Transcript)
+			},
+		}, true
+	case agents.Claude:
+		return recreateRuntime{
+			name: "Claude Code", adapter: claude.New(), neutralPrompt: claudeNeutralEmptyPrompt,
+			// Do not settle a non-neutral Claude editor by sending Escape.
+			triggerExit: (*daemon).triggerClaudeRecreateExit, exitAction: "/exit",
+		}, true
+	default:
+		return recreateRuntime{}, false
+	}
+}
+
+func verifyRecreateTranscript(conv store.Conversation, adapter agents.Adapter) error {
+	if conv.Runtime == agents.Claude && !validClaudeRecreateIdentity(conv.NativeID, conv.Transcript) {
+		return errors.New("not an exact Claude transcript identity")
+	}
 	f, err := os.Open(conv.Transcript)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	h, err := pi.New().ReadHeader(f)
+	h, err := adapter.ReadHeader(f)
 	if err != nil {
 		return err
 	}
 	if h.SessionID != conv.NativeID || h.CWD != conv.CWD {
-		return errors.New("pi transcript identity changed")
+		return errors.New("transcript identity changed")
 	}
 	return nil
 }
@@ -381,32 +486,38 @@ func piNeutralEmptyPiEditor(lines []string) bool {
 	return strings.Contains(footer, "(auto)") || strings.Contains(footer, "(thinking)")
 }
 
-func (d *daemon) verifyPiNeutralPrompt(ctx context.Context, pane store.Pane) error {
+func (d *daemon) captureStableRecreatePrompt(ctx context.Context, pane store.Pane, matches func(string) bool) (string, error) {
 	first, err := d.rx.Capture(ctx, pane.Session, pane.Block)
-	if err != nil || !piNeutralEmptyPrompt(first) {
-		return errors.New("not at a verified empty Pi prompt")
+	if err != nil || !matches(first) {
+		return "", errors.New("not at the verified prompt")
 	}
 	if !sleepCtx(ctx, d.timing.VimPoll) {
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	second, err := d.rx.Capture(ctx, pane.Session, pane.Block)
-	if err != nil || first != second || !piNeutralEmptyPrompt(second) {
-		return errors.New("pi prompt was not stable")
+	if err != nil || first != second || !matches(second) {
+		return "", errors.New("prompt was not stable")
 	}
-	return nil
+	return second, nil
 }
 
-func (d *daemon) checkPiRecreateTarget(ctx context.Context, op recreateOperation, pane store.Pane) error {
+func (d *daemon) checkRecreateTarget(ctx context.Context, op recreateOperation) error {
+	var executable string
+	if op.Runtime == agents.Claude {
+		managed, err := d.managedClaudeLaunch()
+		if err != nil || op.Version != managedClaudeProvenanceVersion || managed.Fingerprint() != op.LauncherFingerprint ||
+			!managed.MatchesTranscript(op.CWD, op.NativeID, op.Transcript) ||
+			!d.recreatePaneRetained(ctx, store.Pane{Host: op.Host, Session: op.Session, Block: op.Block}, op) {
+			return errors.New("the Claude managed launch or pinned profile changed")
+		}
+		executable = managed.Executable
+	}
+	return d.checkRecreateForeground(ctx, op, executable)
+}
+
+func (d *daemon) checkRecreateForeground(ctx context.Context, op recreateOperation, executable string) error {
 	if d.paused.Load() {
 		return errPausedBefore
-	}
-	if err := d.deliveryCheck(ctx, op.ThreadID, pane); err != nil {
-		return err
-	}
-	current, conv, ok, err := d.st.CurrentTopicConversation(ctx, op.ThreadID, op.ConversationID)
-	if err != nil || !ok || current.ChatID != op.ChatID || current.MessageThreadID != op.MessageThreadID ||
-		conv.Runtime != agents.Pi || conv.NativeID != op.NativeID || conv.Transcript != op.Transcript || conv.CWD != op.CWD {
-		return errors.New("recreate topic binding changed")
 	}
 	proc, err := d.rx.Process(ctx, op.Session, op.Block)
 	if err != nil {
@@ -414,23 +525,74 @@ func (d *daemon) checkPiRecreateTarget(ctx context.Context, op recreateOperation
 	}
 	if proc.Foreground.PID != op.PID || proc.Foreground.Name != op.ProcessName || proc.Foreground.CWD != op.CWD ||
 		!registry.AgentInFront(proc, op.PID, op.ProcessName) {
-		return errors.New("pi is not the expected foreground process")
+		return errors.New("agent is not the expected foreground process")
 	}
 	rt, ok := registry.Detect(d.rules, proc.Foreground)
-	if !ok || rt != agents.Pi {
-		return errors.New("foreground process is not Pi")
+	if !ok || rt != op.Runtime {
+		return errors.New("foreground process runtime changed")
 	}
-	return nil
+	if executable != "" && !proc.DirectExecutable(op.PID, executable) {
+		return errors.New("the pinned Claude executable is not the direct foreground Rex child")
+	}
+	return d.checkRecreateBinding(ctx, op)
 }
 
-func (d *daemon) waitPiExit(ctx context.Context, op recreateOperation) bool {
+func (d *daemon) checkRecreateBinding(ctx context.Context, op recreateOperation) error {
+	if d.paused.Load() {
+		return errPausedBefore
+	}
+	current, conv, ok, err := d.st.CurrentTopicConversation(ctx, op.ThreadID, op.ConversationID)
+	if err != nil || !ok || current.Status != store.ThreadLive || current.ChatID != op.ChatID || current.MessageThreadID != op.MessageThreadID ||
+		conv.Runtime != op.Runtime || conv.NativeID != op.NativeID || conv.Transcript != op.Transcript || conv.CWD != op.CWD {
+		return errors.New("recreate topic binding changed")
+	}
+	pane, err := d.st.Pane(ctx, op.PaneID)
+	if err != nil || pane.ConversationID != op.ConversationID || !pane.GoneAt.IsZero() || pane.Source != store.SourceHook ||
+		pane.Host != op.Host || pane.Session != op.Session || pane.Block != op.Block || pane.PID != op.PID || pane.ProcessName != op.ProcessName {
+		return errors.New("recreate pane binding changed")
+	}
+	return ctx.Err()
+}
+
+// recreatePaneRetained accepts only panes from a rex-tg launch path known to
+// request Rex's native keep-open behavior. A process-name guess is not proof.
+func (d *daemon) recreatePaneRetained(ctx context.Context, pane store.Pane, op recreateOperation) bool {
+	who, err := d.rx.Whoami(ctx)
+	return err == nil && d.recreatePaneRetainedBy(ctx, pane, op, who)
+}
+
+func (d *daemon) recreatePaneRetainedBy(ctx context.Context, pane store.Pane, op recreateOperation, who rex.Whoami) bool {
+	// Registry panes are local logical records; keep-open provenance uses Rex's
+	// authenticated physical host identity instead.
+	if pane.Host != "local" || who.InstanceID == "" || who.HostID == "" {
+		return false
+	}
+	if op.Runtime == agents.Claude {
+		p, ok := d.managedClaudeProvenance(ctx, who, pane.Session, pane.Block, op.LauncherFingerprint)
+		return ok && op.Version == managedClaudeProvenanceVersion && p.PID == op.PID
+	}
+	text, ok, err := d.st.Get(ctx, keepOpenProvenanceKey(who.HostID, pane.Session, pane.Block))
+	if err != nil || !ok {
+		return false
+	}
+	var provenance keepOpenProvenance
+	if json.Unmarshal([]byte(text), &provenance) != nil || provenance.Version != 1 ||
+		provenance.Instance != who.InstanceID || provenance.Host != who.HostID || provenance.Session != pane.Session ||
+		provenance.Block != pane.Block || provenance.Runtime != op.Runtime ||
+		provenance.Launcher != op.LauncherFingerprint {
+		return false
+	}
+	return true
+}
+
+func (d *daemon) waitRecreateExit(ctx context.Context, op recreateOperation) bool {
 	deadline := time.Now().Add(d.timing.RecreateExitWait)
 	for {
 		if ctx.Err() != nil {
 			return false
 		}
 		proc, err := d.rx.Process(ctx, op.Session, op.Block)
-		if err == nil && piExitConfirmed(proc, op.PID) {
+		if err == nil && recreateExitConfirmed(proc, op.PID) {
 			return true
 		}
 		if rex.IsGone(err) {
@@ -445,7 +607,7 @@ func (d *daemon) waitPiExit(ctx context.Context, op recreateOperation) bool {
 	}
 }
 
-func piExitConfirmed(proc rex.Process, expectedPID int) bool {
+func recreateExitConfirmed(proc rex.Process, expectedPID int) bool {
 	if expectedPID <= 0 || proc.LastExit == nil || proc.Foreground.PID == expectedPID {
 		return false
 	}
@@ -457,7 +619,7 @@ func piExitConfirmed(proc rex.Process, expectedPID int) bool {
 	return proc.Child == nil || proc.Child.PID != expectedPID
 }
 
-func (d *daemon) oldPiStillForeground(ctx context.Context, op recreateOperation) bool {
+func (d *daemon) oldRecreateProcessStillForeground(ctx context.Context, op recreateOperation) bool {
 	proc, err := d.rx.Process(ctx, op.Session, op.Block)
 	return err == nil && proc.Foreground.PID == op.PID && proc.Foreground.Name == op.ProcessName
 }
@@ -490,8 +652,11 @@ func (d *daemon) validateOfflineRecreate(op recreateOperation) bool {
 		return false
 	}
 	proc, err := d.rx.Process(d.ctx, op.Session, op.Block)
-	if err != nil || !piExitConfirmed(proc, op.PID) {
+	if err != nil || !recreateExitConfirmed(proc, op.PID) {
 		return false
+	}
+	if op.Runtime == agents.Claude && (proc.Foreground.PID != 0 || proc.Child != nil) {
+		return false // a direct, retained Claude block has no shell after exit
 	}
 	if _, isAgent := registry.Detect(d.rules, proc.Foreground); isAgent {
 		return false
@@ -499,12 +664,15 @@ func (d *daemon) validateOfflineRecreate(op recreateOperation) bool {
 	return true
 }
 
-func (d *daemon) launchPiResume(ctx context.Context, op *recreateOperation, launch []string) (rex.Started, error) {
-	if launcherFingerprint(launch) != op.LauncherFingerprint || len(launch) == 0 || launch[0] == "" {
-		return rex.Started{}, errors.New("configured Pi launcher changed")
+func (d *daemon) launchRecreateResume(ctx context.Context, op *recreateOperation, launch []string, runtime recreateRuntime) (rex.Started, error) {
+	if op.Runtime == agents.Claude && op.Phase != recreateExitObserved {
+		return rex.Started{}, errors.New("the exact managed Claude exit has not been observed or launch was already issued")
 	}
-	if !filepath.IsAbs(op.CWD) || !filepath.IsAbs(op.Transcript) || op.Runtime != agents.Pi {
-		return rex.Started{}, errors.New("invalid exact Pi resume identity")
+	if op.Runtime != agents.Claude && (launcherFingerprint(launch) != op.LauncherFingerprint || len(launch) == 0 || launch[0] == "") {
+		return rex.Started{}, errors.New("configured launcher changed")
+	}
+	if !filepath.IsAbs(op.CWD) || !filepath.IsAbs(op.Transcript) || op.Runtime != runtime.adapter.Runtime() {
+		return rex.Started{}, errors.New("invalid exact resume identity")
 	}
 	var started rex.Started
 	called := false
@@ -525,17 +693,47 @@ func (d *daemon) launchPiResume(ctx context.Context, op *recreateOperation, laun
 		if !found {
 			return errors.New("original Rex session is absent")
 		}
-		tab := rex.Tab{
-			Label: "recreate · pi", CWD: op.CWD, Command: piResumeCommand(launch, op.Transcript),
+		before, err := d.rx.Whoami(ctx)
+		if err != nil || before.HostID == "" || before.InstanceID == "" {
+			return errors.New("cannot verify Rex identity before keep-open launch")
 		}
-		op.Phase = recreateLaunchIssued
-		if err := d.saveRecreateOperation(*op); err != nil {
+		tab := rex.Tab{Label: "recreate · " + string(op.Runtime), CWD: op.CWD, KeepOpen: true}
+		var managed claude.ManagedLaunch
+		if op.Runtime == agents.Claude {
+			managed, err = d.managedClaudeLaunch()
+			conv := store.Conversation{Runtime: op.Runtime, NativeID: op.NativeID, Transcript: op.Transcript, CWD: op.CWD}
+			if err != nil || op.Version != managedClaudeProvenanceVersion || managed.Fingerprint() != op.LauncherFingerprint ||
+				!managed.MatchesTranscript(op.CWD, op.NativeID, op.Transcript) ||
+				!d.validateOfflineRecreate(*op) || verifyRecreateTranscript(conv, runtime.adapter) != nil ||
+				!d.recreatePaneRetainedBy(ctx, store.Pane{Host: op.Host, Session: op.Session, Block: op.Block}, *op, before) {
+				return errors.New("original Claude pane or launcher changed before resume")
+			}
+			tab.Command, tab.Direct = managed.Argv(op.NativeID), true
+		} else {
+			tab.Command = runtime.resumeCommand(launch, *op)
+		}
+		issued := *op
+		issued.Phase = recreateLaunchIssued
+		if err := d.saveRecreateOperation(issued); err != nil {
 			return err
 		}
-		d.reg.SuppressGuessFor(op.ConversationID, true)
+		*op = issued
 		called = true
 		started, err = d.rx.NewWindow(ctx, op.Session, tab)
-		return err
+		if err != nil {
+			return err
+		}
+		if started.SessionID != op.Session || started.BlockID == "" || started.BlockID == op.Block {
+			return errors.New("the Rex reply did not identify a distinct replacement block")
+		}
+		// Persist the same launcher pin as the original pane, with the new block and PID.
+		if op.Runtime == agents.Claude {
+			return d.rememberManagedClaude(ctx, started, managed, before, op.CWD, op.PID)
+		}
+		if err := d.rememberKeepOpen(started, op.Runtime, launch, before); err != nil {
+			return fmt.Errorf("verify resumed pane identity: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		if !called {
@@ -546,39 +744,65 @@ func (d *daemon) launchPiResume(ctx context.Context, op *recreateOperation, laun
 	return started, nil
 }
 
-func (d *daemon) waitExactPiResume(ctx context.Context, op recreateOperation, started rex.Started) bool {
-	if started.SessionID != op.Session || started.BlockID == "" || started.BlockID == op.Block {
+func (d *daemon) requireRecreateResume(op recreateOperation) {
+	block := ""
+	if op.Phase == recreateLaunchIssued && op.NewBlock != op.Block {
+		block = op.NewBlock
+	}
+	target := registry.RecreateResumeTarget{
+		Host: op.Host, Session: op.Session, Block: block, OldBlock: op.Block, OldPID: op.PID,
+		ThreadID: op.ThreadID, ChatID: op.ChatID, MessageThreadID: op.MessageThreadID,
+	}
+	if op.Runtime == agents.Claude && block != "" {
+		launch, p, ok := d.managedClaudeResumePin(d.ctx, op)
+		if ok {
+			target.PID, target.Executable = p.PID, launch.Executable
+		} else {
+			target.Block = ""
+		}
+	}
+	d.reg.RequireRecreateResumeTarget(op.ConversationID, target)
+}
+
+func (d *daemon) waitExactRecreateResume(ctx context.Context, op recreateOperation) bool {
+	deadline := time.Now().Add(d.timing.NewAgentWait)
+	for ctx.Err() == nil {
+		if d.recreateResumeConfirmed(ctx, op) {
+			return true
+		}
+		if !time.Now().Before(deadline) || !sleepCtx(ctx, d.timing.NewAgentPoll) {
+			return false
+		}
+	}
+	return false
+}
+
+func (d *daemon) recreateResumeConfirmed(ctx context.Context, op recreateOperation) bool {
+	if op.Phase != recreateLaunchIssued || op.NewBlock == "" || op.NewBlock == op.Block {
 		return false
 	}
-	deadline := time.Now().Add(d.timing.NewAgentWait)
-	for {
-		if ctx.Err() != nil {
-			return false
-		}
-		pane, found, err := d.st.PaneByBlock(ctx, op.Host, started.BlockID)
-		if err == nil && found && pane.Session == op.Session && pane.Block == started.BlockID && pane.ID != op.PaneID &&
-			pane.ConversationID != 0 && pane.PID > 0 && pane.PID != op.PID && pane.Source == store.SourceHook && pane.GoneAt.IsZero() {
-			conv, err := d.st.Conversation(ctx, pane.ConversationID)
-			if err == nil && conv.Runtime == agents.Pi && conv.NativeID == op.NativeID && conv.Transcript == op.Transcript && conv.CWD == op.CWD && conv.ThreadID == op.ThreadID {
-				th, currentConv, ok, err := d.st.CurrentTopicConversation(ctx, op.ThreadID, op.ConversationID)
-				if err == nil && ok && th.Status == store.ThreadLive && currentConv.ID == conv.ID {
-					proc, err := d.rx.Process(ctx, pane.Session, pane.Block)
-					if err == nil && proc.Foreground.PID == pane.PID && registry.AgentInFront(proc, pane.PID, pane.ProcessName) {
-						rt, detected := registry.Detect(d.rules, proc.Foreground)
-						if detected && rt == agents.Pi && proc.Foreground.CWD == op.CWD {
-							return true
-						}
-					}
-				}
-			}
-		}
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		if !sleepCtx(ctx, d.timing.NewAgentPoll) {
-			return false
-		}
+	th, conv, current, err := d.recreateOperationTopic(ctx, op)
+	if err != nil || !current || th.Status != store.ThreadLive {
+		return false
 	}
+	pane, found, err := d.st.PaneByBlock(ctx, op.Host, op.NewBlock)
+	if err != nil || !found || pane.Session != op.Session || pane.ID == op.PaneID || pane.ConversationID != conv.ID ||
+		pane.PID <= 0 || pane.PID == op.PID || pane.Source != store.SourceHook || !pane.GoneAt.IsZero() {
+		return false
+	}
+	proc, err := d.rx.Process(ctx, pane.Session, pane.Block)
+	if err != nil || proc.Foreground.PID != pane.PID || !registry.AgentInFront(proc, pane.PID, pane.ProcessName) {
+		return false
+	}
+	rt, detected := registry.Detect(d.rules, proc.Foreground)
+	if !detected || rt != op.Runtime || proc.Foreground.CWD != op.CWD {
+		return false
+	}
+	if op.Runtime != agents.Claude {
+		return true
+	}
+	launch, p, ok := d.managedClaudeResumePin(ctx, op)
+	return ok && p.PID == pane.PID && proc.DirectExecutable(p.PID, launch.Executable) && verifyRecreateTranscript(conv, claude.New()) == nil
 }
 
 func (d *daemon) loadRecreateOperation(threadID int64) (recreateOperation, bool, error) {
@@ -589,7 +813,7 @@ func (d *daemon) loadRecreateOperation(threadID int64) (recreateOperation, bool,
 		return recreateOperation{}, ok, err
 	}
 	var op recreateOperation
-	if err := json.Unmarshal([]byte(text), &op); err != nil || op.Version != 1 || op.ThreadID != threadID {
+	if err := json.Unmarshal([]byte(text), &op); err != nil || !op.knownVersion() || op.ThreadID != threadID {
 		if err == nil {
 			err = errors.New("invalid operation record")
 		}
@@ -613,44 +837,67 @@ func (d *daemon) completeRecreateOperation(op recreateOperation) error {
 	if err := d.saveRecreateOperation(op); err != nil {
 		return err
 	}
+	d.reg.ClearRecreateResumeTarget(op.ConversationID)
 	d.recreateMu.Lock()
 	defer d.recreateMu.Unlock()
 	return d.st.Delete(d.ctx, recreateOperationKey(op.ThreadID))
 }
 
-func (d *daemon) recreateOperationBinding(ctx context.Context, op recreateOperation) (store.Thread, store.Conversation, store.Pane, bool) {
-	if op.Version != 1 || op.ThreadID <= 0 || op.ChatID == 0 || op.MessageThreadID <= 0 || op.ConversationID <= 0 ||
-		op.PaneID <= 0 || op.Host == "" || op.Session == "" || op.Block == "" || op.PID <= 0 || op.ProcessName == "" ||
-		op.Runtime != agents.Pi || op.NativeID == "" || op.Transcript == "" || op.CWD == "" || op.LauncherFingerprint == "" {
-		return store.Thread{}, store.Conversation{}, store.Pane{}, false
+func (op recreateOperation) knownVersion() bool {
+	return op.Version == 1 || op.Runtime == agents.Claude && op.Version == managedClaudeProvenanceVersion
+}
+
+func (op recreateOperation) validIdentity() bool {
+	_, supported := recreateRuntimeFor(op.Runtime)
+	return supported && op.knownVersion() && op.ThreadID > 0 && op.ChatID != 0 && op.MessageThreadID > 0 && op.ConversationID > 0 &&
+		op.PaneID > 0 && op.Host != "" && op.Session != "" && op.Block != "" && op.PID > 0 && op.ProcessName != "" &&
+		op.NativeID != "" && op.Transcript != "" && op.CWD != "" && op.LauncherFingerprint != "" &&
+		(op.Runtime != agents.Claude || validClaudeRecreateIdentity(op.NativeID, op.Transcript))
+}
+
+func (d *daemon) recreateOperationTopic(ctx context.Context, op recreateOperation) (store.Thread, store.Conversation, bool, error) {
+	if !op.validIdentity() || op.Runtime == agents.Claude && op.Version != managedClaudeProvenanceVersion {
+		return store.Thread{}, store.Conversation{}, false, nil
 	}
 	th, conv, current, err := d.st.CurrentTopicConversation(ctx, op.ThreadID, op.ConversationID)
-	if err != nil || !current || th.Status != store.ThreadLive && th.Status != store.ThreadOffline ||
+	if err != nil {
+		return store.Thread{}, store.Conversation{}, false, err
+	}
+	if !current ||
 		th.ChatID != op.ChatID || th.MessageThreadID != op.MessageThreadID || conv.Runtime != op.Runtime ||
 		conv.NativeID != op.NativeID || conv.Transcript != op.Transcript || conv.CWD != op.CWD {
-		return store.Thread{}, store.Conversation{}, store.Pane{}, false
+		return store.Thread{}, store.Conversation{}, false, nil
+	}
+	return th, conv, true, nil
+}
+
+func (d *daemon) recreateOperationBinding(ctx context.Context, op recreateOperation) (store.Thread, store.Pane, bool) {
+	th, _, current, err := d.recreateOperationTopic(ctx, op)
+	if err != nil || !current {
+		return store.Thread{}, store.Pane{}, false
 	}
 	pane, err := d.st.Pane(ctx, op.PaneID)
 	if err != nil || pane.ID != op.PaneID || pane.Host != op.Host || pane.Session != op.Session || pane.Block != op.Block || !pane.GoneAt.IsZero() {
-		return store.Thread{}, store.Conversation{}, store.Pane{}, false
+		return store.Thread{}, store.Pane{}, false
 	}
 	if pane.ConversationID == op.ConversationID {
 		if pane.PID != op.PID || pane.ProcessName != op.ProcessName || pane.Source != store.SourceHook {
-			return store.Thread{}, store.Conversation{}, store.Pane{}, false
+			return store.Thread{}, store.Pane{}, false
 		}
 	} else if pane.ConversationID != 0 || pane.LastConversationID != op.ConversationID {
-		return store.Thread{}, store.Conversation{}, store.Pane{}, false
+		return store.Thread{}, store.Pane{}, false
 	}
-	return th, conv, pane, true
+	return th, pane, true
 }
 
 func (d *daemon) preserveRestoredOfflineRecreateTopic(th store.Thread) bool {
 	op, ok, err := d.loadRecreateOperation(th.ID)
-	if err != nil || !ok || op.Phase != recreateExitObserved && op.Phase != recreateLaunchIssued {
+	if err != nil || !ok || op.Phase != recreateExitSent && op.Phase != recreateExitObserved && op.Phase != recreateLaunchIssued ||
+		op.Phase == recreateExitSent && !op.ExpiresAt.IsZero() {
 		return false
 	}
-	current, _, pane, valid := d.recreateOperationBinding(d.ctx, op)
-	return valid && current.ID == th.ID && current.Status == store.ThreadOffline && pane.ConversationID == 0
+	current, _, valid, err := d.recreateOperationTopic(d.ctx, op)
+	return err == nil && valid && current.Status == store.ThreadOffline
 }
 
 func (d *daemon) preserveExpectedRecreateExit(c registry.Change) bool {
@@ -663,7 +910,7 @@ func (d *daemon) preserveExpectedRecreateExit(c registry.Change) bool {
 		(op.Phase == recreateExitSent && !op.ExpiresAt.IsZero() && d.now().After(op.ExpiresAt)) {
 		return false
 	}
-	th, _, pane, current := d.recreateOperationBinding(d.ctx, op)
+	th, pane, current := d.recreateOperationBinding(d.ctx, op)
 	if !current || th.Status != store.ThreadOffline || pane.ConversationID != 0 || pane.LastConversationID != op.ConversationID {
 		return false
 	}
@@ -676,29 +923,33 @@ func (d *daemon) preserveExpectedRecreateExit(c registry.Change) bool {
 		op.ExpiresAt = time.Time{}
 		changed = true
 	}
-	if changed {
+	// While the worker owns the operation it records the observed exit. A
+	// delayed registry event must not overwrite its newer launch record.
+	if changed && !d.recreating[c.ThreadID] {
 		if err := d.saveRecreateOperation(op); err != nil {
 			d.log.Warn("recreate: mark expected exit", "thread", c.ThreadID, "err", err)
 			return false
 		}
 	}
-	d.log.Info("preserving topic for its owner-initiated Pi restart", "thread", c.ThreadID)
+	d.log.Info("preserving topic for its owner-initiated restart", "thread", c.ThreadID, "runtime", op.Runtime)
 	return true
 }
 
 func (d *daemon) recoverRecreateOperations(ctx context.Context) error {
 	keys, err := d.st.KeysWithPrefix(ctx, recreateOperationPrefix)
 	if err != nil {
-		d.log.Warn("recreate: list operation records", "err", err)
-		return nil
+		return fmt.Errorf("list operation records: %w", err)
 	}
 	for _, key := range keys {
 		text, ok, err := d.st.Get(ctx, key)
-		if err != nil || !ok {
+		if err != nil {
+			return fmt.Errorf("read operation record %s: %w", key, err)
+		}
+		if !ok {
 			continue
 		}
 		var op recreateOperation
-		if err := json.Unmarshal([]byte(text), &op); err != nil || op.Version != 1 || key != recreateOperationKey(op.ThreadID) {
+		if err := json.Unmarshal([]byte(text), &op); err != nil || !op.knownVersion() || key != recreateOperationKey(op.ThreadID) {
 			if err != nil {
 				d.log.Warn("recreate: invalid operation record", "key", key, "err", err)
 			}
@@ -709,13 +960,8 @@ func (d *daemon) recoverRecreateOperations(ctx context.Context) error {
 		case recreateComplete:
 			_ = d.st.Delete(ctx, key)
 		case recreateExitSent:
-			if !op.ExpiresAt.IsZero() && d.now().After(op.ExpiresAt) {
+			if _, _, current := d.recreateOperationBinding(ctx, op); !current {
 				_ = d.st.Delete(ctx, key)
-				continue
-			}
-			if _, _, _, current := d.recreateOperationBinding(ctx, op); !current {
-				_ = d.st.Delete(ctx, key)
-				d.reg.SuppressGuessFor(op.ConversationID, false)
 				continue
 			}
 			proc, err := d.rx.Process(ctx, op.Session, op.Block)
@@ -724,25 +970,52 @@ func (d *daemon) recoverRecreateOperations(ctx context.Context) error {
 				_ = d.st.Delete(ctx, key)
 				continue
 			}
-			if err == nil && piExitConfirmed(proc, op.PID) {
-				op.Phase, op.ExpiresAt = recreateExitObserved, time.Time{}
-				if err := d.saveRecreateOperation(op); err != nil {
-					return fmt.Errorf("recreate: persist observed exit for thread %d: %w", op.ThreadID, err)
+			if err == nil {
+				_, agentInFront := registry.Detect(d.rules, proc.Foreground)
+				if recreateExitConfirmed(proc, op.PID) && (op.Runtime != agents.Claude || !agentInFront) {
+					op.Phase, op.ExpiresAt = recreateExitObserved, time.Time{}
+					if err := d.saveRecreateOperation(op); err != nil {
+						return fmt.Errorf("recreate: persist observed exit for thread %d: %w", op.ThreadID, err)
+					}
+					d.requireRecreateResume(op)
+					continue
 				}
-				d.reg.SuppressGuessFor(op.ConversationID, true)
+			}
+			if op.ExpiresAt.IsZero() {
+				// A previous recovery already spent the wait bound. Keep fencing
+				// this still-current, uncertain operation on every later startup.
+				d.requireRecreateResume(op)
+				continue
+			}
+			if d.now().After(op.ExpiresAt) {
+				// Expiry bounds how long we wait for a clean exit, not whether an
+				// uncertain outcome may adopt a session. Keep the operation fenced.
+				op.ExpiresAt = time.Time{}
+				if err := d.saveRecreateOperation(op); err != nil {
+					return fmt.Errorf("recreate: retain uncertain exit for thread %d: %w", op.ThreadID, err)
+				}
+				d.requireRecreateResume(op)
 				continue
 			}
 			// An unknown or replaced target is not an expected exit.
 			_ = d.st.Delete(ctx, key)
 		case recreateExitObserved, recreateLaunchIssued:
-			// Never exit or launch during recovery. Keep only the exact still-current
-			// operation; a later exact hook can reclaim its topic normally.
-			if _, _, _, current := d.recreateOperationBinding(ctx, op); !current {
+			// Never exit or launch during recovery. The old pane may have closed;
+			// the fence belongs to the still-current topic, not to that pane.
+			_, _, current, err := d.recreateOperationTopic(ctx, op)
+			if err != nil {
+				return fmt.Errorf("validate operation for thread %d: %w", op.ThreadID, err)
+			}
+			if !current {
 				_ = d.st.Delete(ctx, key)
-				d.reg.SuppressGuessFor(op.ConversationID, false)
 				continue
 			}
-			d.reg.SuppressGuessFor(op.ConversationID, true)
+			d.requireRecreateResume(op)
+			if d.recreateResumeConfirmed(ctx, op) {
+				if err := d.completeRecreateOperation(op); err != nil {
+					return fmt.Errorf("recreate: complete resumed thread %d: %w", op.ThreadID, err)
+				}
+			}
 		default:
 			_ = d.st.Delete(ctx, key)
 		}
@@ -751,16 +1024,10 @@ func (d *daemon) recoverRecreateOperations(ctx context.Context) error {
 }
 
 func (d *daemon) clearCompletedRecreateOnResume(c registry.Change) {
-	if c.Kind != registry.TopicLive {
-		return
-	}
-	d.reg.SuppressGuessFor(c.ConversationID, false)
-	if d.recreating[c.ThreadID] {
-		return
-	}
+	// A correct hook can arrive after the command has timed out. Complete only
+	// the persisted exact replacement, never an unrelated TopicLive event.
 	op, ok, err := d.loadRecreateOperation(c.ThreadID)
-	if err != nil || !ok || op.ConversationID != c.ConversationID ||
-		op.Phase != recreateExitObserved && op.Phase != recreateLaunchIssued {
+	if err != nil || !ok || op.ConversationID != c.ConversationID || !d.recreateResumeConfirmed(d.ctx, op) {
 		return
 	}
 	if err := d.completeRecreateOperation(op); err != nil {

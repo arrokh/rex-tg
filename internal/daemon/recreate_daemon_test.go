@@ -2,8 +2,10 @@ package daemon_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 
 func TestRecreatePiResumesExactConversationInSameTopic(t *testing.T) {
 	e, p, topic := piTopic(t, "pi-recreate-exact")
+	addSyntheticPiKeepOpenProvenance(t, e, p)
 	beforeCreates := len(e.tg.Calls("createForumTopic"))
 	conv, found, err := e.peek().ConversationByNative(context.Background(), agents.Pi, p.ID)
 	if err != nil || !found {
@@ -53,7 +56,7 @@ func TestRecreatePiResumesExactConversationInSameTopic(t *testing.T) {
 	e.fake.On([]string{"window", "new"}, `{"window_id":"W2","block_ids":["B2"]}`, 0)
 	e.waitFor("the exact-session resume tab", func() bool { return e.rexCommand("window", "new") != nil })
 	want := []string{"window", "new", "--session=" + rexSess, "--cwd=" + conv.CWD,
-		"--interactive", "--focus=false", "--json", "recreate · pi", "--", "pi", "--session", conv.Transcript}
+		"--interactive", "--focus=false", "--json", "--keep-open", "recreate · pi", "--", "pi", "--session", conv.Transcript}
 	if got := e.rexCommand("window", "new"); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("rex window new = %q, want %q", got, want)
 	}
@@ -86,6 +89,18 @@ func TestRecreatePiResumesExactConversationInSameTopic(t *testing.T) {
 	if filepath.Clean(conv.Transcript) != filepath.Clean(p.Path) {
 		t.Fatalf("conversation transcript changed: %q != %q", conv.Transcript, p.Path)
 	}
+	e.waitText(topic, "Pi resumed the same session")
+	e.spoolFrom(rexSess, "B2", "pi", "agent_end", map[string]any{
+		"session_file": conv.Transcript, "cwd": conv.CWD, "session_id": conv.NativeID,
+	})
+	e.waitFor("the replacement Pi to be idle", func() bool {
+		p, found, err := e.peek().PaneByConversation(context.Background(), conv.ID)
+		return err == nil && found && p.Block == "B2" && p.State == "idle"
+	})
+	e.say(topic, "/recreate")
+	e.waitFor("a second graceful Pi exit using the persisted replacement launch proof", func() bool {
+		return strings.Join(e.keys(), ",") == "ctrl+d,ctrl+d"
+	})
 }
 
 func TestRecreateRecoveryKeepsExpectedOfflineTopic(t *testing.T) {
@@ -129,17 +144,158 @@ func TestRecreateRecoveryKeepsExpectedOfflineTopic(t *testing.T) {
 				}
 			})
 
+			if phase == "launch_issued" {
+				e.setRexWithBlocks(rexSess, []string{rexBlock, "unexpected"})
+				e.setProcessAt(rexSess, "unexpected", "node", "pi", 6162)
+				spoolExactPiRecreateHook(e, "unexpected", conv)
+			}
 			closes := len(e.tg.Calls("closeForumTopic"))
 			e.start()
 			e.never("startup closing the topic for a durable exact recreate", time.Second, func() bool {
 				return len(e.tg.Calls("closeForumTopic")) > closes
 			})
+			if phase == "launch_issued" {
+				e.waitFor("startup processing the hook without knowing the replacement block", func() bool {
+					_, found, err := e.peek().PaneByBlock(context.Background(), "local", "unexpected")
+					return err == nil && found
+				})
+				if len(e.keys()) != 0 || e.countRex("window", "new") != 0 {
+					t.Fatal("recovery replayed exit input or window creation")
+				}
+			}
+
 			got, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, topic)
 			if err != nil || !ok || got.Status != store.ThreadOffline {
 				t.Fatalf("recreate topic after restart = %+v ok=%v err=%v", got, ok, err)
 			}
 			if _, ok, err := e.peek().Get(context.Background(), fmt.Sprintf("recreate_operation:%d", th.ID)); err != nil || !ok {
 				t.Fatalf("durable operation was not retained: ok=%v err=%v", ok, err)
+			}
+		})
+	}
+}
+
+func TestExpiredRecreateExitSentRecoveryChecksOldProcessAndKeepsFence(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		confirmed  bool
+		oldProcess bool
+	}{
+		{name: "confirmed exit", confirmed: true},
+		{name: "uncertain exit"},
+		{name: "old process still foreground", oldProcess: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, p, topic := piTopic(t, "pi-expired-recreate-"+strings.ReplaceAll(tc.name, " ", "-"))
+			th, found, err := e.peek().ThreadByTopic(context.Background(), chatID, topic)
+			if err != nil || !found {
+				t.Fatalf("load original topic: found=%v err=%v", found, err)
+			}
+			conv, found, err := e.peek().ConversationByNative(context.Background(), agents.Pi, p.ID)
+			if err != nil || !found {
+				t.Fatalf("load original conversation: found=%v err=%v", found, err)
+			}
+			pane, found, err := e.peek().PaneByConversation(context.Background(), conv.ID)
+			if err != nil || !found {
+				t.Fatalf("load original pane: found=%v err=%v", found, err)
+			}
+			e.stop()
+			if tc.confirmed {
+				e.setExitedProcessAt(rexSess, rexBlock, "zsh", "-zsh", 777)
+			} else if tc.oldProcess {
+				e.setProcessAt(rexSess, rexBlock, pane.ProcessName, pane.ProcessName, pane.PID)
+			} else {
+				e.setProcessAt(rexSess, rexBlock, "zsh", "-zsh", 777)
+			}
+			e.setRexWithBlocks(rexSess, []string{rexBlock, "B2"})
+			e.setProcessAt(rexSess, "B2", "node", "pi", 6162)
+			e.withStore(func(st *store.Store) {
+				ctx := context.Background()
+				if err := st.SetThreadStatus(ctx, th.ID, store.ThreadOffline); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.SetPaneOccupant(ctx, pane.ID, 0, 0, "", ""); err != nil {
+					t.Fatal(err)
+				}
+				record, err := json.Marshal(map[string]any{
+					"version": 1, "phase": "exit_sent", "thread_id": th.ID, "chat_id": chatID,
+					"message_thread_id": th.MessageThreadID, "conversation_id": conv.ID, "pane_id": pane.ID,
+					"host": pane.Host, "session": pane.Session, "block": pane.Block, "pid": pane.PID,
+					"process_name": pane.ProcessName, "runtime": agents.Pi, "native_id": conv.NativeID,
+					"transcript": conv.Transcript, "cwd": conv.CWD, "launcher_fingerprint": "test-fingerprint",
+					"expires_at": time.Now().Add(-time.Hour),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.Set(ctx, fmt.Sprintf("recreate_operation:%d", th.ID), string(record)); err != nil {
+					t.Fatal(err)
+				}
+			})
+
+			key := fmt.Sprintf("recreate_operation:%d", th.ID)
+			beforeGets := len(e.tg.Calls("getMe"))
+			e.start()
+			e.waitFor("first expired exit intent recovery", func() bool {
+				return len(e.tg.Calls("getMe")) > beforeGets
+			})
+			text, ok, err := e.peek().Get(context.Background(), key)
+			if tc.oldProcess {
+				if err != nil || ok {
+					t.Fatalf("proven old foreground process retained its operation: ok=%v err=%v", ok, err)
+				}
+				if len(e.keys()) != 0 || e.countRex("window", "new") != 0 {
+					t.Fatalf("old-process recovery replayed input or created a tab: keys=%v new-tabs=%d", e.keys(), e.countRex("window", "new"))
+				}
+				return
+			}
+			if err != nil || !ok {
+				t.Fatalf("recovered operation: ok=%v err=%v", ok, err)
+			}
+			var op struct {
+				Phase     string    `json:"phase"`
+				ExpiresAt time.Time `json:"expires_at"`
+			}
+			if err := json.Unmarshal([]byte(text), &op); err != nil {
+				t.Fatal(err)
+			}
+			wantPhase := "exit_sent"
+			if tc.confirmed {
+				wantPhase = "exit_observed"
+			}
+			if op.Phase != wantPhase || !op.ExpiresAt.IsZero() {
+				t.Fatalf("first recovery operation = phase %q expires %v; want phase %q with no expiry", op.Phase, op.ExpiresAt, wantPhase)
+			}
+
+			// A later startup must keep an already-zero-expiry uncertain intent fenced.
+			e.stop()
+			beforeGets = len(e.tg.Calls("getMe"))
+			e.start()
+			e.waitFor("second recovery of the zero-expiry operation", func() bool {
+				return len(e.tg.Calls("getMe")) > beforeGets
+			})
+			text, ok, err = e.peek().Get(context.Background(), key)
+			if err != nil || !ok {
+				t.Fatalf("second recovery dropped operation: ok=%v err=%v", ok, err)
+			}
+			if err := json.Unmarshal([]byte(text), &op); err != nil {
+				t.Fatal(err)
+			}
+			if op.Phase != wantPhase || !op.ExpiresAt.IsZero() {
+				t.Fatalf("second recovery operation = phase %q expires %v; want phase %q with no expiry", op.Phase, op.ExpiresAt, wantPhase)
+			}
+
+			spoolExactPiRecreateHook(e, "B2", conv)
+			e.never("expired recovery permissively adopted an unconfirmed resume", 500*time.Millisecond, func() bool {
+				got, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, topic)
+				return err == nil && ok && got.Status == store.ThreadLive
+			})
+			got, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, topic)
+			if err != nil || !ok || got.Status != store.ThreadOffline {
+				t.Fatalf("topic after exact hook on an unconfirmed replacement = %+v ok=%v err=%v", got, ok, err)
+			}
+			if len(e.keys()) != 0 || e.countRex("window", "new") != 0 {
+				t.Fatalf("recovery replayed input or created a tab: keys=%v new-tabs=%d", e.keys(), e.countRex("window", "new"))
 			}
 		})
 	}
@@ -244,7 +400,8 @@ func TestRecreatePiRefusesDeletedTopic(t *testing.T) {
 }
 
 func TestRecreatePiRefusesUnknownScreen(t *testing.T) {
-	e, _, topic := piTopic(t, "pi-recreate-unknown-screen")
+	e, p, topic := piTopic(t, "pi-recreate-unknown-screen")
+	addSyntheticPiKeepOpenProvenance(t, e, p)
 	e.setScreen("some output\nthere is no verified empty prompt")
 	e.say(topic, "/recreate")
 	e.waitText(topic, "Could not verify")
@@ -263,6 +420,7 @@ func TestRecreatePiRefusesUnknownScreen(t *testing.T) {
 
 func TestRecreatePiRejectsFreshNativeID(t *testing.T) {
 	e, _, topic := piTopic(t, "pi-recreate-fresh-id")
+	addSyntheticPiKeepOpenProvenance(t, e, nil)
 	old, found, err := e.peek().ConversationByNative(context.Background(), agents.Pi, "pi-recreate-fresh-id")
 	if err != nil || !found {
 		t.Fatalf("load original conversation: found=%v err=%v", found, err)
@@ -308,9 +466,108 @@ func TestRecreatePiRejectsFreshNativeID(t *testing.T) {
 	if got := len(e.tg.Calls("createForumTopic")); got != creates {
 		t.Fatalf("failed exact resume created another topic: calls %d, want %d", got, creates)
 	}
+
+	// Even after the worker returns, only B3 is authorized to adopt old.
+	key := fmt.Sprintf("recreate_operation:%d", th.ID)
+	if _, found, err := e.peek().Get(context.Background(), key); err != nil || !found {
+		t.Fatalf("timed-out resume lost its operation: found=%v err=%v", found, err)
+	}
+	e.setRexWithBlocks(rexSess, []string{rexBlock, "B3", "late"})
+	e.setProcessAt(rexSess, "late", "node", "pi", 8181)
+	spoolExactPiRecreateHook(e, "late", old)
+	e.waitFor("the late wrong-block hook to be processed", func() bool {
+		pending, err := os.ReadDir(e.cfg.SpoolDir())
+		return err == nil && len(pending) == 0
+	})
+	th, ok, err = e.peek().ThreadByTopic(context.Background(), chatID, topic)
+	if err != nil || !ok || th.Status != store.ThreadOffline || th.CurrentConversationID != old.ID {
+		t.Fatalf("late wrong-block hook reclaimed the old topic: %+v ok=%v err=%v", th, ok, err)
+	}
+
+	// Confirmation can still arrive late from B3, without launching again.
+	spoolExactPiRecreateHook(e, "B3", old)
+	e.waitFor("a late exact hook completing the durable operation", func() bool {
+		_, pending, err := e.peek().Get(context.Background(), key)
+		if err != nil || pending {
+			return false
+		}
+		resumed, found, err := e.peek().ThreadByTopic(context.Background(), chatID, topic)
+		return err == nil && found && resumed.Status == store.ThreadLive && resumed.CurrentConversationID == old.ID
+	})
+	if got := e.countRex("window", "new"); got != 1 {
+		t.Fatalf("late confirmation started %d tabs, want one", got)
+	}
+}
+
+func spoolExactPiRecreateHook(e *env, block string, conv store.Conversation) {
+	e.spoolFrom(rexSess, block, "pi", "session_start", map[string]any{
+		"reason": "resume", "session_file": conv.Transcript, "cwd": conv.CWD, "session_id": conv.NativeID,
+	})
 }
 
 // setProcessAt scripts process() for any Rex session/block pair.
+// addSyntheticPiKeepOpenProvenance records the explicit launch proof a normal
+// keep-open Pi start would persist, for fixtures that exercise later checks.
+func addSyntheticPiKeepOpenProvenance(t *testing.T, e *env, p *piLog) {
+	t.Helper()
+	if p == nil {
+		p = e.pi
+	}
+	if p == nil {
+		t.Fatal("Pi launch fixture is missing")
+	}
+	command := e.cfg.Input(agents.Pi).Launch
+	encoded, err := json.Marshal(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(encoded))
+	provenance, err := json.Marshal(map[string]any{
+		"version": 1, "instance": "fake-instance", "host": "physical-host",
+		"session": rexSess, "block": rexBlock, "runtime": agents.Pi,
+		"launcher": fingerprint,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "keep_open:physical-host:" + rexSess + ":" + rexBlock
+	e.withStore(func(st *store.Store) {
+		if err := st.Set(context.Background(), key, string(provenance)); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestRecreatePiRejectsWrongInstanceKeepOpenProvenance(t *testing.T) {
+	e, p, topic := piTopic(t, "pi-recreate-wrong-instance")
+	addSyntheticPiKeepOpenProvenance(t, e, p)
+	key := "keep_open:physical-host:" + rexSess + ":" + rexBlock
+	e.withStore(func(st *store.Store) {
+		if err := st.Set(context.Background(), key, `{"version":1,"instance":"other-instance","host":"physical-host","session":"`+rexSess+`","block":"`+rexBlock+`","runtime":"pi","launcher":"wrong"}`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	e.setScreen("working complete\\n> ")
+	e.say(topic, "/recreate")
+	e.waitText(topic, "not proven to stay open")
+	if got := e.keys(); len(got) != 0 {
+		t.Fatalf("wrong instance provenance sent keys: %v", got)
+	}
+}
+
+func TestRecreatePiRejectsMissingKeepOpenProvenance(t *testing.T) {
+	e, _, topic := piTopic(t, "pi-recreate-no-provenance")
+	e.setScreen("working complete\\n> ")
+	e.say(topic, "/recreate")
+	e.waitText(topic, "not proven to stay open")
+	if got := e.keys(); len(got) != 0 {
+		t.Fatalf("missing provenance sent keys: %v", got)
+	}
+	if got := e.countRex("window", "new"); got != 0 {
+		t.Fatalf("missing provenance started %d resume tabs", got)
+	}
+}
+
 func (e *env) setProcessAt(sess, block, name, argv0 string, pid int) {
 	e.fake.On([]string{"block", "call", "-s", sess, "-b", block, "process"},
 		fmt.Sprintf(`{"foreground":{"pid":%d,"name":%q,"argv0":%q,"cwd":%q},"ancestors":[]}`, pid, name, argv0, paneCWD), 0)

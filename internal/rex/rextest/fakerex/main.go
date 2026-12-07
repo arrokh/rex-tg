@@ -60,7 +60,6 @@ func main() {
 	}
 	args := os.Args[1:]
 	stripped := stripGlobals(args)
-
 	var sc scenario
 	if b, err := os.ReadFile(filepath.Join(dir, "scenario.json")); err == nil {
 		_ = json.Unmarshal(b, &sc)

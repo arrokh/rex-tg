@@ -134,14 +134,30 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 
 	s, source, ok := r.hookSession(ctx, rep.Runtime, event, p)
 	if ok {
+		// A managed resume must name its native transcript and directory in the
+		// start hook itself. Header/permission-hook fallbacks and cached process
+		// CWD are useful for ordinary discovery but are not adoption proof.
+		startPath := ""
+		switch {
+		case rt == agents.Pi && event == "session_start":
+			startPath = p.SessionFile
+		case rt == agents.Claude && event == "SessionStart":
+			startPath = p.TranscriptPath
+		}
+		s.verifiedResumeHook = startPath != "" && startPath == s.Transcript && p.CWD != "" && p.CWD == fg.CWD
+		if rt == agents.Claude && s.verifiedResumeHook {
+			s.resumeProcess = &proc
+		}
 		if a, have := r.adapter(rt); have && a.IsSubagentTranscript(s.Transcript) {
 			return out, nil
 		}
 		if !at.Before(mem.hookAt) {
-			mem.hookAt = at
-			ch, err := r.adopt(ctx, pane, mem, rt, s, source, store.SourceHook, now)
+			ch, adopted, err := r.adopt(ctx, pane, mem, rt, s, source, store.SourceHook, now)
 			if err != nil {
 				return nil, err
+			}
+			if adopted {
+				mem.hookAt = at
 			}
 			out = append(out, ch...)
 			if pane, err = r.st.Pane(ctx, pane.ID); err != nil {

@@ -106,7 +106,7 @@ func newEnvSerial(t *testing.T) *env {
 	e.fake.On([]string{"api", "call"}, "{}", 0)
 	e.fake.On([]string{"send-key"}, "", 0)
 	e.fake.On([]string{"capture"}, "", 0)
-	e.fake.On([]string{"whoami"}, `{"rex_version":"test"}`, 0)
+	e.fake.On([]string{"whoami"}, `{"rex_version":"test","instance_id":"fake-instance","host_id":"physical-host"}`, 0)
 	e.setRex(rexSess, rexBlock)
 	e.setProcess("node", "pi", piPID)
 	e.setStatus("idle", "")

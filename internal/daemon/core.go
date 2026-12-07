@@ -169,6 +169,7 @@ type daemon struct {
 	topicLockMu       sync.Mutex
 	topicLocks        map[int64]*sync.Mutex
 	recreateMu        sync.Mutex // serializes durable /recreate operation records
+	paneInputLocks    sync.Map   // stable Rex block ID -> *sync.Mutex; serializes pane input with /recreate
 	topicVerifyBusy   atomic.Bool
 	topicVerifyCursor int64 // core-owned: last topic selected for periodic verification
 	cfg               config.Config

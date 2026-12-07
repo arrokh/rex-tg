@@ -9,26 +9,35 @@ import (
 	"rex-tg/internal/store"
 )
 
-func TestSuppressedResumeRequiresExactHookIdentity(t *testing.T) {
+func TestManagedRecreateResumeRequiresExactHookIdentity(t *testing.T) {
 	e := newEnv(t)
 	e.rx.setBlock(sess1, "b1", piProc(100, cwdA))
-	e.piHook("b1", "session_start", "p1", "startup", e.at(1))
+	path := e.writePi("p1", cwdA, e.at(0), e.at(0))
+	e.hook(agents.Pi, "session_start", "b1", e.at(1), map[string]any{
+		"reason": "startup", "session_file": path, "cwd": cwdA, "session_id": "p1",
+	})
 	original := e.conv(agents.Pi, "p1")
 	th := e.link(original)
 
 	// The original Pi exits; its offline topic is kept for the active recreate.
 	e.rx.setBlock(sess1, "b1", shellProc(777))
 	wantKinds(t, e.event(rex.ProcessChanged, "b1"), SessionStopped, TopicOffline)
-	e.reg.SuppressGuessFor(original.ID, true)
+	e.reg.RequireRecreateResumeTarget(original.ID, RecreateResumeTarget{
+		Host: e.pane("b1").Host, Session: sess1, Block: "b2", OldBlock: "b1", OldPID: 100,
+		ThreadID: th.ID, ChatID: th.ChatID, MessageThreadID: th.MessageThreadID,
+	})
 	e.rx.setBlock(sess1, "b2", piProc(101, cwdA))
 
 	for i, tc := range []struct {
-		name, transcript, cwd string
+		name, transcript, cwd, processCWD string
 	}{
-		{name: "different transcript", transcript: original.Transcript + ".other", cwd: original.CWD},
-		{name: "different cwd", transcript: original.Transcript, cwd: original.CWD + "-other"},
+		{name: "different transcript", transcript: original.Transcript + ".other", cwd: cwdA, processCWD: cwdA},
+		{name: "different cwd", transcript: original.Transcript, cwd: cwdA + "-other", processCWD: cwdA},
+		{name: "missing cwd", transcript: original.Transcript, processCWD: cwdA},
+		{name: "foreground moved since previous hook", transcript: original.Transcript, cwd: cwdA, processCWD: cwdA + "-other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			e.rx.setBlock(sess1, "b2", piProc(101, tc.processCWD))
 			ch := e.hook(agents.Pi, "session_start", "b2", e.at(float64(5+i)), map[string]any{
 				"hook_event_name": "session_start", "reason": "resume", "session_file": tc.transcript,
 				"cwd": tc.cwd, "session_id": original.NativeID,
@@ -49,7 +58,8 @@ func TestSuppressedResumeRequiresExactHookIdentity(t *testing.T) {
 		})
 	}
 
-	ch := e.hook(agents.Pi, "session_start", "b2", e.at(8), map[string]any{
+	e.rx.setBlock(sess1, "b2", piProc(101, cwdA))
+	ch := e.hook(agents.Pi, "session_start", "b2", e.at(10), map[string]any{
 		"hook_event_name": "session_start", "reason": "resume", "session_file": original.Transcript,
 		"cwd": original.CWD, "session_id": original.NativeID,
 	})
@@ -59,6 +69,71 @@ func TestSuppressedResumeRequiresExactHookIdentity(t *testing.T) {
 	}
 	if got := e.pane("b2"); got.ConversationID != original.ID || got.Source != store.SourceHook {
 		t.Fatalf("exact resume pane = %+v", got)
+	}
+}
+
+func TestDeferredExactResumeHookKeepsOrderingAcrossAgentEnd(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(100, cwdA))
+	path := e.writePi("p1", cwdA, e.at(0), e.at(0))
+	e.hook(agents.Pi, "session_start", "b1", e.at(1), map[string]any{
+		"reason": "startup", "session_file": path, "cwd": cwdA, "session_id": "p1",
+	})
+	original := e.conv(agents.Pi, "p1")
+	th := e.link(original)
+	e.rx.setBlock(sess1, "b1", shellProc(777))
+	wantKinds(t, e.event(rex.ProcessChanged, "b1"), SessionStopped, TopicOffline)
+	target := RecreateResumeTarget{
+		Host: e.pane("b1").Host, Session: sess1, OldBlock: "b1", OldPID: 100,
+		ThreadID: th.ID, ChatID: th.ChatID, MessageThreadID: th.MessageThreadID,
+	}
+	e.reg.RequireRecreateResumeTarget(original.ID, target)
+	e.rx.setBlock(sess1, "b2", piProc(101, cwdA))
+	start := map[string]any{
+		"hook_event_name": "session_start", "reason": "resume", "session_file": original.Transcript,
+		"cwd": original.CWD, "session_id": original.NativeID,
+	}
+	if _, err := e.hookRaw(agents.Pi, "session_start", "b2", e.at(5), start); err == nil {
+		t.Fatal("start hook was not deferred before the replacement block was confirmed")
+	}
+	end := map[string]any{
+		"hook_event_name": "agent_end", "session_file": original.Transcript,
+		"cwd": original.CWD, "session_id": original.NativeID,
+	}
+	ch, err := e.hookRaw(agents.Pi, "agent_end", "b2", e.at(6), end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds(t, ch, StateChanged)
+
+	target.Block = "b2"
+	e.reg.RequireRecreateResumeTarget(original.ID, target)
+	ch = e.hook(agents.Pi, "session_start", "b2", e.at(5), start)
+	wantKinds(t, ch, Resume, TopicLive)
+	if got := e.thread(th.ID); got.Status != store.ThreadLive || got.CurrentConversationID != original.ID {
+		t.Fatalf("retry of the exact start hook did not reclaim its topic: %+v", got)
+	}
+}
+
+func TestManagedClaudeRecreateRejectsMissingTranscriptPath(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))
+	e.claudeHook("b1", "SessionStart", "c1", "startup", e.at(1))
+	original := e.conv(agents.Claude, "c1")
+	th := e.link(original)
+	e.rx.setBlock(sess1, "b1", shellProc(777))
+	wantKinds(t, e.event(rex.ProcessChanged, "b1"), SessionStopped, TopicOffline)
+	e.reg.RequireRecreateResumeTarget(original.ID, RecreateResumeTarget{
+		Host: e.pane("b1").Host, Session: sess1, Block: "b2", OldBlock: "b1", OldPID: 100,
+		ThreadID: th.ID, ChatID: th.ChatID, MessageThreadID: th.MessageThreadID,
+	})
+	e.rx.setBlock(sess1, "b2", claudeProc(101, cwdA))
+	ch := e.hook(agents.Claude, "SessionStart", "b2", e.at(5), map[string]any{
+		"source": "resume", "session_id": original.NativeID, "cwd": original.CWD,
+	})
+	wantKinds(t, ch)
+	if got := e.thread(th.ID); got.Status != store.ThreadOffline || e.pane("b2").ConversationID != 0 {
+		t.Fatalf("pathless hook adopted the managed session: %+v", got)
 	}
 }
 

@@ -80,6 +80,9 @@ const (
 // waitNotice is what a message that waits for reason waits for. A message
 // that would not steer waits until the agent is idle.
 func waitNotice(reason string, canSteer bool) string {
+	if reason == errClaudeRecreateDraft.Error() {
+		return "for the possible Claude /exit draft to be cleared in Rex."
+	}
 	if !canSteer {
 		return waitIdle
 	}
@@ -320,6 +323,11 @@ func (d *daemon) prepare(th store.Thread, in store.Inbound, act inbound.Action) 
 		_, reason := inbound.Check(act, f)
 		return refuse(reason)
 	}
+	unlockInput, err := d.beginPaneInput(ctx, pane.Session, pane.Block)
+	if err != nil {
+		return wait(err.Error())
+	}
+	unlockInput()
 	rt := agents.Runtime("")
 	if conv, err := d.st.Conversation(ctx, th.CurrentConversationID); err == nil {
 		rt = conv.Runtime
@@ -638,6 +646,11 @@ func (d *daemon) promptShown(ctx context.Context, pane store.Pane) (bool, error)
 // paste would go into the prompt, and Enter would pick its answer. Errors
 // never carry Rex's output, which could hold the typed text.
 func (d *daemon) typeInto(ctx context.Context, threadID int64, pane store.Pane, text string, delay time.Duration, submit string, piVim, claudeVim, guard bool) error {
+	unlock, err := d.beginPaneInput(ctx, pane.Session, pane.Block)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	check := func() error { return d.deliveryCheck(ctx, threadID, pane) }
 	if err := check(); err != nil {
 		return err
@@ -708,7 +721,7 @@ func (d *daemon) onTyped(e evTyped) {
 	d.dirty[e.thread] = true
 	now := d.now()
 	switch {
-	case errors.Is(e.err, errPausedBefore), errors.Is(e.err, errRetryBefore), errors.Is(e.err, errPromptBefore):
+	case errors.Is(e.err, errPausedBefore), errors.Is(e.err, errRetryBefore), errors.Is(e.err, errPromptBefore), errors.Is(e.err, errClaudeRecreateDraft):
 		if th, err := d.st.Thread(d.ctx, e.thread); err == nil && th.Status == store.ThreadClosed {
 			d.refuse(th, e.in, inbound.ReasonTopicNotLive)
 			return

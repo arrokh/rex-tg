@@ -462,6 +462,16 @@ func (s *Store) Set(ctx context.Context, key, value string) error {
 	return nil
 }
 
+// InsertKey stores an immutable value only if its key is not already present.
+func (s *Store) InsertKey(ctx context.Context, key, value string) (bool, error) {
+	r, err := s.db.ExecContext(ctx, `INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING`, key, value)
+	if err != nil {
+		return false, fmt.Errorf("store: insert key %q: %w", key, err)
+	}
+	n, err := r.RowsAffected()
+	return n == 1, err
+}
+
 // Delete removes a small value. A missing key is not an error.
 func (s *Store) Delete(ctx context.Context, key string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM kv WHERE key=?`, key); err != nil {

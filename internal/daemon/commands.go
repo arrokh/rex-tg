@@ -41,7 +41,7 @@ const (
 		"/unlink - stop mirroring this session\n" +
 		"/queue - see waiting messages and send the eligible FIFO prefix now\n" +
 		"/last - post the newest answer held from the Mac, once\n" +
-		"/recreate - gracefully restart an idle Pi in a new tab, keeping its topic and session\n" +
+		"/recreate - gracefully restart an idle, managed Pi or Claude Code session in a new tab, keeping its topic and history\n" +
 		"/bookmark or /b - save the message you are replying to\n" +
 		"/bookmarks - open saved messages\n" +
 		"/attach - choose an unattached Rex agent for this topic\n" +
@@ -597,6 +597,12 @@ func (d *daemon) keysCommand(th store.Thread, upd int64, keys []string, piVim bo
 			d.replyTopic(th, tag, "⛔ Not sent: "+format.Escape(reason)+".")
 			return
 		}
+		unlock, err := d.beginPaneInput(d.ctx, pane.Session, pane.Block)
+		if err != nil {
+			d.replyTopic(th, tag, "⛔ Not sent: "+format.Escape(err.Error())+".")
+			return
+		}
+		defer unlock()
 		check := func() error { return d.deliveryCheck(d.ctx, th.ID, pane) }
 		if piVim {
 			_, err := d.settlePiVimChecked(d.ctx, pane, vimNormal, check)

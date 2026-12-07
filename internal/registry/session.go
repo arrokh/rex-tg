@@ -17,6 +17,8 @@ import (
 type session struct {
 	ID, Transcript, CWD, Title string
 	Started                    time.Time
+	verifiedResumeHook         bool
+	resumeProcess              *rex.Process // provided only by a verified Claude start hook
 }
 
 // syncPane compares a pane's foreground process with what the registry knows.
@@ -180,7 +182,8 @@ func (r *Registry) guess(ctx context.Context, pane store.Pane, mem *paneMem, now
 	if len(fit) != 1 {
 		return nil, nil // none, or unresolved because several fit
 	}
-	return r.adopt(ctx, pane, mem, rt, fit[0], "", store.SourceGuess, now)
+	ch, _, err := r.adopt(ctx, pane, mem, rt, fit[0], "", store.SourceGuess, now)
+	return ch, err
 }
 
 func firstNonEmpty(a, b string) string {
@@ -220,11 +223,12 @@ func startFor(resume, hasCursor bool) TailStart {
 }
 
 // adopt records that session s runs in the pane and applies the topic rules of
-// design section 7. how is store.SourceHook or store.SourceGuess; source is the
-// hook's source or reason ("" when unknown).
-func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt agents.Runtime, s session, source, how string, now time.Time) ([]Change, error) {
+// design section 7. The bool is false when a recreate fence rejects the report,
+// so a later report cannot hide its retry ordering. how is store.SourceHook or
+// store.SourceGuess; source is the hook's source or reason ("" when unknown).
+func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt agents.Runtime, s session, source, how string, now time.Time) ([]Change, bool, error) {
 	if s.ID == "" || s.Transcript == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 	if s.Started.IsZero() && source == "" {
 		if h, err := r.readHeader(rt, s.Transcript); err == nil {
@@ -233,11 +237,32 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 	}
 	old, found, err := r.st.ConversationByNative(ctx, rt, s.ID)
 	if err != nil {
-		return nil, fmt.Errorf("registry: find conversation: %w", err)
+		return nil, false, fmt.Errorf("registry: find conversation: %w", err)
 	}
-	if found && r.suppressedGuesses[old.ID] &&
-		(how != store.SourceHook || s.Transcript != old.Transcript || s.CWD != old.CWD) {
-		return nil, nil // recreate requires the exact native-session hook identity
+	if target, guarded := r.recreateTargets[old.ID]; found && guarded {
+		if !s.verifiedResumeHook || s.Transcript != old.Transcript || s.CWD != old.CWD ||
+			pane.Host != target.Host || pane.Session != target.Session || pane.Block == target.OldBlock ||
+			mem.proc.pid <= 0 || mem.proc.pid == target.OldPID {
+			return nil, false, nil
+		}
+		if target.Block == "" {
+			// The spool can retry this hook after NewWindow identifies the block.
+			return nil, false, errors.New("managed resume tab has not been confirmed yet")
+		}
+		if pane.Block != target.Block {
+			return nil, false, nil
+		}
+		if rt == agents.Claude && (s.resumeProcess == nil || !s.resumeProcess.DirectExecutable(target.PID, target.Executable)) {
+			return nil, false, nil
+		}
+		th, _, current, err := r.st.CurrentTopicConversation(ctx, target.ThreadID, old.ID)
+		if err != nil || !current || th.Status != store.ThreadOffline || th.ChatID != target.ChatID || th.MessageThreadID != target.MessageThreadID {
+			return nil, false, err
+		}
+		h, err := r.readHeader(rt, old.Transcript)
+		if err != nil || h.SessionID != old.NativeID || h.CWD != old.CWD {
+			return nil, false, err
+		}
 	}
 	if found && pane.ConversationID == old.ID {
 		// Same session as before. Keep pid, name, and source current.
@@ -247,29 +272,29 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 				src = how
 			}
 			if err := r.st.SetPaneOccupant(ctx, pane.ID, old.ID, mem.proc.pid, mem.proc.name, src); err != nil {
-				return nil, fmt.Errorf("registry: update occupant: %w", err)
+				return nil, false, fmt.Errorf("registry: update occupant: %w", err)
 			}
 		}
-		return nil, nil
+		return nil, true, nil
 	}
 	conv, err := r.st.UpsertConversation(ctx, store.Conversation{
 		Runtime: rt, NativeID: s.ID, Transcript: s.Transcript, CWD: s.CWD, Title: s.Title, FirstSeenAt: now,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("registry: save conversation: %w", err)
+		return nil, false, fmt.Errorf("registry: save conversation: %w", err)
 	}
 	_, hasCursor, err := r.st.Cursor(ctx, conv.Transcript)
 	if err != nil {
-		return nil, fmt.Errorf("registry: read cursor: %w", err)
+		return nil, false, fmt.Errorf("registry: read cursor: %w", err)
 	}
 	prevOcc := pane.ConversationID
 	prevLast := pane.LastConversationID
 	oldPane, movedFrom, err := r.st.PaneByConversation(ctx, conv.ID)
 	if err != nil {
-		return nil, fmt.Errorf("registry: find pane of session: %w", err)
+		return nil, false, fmt.Errorf("registry: find pane of session: %w", err)
 	}
 	if err := r.st.SetPaneOccupant(ctx, pane.ID, conv.ID, mem.proc.pid, mem.proc.name, how); err != nil {
-		return nil, fmt.Errorf("registry: set occupant: %w", err)
+		return nil, false, fmt.Errorf("registry: set occupant: %w", err)
 	}
 
 	var out []Change
@@ -281,7 +306,7 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 		if om, ok := r.panes[oldPane.ID]; ok {
 			om.hasProc = false
 			if err := r.clearState(ctx, oldPane.ID, om); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 	}
@@ -309,14 +334,14 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 	// a topic now occupied by another live session, it must not take it over.
 	th, hasTopic, err := r.st.ThreadLinkByConversation(ctx, conv.ID)
 	if err != nil {
-		return nil, fmt.Errorf("registry: find topic: %w", err)
+		return nil, false, fmt.Errorf("registry: find topic: %w", err)
 	}
 	if hasTopic {
 		busy := false
 		if th.CurrentConversationID != conv.ID && th.Status == store.ThreadLive {
 			cp, running, err := r.st.PaneByConversation(ctx, th.CurrentConversationID)
 			if err != nil {
-				return nil, fmt.Errorf("registry: find pane of topic: %w", err)
+				return nil, false, fmt.Errorf("registry: find pane of topic: %w", err)
 			}
 			busy = running && cp.ID != pane.ID
 		}
@@ -325,7 +350,7 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 		} else {
 			if th.CurrentConversationID != conv.ID {
 				if err := r.st.TakeOver(ctx, th.ID, conv.ID); err != nil {
-					return nil, fmt.Errorf("registry: resume: %w", err)
+					return nil, false, fmt.Errorf("registry: resume: %w", err)
 				}
 			}
 			taken = th.ID
@@ -334,7 +359,7 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 			if th.Status == store.ThreadOffline {
 				changed, err := r.st.SetThreadStatusIf(ctx, th.ID, store.ThreadOffline, store.ThreadLive)
 				if err != nil {
-					return nil, fmt.Errorf("registry: topic live: %w", err)
+					return nil, false, fmt.Errorf("registry: topic live: %w", err)
 				}
 				if changed {
 					out = append(out, Change{Kind: TopicLive, PaneID: pane.ID, ConversationID: conv.ID, ThreadID: th.ID})
@@ -353,19 +378,19 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 		if prev != 0 && prev != conv.ID {
 			t, ok, err := r.st.ThreadByConversation(ctx, prev)
 			if err != nil {
-				return nil, fmt.Errorf("registry: find topic: %w", err)
+				return nil, false, fmt.Errorf("registry: find topic: %w", err)
 			}
 			if ok && t.CurrentConversationID == prev {
 				pp, running, err := r.st.PaneByConversation(ctx, prev)
 				if err != nil {
-					return nil, fmt.Errorf("registry: find pane of topic: %w", err)
+					return nil, false, fmt.Errorf("registry: find pane of topic: %w", err)
 				}
 				tx, takeOver = t, !running || pp.ID == pane.ID
 			}
 		}
 		if takeOver {
 			if err := r.st.TakeOver(ctx, tx.ID, conv.ID); err != nil {
-				return nil, fmt.Errorf("registry: take over: %w", err)
+				return nil, false, fmt.Errorf("registry: take over: %w", err)
 			}
 			taken = tx.ID
 			out = append(out, Change{Kind: TakeOver, PaneID: pane.ID, ConversationID: conv.ID, ThreadID: tx.ID,
@@ -373,7 +398,7 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 			if tx.Status == store.ThreadOffline {
 				changed, err := r.st.SetThreadStatusIf(ctx, tx.ID, store.ThreadOffline, store.ThreadLive)
 				if err != nil {
-					return nil, fmt.Errorf("registry: topic live: %w", err)
+					return nil, false, fmt.Errorf("registry: topic live: %w", err)
 				}
 				if changed {
 					out = append(out, Change{Kind: TopicLive, PaneID: pane.ID, ConversationID: conv.ID, ThreadID: tx.ID})
@@ -389,14 +414,14 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 	// offline unless another session took it over.
 	if prevOcc != 0 && prevOcc != conv.ID {
 		if t, ok, err := r.st.ThreadByConversation(ctx, prevOcc); err != nil {
-			return nil, fmt.Errorf("registry: find topic: %w", err)
+			return nil, false, fmt.Errorf("registry: find topic: %w", err)
 		} else if ok && t.ID != taken {
 			off, err := r.topicOffline(ctx, prevOcc, pane.ID, ReasonReplaced)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			out = append(out, off...)
 		}
 	}
-	return out, nil
+	return out, true, nil
 }

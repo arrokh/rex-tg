@@ -357,10 +357,11 @@ func (d *daemon) answerWithText(th store.Thread, al store.Alert, text, tag strin
 		return
 	}
 	defer d.answering.Delete(al.ID)
-	pane, lines, ok := d.alertReady(ctx, th, al, func(s string, _ bool) { say(format.Escape(s)) })
-	if !ok {
+	pane, lines, unlock := d.alertReady(ctx, th, al, func(s string, _ bool) { say(format.Escape(s)) })
+	if unlock == nil {
 		return
 	}
+	defer unlock()
 	v := parsePromptView(lines, false)
 	if v.multi() {
 		say("This question takes ticks: tap the boxes, then <b>Next ➡</b>. Your own words go only on the Mac.")
