@@ -14,6 +14,7 @@ import (
 
 	"rex-tg/internal/agents"
 	"rex-tg/internal/agents/claude"
+	"rex-tg/internal/agents/codex"
 	"rex-tg/internal/agents/pi"
 	"rex-tg/internal/registry"
 	"rex-tg/internal/rex"
@@ -107,13 +108,15 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 	binding, ok := d.topicBinding(th.ID, th.CurrentConversationID)
 	runtime, supported := recreateRuntimeFor(binding.conv.Runtime)
 	if !supported {
-		fail("This needs a live, hook-verified Pi or Claude Code session in an idle pane.")
+		fail("This needs a live, hook-verified managed Pi, Claude Code, or Codex session in an idle pane.")
 		return
 	}
 	name := runtime.name
 	paneReady := binding.pane.State == "idle"
 	if binding.conv.Runtime == agents.Claude {
 		paneReady = claudeRecreateReadyState(binding.pane.State)
+	} else if binding.conv.Runtime == agents.Codex {
+		paneReady = codexRecreateReadyState(binding.pane.State)
 	}
 	if !ok || binding.thread.Status != store.ThreadLive || binding.thread.ChatID != d.ownerChat ||
 		binding.conv.NativeID == "" || binding.conv.Transcript == "" ||
@@ -156,6 +159,13 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 			return
 		}
 		version, fingerprint = managedClaudeProvenanceVersion, managed.Fingerprint()
+	} else if binding.conv.Runtime == agents.Codex {
+		managed, err := d.managedCodexLaunch()
+		if err != nil || !managed.MatchesTranscript(binding.conv.NativeID, binding.conv.Transcript) {
+			fail("Codex /recreate needs a managed-direct launch and the exact transcript in its pinned CODEX_HOME. Nothing was sent.")
+			return
+		}
+		version, fingerprint = managedCodexProvenanceVersion, managed.Fingerprint()
 	}
 	if topic := d.checkTopic(binding.thread); topic != topicCheckPresent {
 		if topic == topicCheckDeleted {
@@ -175,8 +185,8 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 		Transcript: binding.conv.Transcript, CWD: binding.conv.CWD,
 		LauncherFingerprint: fingerprint, CreatedAt: d.now(),
 	}
-	if op.Runtime == agents.Claude && !d.recreatePaneRetained(ctx, binding.pane, op) {
-		fail("This Claude Code pane is not proven to have a managed-direct launch. Nothing was sent; start a new pane with /new claude.")
+	if (op.Runtime == agents.Claude || op.Runtime == agents.Codex) && !d.recreatePaneRetained(ctx, binding.pane, op) {
+		fail("This " + name + " pane is not proven to have a managed-direct launch. Nothing was sent; start a new pane with /new " + map[bool]string{true: "claude", false: "codex"}[op.Runtime == agents.Claude] + ".")
 		return
 	}
 	if err := d.checkRecreateTarget(ctx, op); err != nil {
@@ -189,7 +199,7 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 		return
 	}
 	defer unlockInput()
-	if op.Runtime != agents.Claude && !d.recreatePaneRetained(ctx, binding.pane, op) {
+	if op.Runtime == agents.Pi && !d.recreatePaneRetained(ctx, binding.pane, op) {
 		fail("This " + name + " pane is not proven to stay open after exit. Nothing was sent; start " + name + " with the current rex-tg workflow before using /recreate.")
 		return
 	}
@@ -203,6 +213,12 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 			}
 			return d.checkClaudeRecreateIdle(ctx, op)
 		}
+		if op.Runtime == agents.Codex {
+			if !op.ExpiresAt.IsZero() && !d.now().Before(op.ExpiresAt) {
+				return errors.New("the Codex exit intent expired")
+			}
+			return d.checkCodexRecreateIdle(ctx, op)
+		}
 		return nil
 	}
 	if runtime.settle != nil {
@@ -215,7 +231,9 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 		fail("The exact idle " + name + " process changed; nothing was sent.")
 		return
 	}
-	if _, err := d.captureStableRecreatePrompt(ctx, binding.pane, runtime.neutralPrompt); err != nil {
+	if _, err := d.captureStableRecreatePrompt(ctx, binding.pane, func(screen string) bool {
+		return runtime.neutralPrompt(screen, op.CWD)
+	}); err != nil {
 		fail("Could not verify " + name + "'s neutral empty idle prompt; nothing was sent.")
 		return
 	}
@@ -233,21 +251,23 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 		fail("A prompt is open; nothing was sent.")
 		return
 	}
-	if _, err := d.captureStableRecreatePrompt(ctx, binding.pane, runtime.neutralPrompt); err != nil {
+	if _, err := d.captureStableRecreatePrompt(ctx, binding.pane, func(screen string) bool {
+		return runtime.neutralPrompt(screen, op.CWD)
+	}); err != nil {
 		fail("Could not verify " + name + "'s neutral empty idle prompt; nothing was sent.")
 		return
 	}
 
-	if op.Runtime == agents.Claude {
+	if op.Runtime == agents.Claude || op.Runtime == agents.Codex {
 		if err := check(); err != nil {
-			fail("The exact idle Claude process changed; nothing was sent.")
+			fail("The exact idle " + name + " process changed; nothing was sent.")
 			return
 		}
 	}
 	// This durable intent is written before any non-retryable exit input.
 	op.Phase = recreateExitSent
 	exitIntentWait := d.timing.RecreateExitWait + 2*d.timing.NewAgentPoll
-	if op.Runtime == agents.Claude {
+	if op.Runtime == agents.Claude || op.Runtime == agents.Codex {
 		exitIntentWait += d.cfg.Input(op.Runtime).PasteEnterDelay.Duration + 2*d.timing.VimPoll
 	}
 	op.ExpiresAt = d.now().Add(exitIntentWait)
@@ -274,7 +294,9 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 		}
 		return
 	}
-	if _, err := d.captureStableRecreatePrompt(ctx, binding.pane, runtime.neutralPrompt); err != nil {
+	if _, err := d.captureStableRecreatePrompt(ctx, binding.pane, func(screen string) bool {
+		return runtime.neutralPrompt(screen, op.CWD)
+	}); err != nil {
 		_ = d.completeRecreateOperation(op)
 		fail("Could not verify " + name + "'s neutral empty idle prompt; nothing was sent.")
 		return
@@ -290,7 +312,7 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 		}
 		return check()
 	}); err != nil {
-		if errors.Is(err, errClaudeNeutralBeforeExit) {
+		if errors.Is(err, errClaudeNeutralBeforeExit) || errors.Is(err, errCodexNeutralBeforeExit) {
 			_ = d.completeRecreateOperation(op)
 			fail("Could not verify " + name + "'s neutral empty idle prompt; nothing was sent.")
 			return
@@ -381,7 +403,7 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 type recreateRuntime struct {
 	name          string
 	adapter       agents.Adapter
-	neutralPrompt func(string) bool
+	neutralPrompt func(string, string) bool
 	settle        func(*daemon, context.Context, store.Pane, func() error) (bool, error)
 	triggerExit   func(*daemon, context.Context, recreateOperation, store.Pane, func() error) error
 	exitAction    string
@@ -392,7 +414,7 @@ func recreateRuntimeFor(rt agents.Runtime) (recreateRuntime, bool) {
 	switch rt {
 	case agents.Pi:
 		return recreateRuntime{
-			name: "Pi", adapter: pi.New(), neutralPrompt: piNeutralEmptyPrompt,
+			name: "Pi", adapter: pi.New(), neutralPrompt: func(screen, _ string) bool { return piNeutralEmptyPrompt(screen) },
 			settle: func(d *daemon, ctx context.Context, pane store.Pane, check func() error) (bool, error) {
 				return d.settlePiVimChecked(ctx, pane, vimNormal, check)
 			},
@@ -406,9 +428,14 @@ func recreateRuntimeFor(rt agents.Runtime) (recreateRuntime, bool) {
 		}, true
 	case agents.Claude:
 		return recreateRuntime{
-			name: "Claude Code", adapter: claude.New(), neutralPrompt: claudeNeutralEmptyPrompt,
+			name: "Claude Code", adapter: claude.New(), neutralPrompt: func(screen, _ string) bool { return claudeNeutralEmptyPrompt(screen) },
 			// Do not settle a non-neutral Claude editor by sending Escape.
 			triggerExit: (*daemon).triggerClaudeRecreateExit, exitAction: "/exit",
+		}, true
+	case agents.Codex:
+		return recreateRuntime{
+			name: "Codex", adapter: codex.New(), neutralPrompt: codexNeutralEmptyPrompt,
+			triggerExit: (*daemon).triggerCodexRecreateExit, exitAction: "/quit",
 		}, true
 	default:
 		return recreateRuntime{}, false
@@ -511,6 +538,14 @@ func (d *daemon) checkRecreateTarget(ctx context.Context, op recreateOperation) 
 			return errors.New("the Claude managed launch or pinned profile changed")
 		}
 		executable = managed.Executable
+	} else if op.Runtime == agents.Codex {
+		managed, err := d.managedCodexLaunch()
+		if err != nil || op.Version != managedCodexProvenanceVersion || managed.Fingerprint() != op.LauncherFingerprint ||
+			!managed.MatchesTranscript(op.NativeID, op.Transcript) ||
+			!d.recreatePaneRetained(ctx, store.Pane{Host: op.Host, Session: op.Session, Block: op.Block}, op) {
+			return errors.New("the Codex managed launch or pinned profile changed")
+		}
+		executable = managed.Executable
 	}
 	return d.checkRecreateForeground(ctx, op, executable)
 }
@@ -570,6 +605,10 @@ func (d *daemon) recreatePaneRetainedBy(ctx context.Context, pane store.Pane, op
 	if op.Runtime == agents.Claude {
 		p, ok := d.managedClaudeProvenance(ctx, who, pane.Session, pane.Block, op.LauncherFingerprint)
 		return ok && op.Version == managedClaudeProvenanceVersion && p.PID == op.PID
+	}
+	if op.Runtime == agents.Codex {
+		p, ok := d.managedCodexProvenance(ctx, who, pane.Session, pane.Block, op.LauncherFingerprint)
+		return ok && op.Version == managedCodexProvenanceVersion && p.PID == op.PID
 	}
 	text, ok, err := d.st.Get(ctx, keepOpenProvenanceKey(who.HostID, pane.Session, pane.Block))
 	if err != nil || !ok {
@@ -655,8 +694,8 @@ func (d *daemon) validateOfflineRecreate(op recreateOperation) bool {
 	if err != nil || !recreateExitConfirmed(proc, op.PID) {
 		return false
 	}
-	if op.Runtime == agents.Claude && (proc.Foreground.PID != 0 || proc.Child != nil) {
-		return false // a direct, retained Claude block has no shell after exit
+	if (op.Runtime == agents.Claude || op.Runtime == agents.Codex) && (proc.Foreground.PID != 0 || proc.Child != nil) {
+		return false // a direct, retained managed block has no shell after exit
 	}
 	if _, isAgent := registry.Detect(d.rules, proc.Foreground); isAgent {
 		return false
@@ -665,10 +704,10 @@ func (d *daemon) validateOfflineRecreate(op recreateOperation) bool {
 }
 
 func (d *daemon) launchRecreateResume(ctx context.Context, op *recreateOperation, launch []string, runtime recreateRuntime) (rex.Started, error) {
-	if op.Runtime == agents.Claude && op.Phase != recreateExitObserved {
-		return rex.Started{}, errors.New("the exact managed Claude exit has not been observed or launch was already issued")
+	if (op.Runtime == agents.Claude || op.Runtime == agents.Codex) && op.Phase != recreateExitObserved {
+		return rex.Started{}, errors.New("the exact managed agent exit has not been observed or launch was already issued")
 	}
-	if op.Runtime != agents.Claude && (launcherFingerprint(launch) != op.LauncherFingerprint || len(launch) == 0 || launch[0] == "") {
+	if op.Runtime != agents.Claude && op.Runtime != agents.Codex && (launcherFingerprint(launch) != op.LauncherFingerprint || len(launch) == 0 || launch[0] == "") {
 		return rex.Started{}, errors.New("configured launcher changed")
 	}
 	if !filepath.IsAbs(op.CWD) || !filepath.IsAbs(op.Transcript) || op.Runtime != runtime.adapter.Runtime() {
@@ -699,6 +738,7 @@ func (d *daemon) launchRecreateResume(ctx context.Context, op *recreateOperation
 		}
 		tab := rex.Tab{Label: "recreate · " + string(op.Runtime), CWD: op.CWD, KeepOpen: true}
 		var managed claude.ManagedLaunch
+		var managedCodexLaunch codex.ManagedLaunch
 		if op.Runtime == agents.Claude {
 			managed, err = d.managedClaudeLaunch()
 			conv := store.Conversation{Runtime: op.Runtime, NativeID: op.NativeID, Transcript: op.Transcript, CWD: op.CWD}
@@ -709,6 +749,16 @@ func (d *daemon) launchRecreateResume(ctx context.Context, op *recreateOperation
 				return errors.New("original Claude pane or launcher changed before resume")
 			}
 			tab.Command, tab.Direct = managed.Argv(op.NativeID), true
+		} else if op.Runtime == agents.Codex {
+			managedCodexLaunch, err = d.managedCodexLaunch()
+			conv := store.Conversation{Runtime: op.Runtime, NativeID: op.NativeID, Transcript: op.Transcript, CWD: op.CWD}
+			if err != nil || op.Version != managedCodexProvenanceVersion || managedCodexLaunch.Fingerprint() != op.LauncherFingerprint ||
+				!managedCodexLaunch.MatchesTranscript(op.NativeID, op.Transcript) ||
+				!d.validateOfflineRecreate(*op) || verifyRecreateTranscript(conv, runtime.adapter) != nil ||
+				!d.recreatePaneRetainedBy(ctx, store.Pane{Host: op.Host, Session: op.Session, Block: op.Block}, *op, before) {
+				return errors.New("original Codex pane or launcher changed before resume")
+			}
+			tab.Command, tab.Direct = managedCodexLaunch.ResumeArgv(op.NativeID), true
 		} else {
 			tab.Command = runtime.resumeCommand(launch, *op)
 		}
@@ -729,6 +779,9 @@ func (d *daemon) launchRecreateResume(ctx context.Context, op *recreateOperation
 		// Persist the same launcher pin as the original pane, with the new block and PID.
 		if op.Runtime == agents.Claude {
 			return d.rememberManagedClaude(ctx, started, managed, before, op.CWD, op.PID)
+		}
+		if op.Runtime == agents.Codex {
+			return d.rememberManagedCodex(ctx, started, managedCodexLaunch, before, op.CWD, op.PID)
 		}
 		if err := d.rememberKeepOpen(started, op.Runtime, launch, before); err != nil {
 			return fmt.Errorf("verify resumed pane identity: %w", err)
@@ -760,6 +813,18 @@ func (d *daemon) requireRecreateResume(op recreateOperation) {
 		} else {
 			target.Block = ""
 		}
+	} else if op.Runtime == agents.Codex && block != "" {
+		launch, p, ok := d.managedCodexResumePin(d.ctx, op)
+		if ok {
+			target.PID, target.Executable = p.PID, launch.Executable
+			pinned := p
+			target.Verify = func(ctx context.Context) bool {
+				_, current, valid := d.managedCodexResumePin(ctx, op)
+				return valid && current.PID == pinned.PID && current.Window == pinned.Window
+			}
+		} else {
+			target.Block = ""
+		}
 	}
 	d.reg.RequireRecreateResumeTarget(op.ConversationID, target)
 }
@@ -769,6 +834,15 @@ func (d *daemon) waitExactRecreateResume(ctx context.Context, op recreateOperati
 	for ctx.Err() == nil {
 		if d.recreateResumeConfirmed(ctx, op) {
 			return true
+		}
+		if op.Runtime == agents.Codex {
+			started, adopted := d.tryCodexStatusRecreateResume(ctx, op)
+			if adopted {
+				return true
+			}
+			if started {
+				return false // an uncertain /status result is never retried or recovered by input
+			}
 		}
 		if !time.Now().Before(deadline) || !sleepCtx(ctx, d.timing.NewAgentPoll) {
 			return false
@@ -787,7 +861,7 @@ func (d *daemon) recreateResumeConfirmed(ctx context.Context, op recreateOperati
 	}
 	pane, found, err := d.st.PaneByBlock(ctx, op.Host, op.NewBlock)
 	if err != nil || !found || pane.Session != op.Session || pane.ID == op.PaneID || pane.ConversationID != conv.ID ||
-		pane.PID <= 0 || pane.PID == op.PID || pane.Source != store.SourceHook || !pane.GoneAt.IsZero() {
+		pane.PID <= 0 || pane.PID == op.PID || pane.Source != store.SourceHook && pane.Source != store.SourceVerifiedStatus || !pane.GoneAt.IsZero() {
 		return false
 	}
 	proc, err := d.rx.Process(ctx, pane.Session, pane.Block)
@@ -797,6 +871,11 @@ func (d *daemon) recreateResumeConfirmed(ctx context.Context, op recreateOperati
 	rt, detected := registry.Detect(d.rules, proc.Foreground)
 	if !detected || rt != op.Runtime || proc.Foreground.CWD != op.CWD {
 		return false
+	}
+	if op.Runtime == agents.Codex {
+		launch, provenance, ok := d.managedCodexResumePin(ctx, op)
+		return ok && provenance.PID == pane.PID && proc.DirectExecutable(pane.PID, launch.Executable) &&
+			verifyRecreateTranscript(conv, codex.New()) == nil
 	}
 	if op.Runtime != agents.Claude {
 		return true
@@ -844,7 +923,8 @@ func (d *daemon) completeRecreateOperation(op recreateOperation) error {
 }
 
 func (op recreateOperation) knownVersion() bool {
-	return op.Version == 1 || op.Runtime == agents.Claude && op.Version == managedClaudeProvenanceVersion
+	return op.Version == 1 || op.Runtime == agents.Claude && op.Version == managedClaudeProvenanceVersion ||
+		op.Runtime == agents.Codex && op.Version == managedCodexProvenanceVersion
 }
 
 func (op recreateOperation) validIdentity() bool {
@@ -856,7 +936,8 @@ func (op recreateOperation) validIdentity() bool {
 }
 
 func (d *daemon) recreateOperationTopic(ctx context.Context, op recreateOperation) (store.Thread, store.Conversation, bool, error) {
-	if !op.validIdentity() || op.Runtime == agents.Claude && op.Version != managedClaudeProvenanceVersion {
+	if !op.validIdentity() || op.Runtime == agents.Claude && op.Version != managedClaudeProvenanceVersion ||
+		op.Runtime == agents.Codex && op.Version != managedCodexProvenanceVersion {
 		return store.Thread{}, store.Conversation{}, false, nil
 	}
 	th, conv, current, err := d.st.CurrentTopicConversation(ctx, op.ThreadID, op.ConversationID)

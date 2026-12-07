@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"rex-tg/internal/agents"
+	"rex-tg/internal/agents/codex"
+	"rex-tg/internal/install"
 	"rex-tg/internal/store"
 )
 
@@ -47,6 +50,83 @@ func (e *env) countRex(prefix ...string) int {
 // topic once the agent reports its session. A second tap on a button starts
 // nothing. When the topic takes the session's name, so does the tab. A pinned
 // folder (rex.new_folders) is the first button; one that is gone is left out.
+func TestNewManagedCodexUsesPinnedDirectLaunchAndRecordsProof(t *testing.T) {
+	e := newEnv(t)
+	e.seedOwner()
+	home, err := filepath.EvalSymlinks(e.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.home = home
+	profile := filepath.Join(home, "isolated-codex")
+	if err := os.Mkdir(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shim, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim, err = filepath.EvalSymlinks(shim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := install.DefaultPaths(home, install.StablePath(shim, install.FileExists))
+	paths.CodexHooks = filepath.Join(profile, "hooks.json")
+	if _, err := install.InstallCodex(paths); err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.Agents.Codex.Launch = []string{codex.ManagedDirect, profile, shim}
+	launch, err := codex.ResolveManagedLaunch(home, e.cfg.Agents.Codex.Launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, "project")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.fake.On([]string{"whoami"}, fmt.Sprintf(`{"principal":{"kind":"peer","transport":"unix","uid":%d},"instance_id":"fake-instance","host_id":"physical-host"}`, os.Getuid()), 0)
+	e.fake.On([]string{"new"}, `{"session_id":"S2","initial_windows":[{"window_id":"W2","block_ids":["B2"]}]}`, 0)
+	e.fake.On([]string{"block", "ls", "-s", "S2"}, `{"blocks":[{"block_id":"B2","window_id":"W2","host_id":"physical-host"}]}`, 0)
+	e.fake.On([]string{"block", "call", "-s", "S2", "-b", "B2", "process"},
+		fmt.Sprintf(`{"foreground":{"pid":5151,"path":%q,"cwd":%q},"child":{"pid":5151,"path":%q}}`, shim, dir, shim), 0)
+	e.start()
+	e.say(0, "/new codex "+dir)
+	e.waitFor("managed Codex launch", func() bool { return e.rexCommand("new") != nil })
+	want := append([]string{"new", "--cwd=" + dir, "--window=project · codex", "--shell=none", "--json", "--keep-open", "rex-tg", "--"}, launch.Argv()...)
+	if got := e.rexCommand("new"); !slices.Equal(got, want) {
+		t.Fatalf("managed Rex argv = %q, want %q", got, want)
+	}
+	key := "keep_open:physical-host:S2:B2"
+	var record string
+	e.waitFor("managed Codex process proof", func() bool {
+		var ok bool
+		var err error
+		record, ok, err = e.peek().Get(context.Background(), key)
+		return err == nil && ok
+	})
+	var proof struct {
+		Version  int    `json:"version"`
+		Instance string `json:"instance"`
+		Host     string `json:"host"`
+		Session  string `json:"session"`
+		Block    string `json:"block"`
+		Window   string `json:"window"`
+		Runtime  string `json:"runtime"`
+		Launcher string `json:"launcher"`
+		PID      int    `json:"pid"`
+	}
+	if err := json.Unmarshal([]byte(record), &proof); err != nil {
+		t.Fatal(err)
+	}
+	if proof.Version != 3 || proof.Instance != "fake-instance" || proof.Host != "physical-host" || proof.Session != "S2" ||
+		proof.Block != "B2" || proof.Window != "W2" || proof.Runtime != "codex" || proof.Launcher != launch.Fingerprint() || proof.PID != 5151 {
+		t.Fatalf("managed launch proof = %+v", proof)
+	}
+	if strings.Contains(record, profile) || strings.Contains(strings.ToLower(record), "auth") {
+		t.Fatalf("provenance exposed profile contents or credentials: %s", record)
+	}
+}
+
 func TestNewStartsAnAgentAndOpensItsTopic(t *testing.T) {
 	e := newEnv(t)
 	pinned := filepath.Join(e.home, "pinned")

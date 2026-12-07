@@ -466,6 +466,8 @@ type evPromptRead struct {
 	at      time.Time
 	stateAt time.Time // the blocked state that the screen was read for
 	gone    bool      // the screen shows no prompt
+	overlap bool      // another screen read for this pane was still in flight
+	err     bool
 }
 
 // goneConfirm decides when a prompt is gone: after two reads in a row that
@@ -545,6 +547,8 @@ func (d *daemon) tickPromptChecks(now time.Time) {
 			d.forgetBlocked(conv)
 			continue
 		}
+		overlap := d.promptReads[conv] > 0
+		d.promptReads[conv]++
 		var hashes []string // the open alerts' screens
 		if th, ok := d.threadOf(conv); ok {
 			if als, err := d.st.OpenAlerts(d.ctx, th.ID); err == nil {
@@ -556,10 +560,11 @@ func (d *daemon) tickPromptChecks(now time.Time) {
 		d.spawn(func() {
 			screen, err := d.rx.Capture(d.ctx, p.Session, p.Block)
 			if err != nil {
-				return // the next transcript line asks again
+				d.emit(evPromptRead{conv: conv, at: d.now(), stateAt: p.StateAt, overlap: overlap, err: true})
+				return
 			}
 			gone := !screenHasPrompt(lastLines(screen, alertLines), hashes)
-			d.emit(evPromptRead{conv: conv, at: d.now(), stateAt: p.StateAt, gone: gone})
+			d.emit(evPromptRead{conv: conv, at: d.now(), stateAt: p.StateAt, gone: gone, overlap: overlap})
 		})
 	}
 }
@@ -614,9 +619,25 @@ func (d *daemon) forgetBlocked(conv int64) {
 // registry's change closes the topic's alerts and lets waiting messages go.
 // After the first, the second read comes soon.
 func (d *daemon) onPromptRead(e evPromptRead) {
+	if d.promptReads[e.conv] <= 1 {
+		delete(d.promptReads, e.conv)
+	} else {
+		d.promptReads[e.conv]--
+	}
+	if e.err {
+		delete(d.goneReads, e.conv)
+		return
+	}
 	p, ok, err := d.st.PaneByConversation(d.ctx, e.conv)
 	if err != nil || !ok || p.State != "blocked" || !p.StateAt.Equal(e.stateAt) {
 		delete(d.goneReads, e.conv) // another prompt came while the screen was read: it decides
+		return
+	}
+	if e.overlap {
+		delete(d.goneReads, e.conv) // overlapping reads can describe the same transient screen
+		if e.gone {
+			d.promptChecks[e.conv] = d.now().Add(max(d.timing.PromptRecheck/3, 30*time.Millisecond))
+		}
 		return
 	}
 	if !d.goneReads.observe(e, goneWithin) {

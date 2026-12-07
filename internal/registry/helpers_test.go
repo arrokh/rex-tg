@@ -3,7 +3,6 @@ package registry
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,12 +19,16 @@ import (
 
 // fakeRex implements RexAPI. It never touches a real Rex server.
 type fakeRex struct {
-	mu       sync.Mutex
-	sessions []rex.Session
-	blocks   map[string][]rex.Block
-	procs    map[string]rex.Process // by block ID
-	status   map[string][]rex.StatusRecord
-	procErr  error
+	mu           sync.Mutex
+	sessions     []rex.Session
+	blocks       map[string][]rex.Block
+	procs        map[string]rex.Process // by block ID
+	status       map[string][]rex.StatusRecord
+	procErr      error
+	resolveErr   error
+	sessionCalls int
+	blockCalls   int
+	resolveCalls int
 }
 
 func newFakeRex() *fakeRex {
@@ -35,12 +38,14 @@ func newFakeRex() *fakeRex {
 func (f *fakeRex) Sessions(context.Context) ([]rex.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.sessionCalls++
 	return append([]rex.Session(nil), f.sessions...), nil
 }
 
 func (f *fakeRex) Blocks(_ context.Context, s string) ([]rex.Block, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.blockCalls++
 	return append([]rex.Block(nil), f.blocks[s]...), nil
 }
 
@@ -52,14 +57,39 @@ func (f *fakeRex) Process(_ context.Context, s, b string) (rex.Process, error) {
 	}
 	p, ok := f.procs[b]
 	if !ok {
-		return rex.Process{}, errors.New("no such block")
+		return rex.Process{}, &rex.Error{Command: "block call process", Stderr: "target block not found"}
 	}
 	for _, block := range f.blocks[s] {
 		if block.ID == b {
 			return p, nil
 		}
 	}
-	return rex.Process{}, errors.New("no such block")
+	return rex.Process{}, &rex.Error{Command: "block call process", Stderr: "target block not found"}
+}
+
+func (f *fakeRex) ResolveBlockSession(_ context.Context, block string) (rex.BlockSessionResolution, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resolveCalls++
+	if f.resolveErr != nil {
+		return rex.BlockSessionResolution{}, f.resolveErr
+	}
+	found := ""
+	for _, session := range f.sessions {
+		for _, candidate := range f.blocks[session.ID] {
+			if candidate.ID != block {
+				continue
+			}
+			if found != "" && found != session.ID {
+				return rex.BlockSessionResolution{Status: rex.BlockSessionAmbiguous}, nil
+			}
+			found = session.ID
+		}
+	}
+	if found == "" {
+		return rex.BlockSessionResolution{Status: rex.BlockSessionNotFound}, nil
+	}
+	return rex.BlockSessionResolution{Status: rex.BlockSessionResolved, SessionID: found}, nil
 }
 
 func (f *fakeRex) ProgramStatus(_ context.Context, _, b string) ([]rex.StatusRecord, error) {

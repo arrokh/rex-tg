@@ -64,6 +64,7 @@ type rule struct {
 	Stderr    string   `json:"stderr"`
 	Exit      int      `json:"exit"`
 	DelayMS   int      `json:"delay_ms"`
+	HoldFile  string   `json:"hold_file"`
 	EchoStdin bool     `json:"echo_stdin"`
 }
 
@@ -205,6 +206,30 @@ func (f *Fake) OnEchoStdin(prefix []string, exit int) {
 // OnDelay is like On, but the fake waits for delay before it answers.
 func (f *Fake) OnDelay(prefix []string, stdout string, delay time.Duration) {
 	f.add(rule{Args: prefix, Stdout: stdout, DelayMS: int(delay / time.Millisecond)})
+}
+
+// OnHold is like On, but the fake waits until release is called before it answers.
+func (f *Fake) OnHold(prefix []string, stdout string) (release func()) {
+	gate, err := os.CreateTemp(f.dir, "hold-")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	gatePath := gate.Name()
+	if err := gate.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Remove(gatePath); err != nil {
+		f.t.Fatal(err)
+	}
+	f.add(rule{Args: prefix, Stdout: stdout, HoldFile: gatePath})
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if err := os.WriteFile(gatePath, nil, 0o600); err != nil {
+				f.t.Errorf("release fake rex call: %v", err)
+			}
+		})
+	}
 }
 
 // SetEvents sets the lines that `rex events` prints. After them the fake

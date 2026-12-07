@@ -141,6 +141,10 @@ func (d *daemon) beginPaneInput(ctx context.Context, session, block string) (fun
 		unlock()
 		return nil, err
 	}
+	if err := d.checkCodexRecreateDraft(ctx, session, block); err != nil {
+		unlock()
+		return nil, err
+	}
 	return unlock, nil
 }
 

@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -203,6 +204,115 @@ func TestHookFindsMovedBlockWhenRexSessionIsMissing(t *testing.T) {
 	wantKinds(t, ch, SessionStopped, SessionStarted)
 	if got := e.pane("b1"); got.Session != movedSession || got.ConversationID != e.conv(agents.Pi, "p2").ID {
 		t.Fatalf("pane after moved-block hook = %+v", got)
+	}
+}
+
+func TestHookFindsMovedBlockWhenRexSessionIsStale(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(101, cwdA))
+	e.piHook("b1", "session_start", "p1", "startup", e.at(5))
+
+	const movedSession = "session:two"
+	e.rx.removeBlock(sess1, "b1")
+	e.rx.setBlock(movedSession, "b1", piProc(101, cwdA))
+	ch, err := e.reg.Hook(e.ctx, HookReport{
+		Runtime: agents.Pi, Event: "session_start", At: e.at(7), RexSession: sess1, RexBlock: "b1",
+		Payload: []byte(`{"hook_event_name":"session_start","reason":"resume","session_id":"p2","session_file":"/h/.pi/agent/sessions/x/p2.jsonl","cwd":"/w/proj"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds(t, ch, SessionStopped, SessionStarted)
+	if got := e.pane("b1"); got.Session != movedSession || got.ConversationID != e.conv(agents.Pi, "p2").ID {
+		t.Fatalf("pane after stale-session hook = %+v", got)
+	}
+}
+
+func TestHookDoesNotUseLegacyScanForNoResultOrAmbiguousBlock(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		second bool
+	}{
+		{name: "no result"},
+		{name: "reused ID is ambiguous", second: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.rx.setBlock(sess1, "b1", piProc(101, cwdA))
+			if tc.second {
+				e.rx.setBlock("session:two", "b1", piProc(102, cwdA))
+			} else {
+				e.rx.removeBlock(sess1, "b1")
+			}
+			ch, err := e.reg.Hook(e.ctx, HookReport{
+				Runtime: agents.Pi, Event: "session_start", At: e.at(5), RexBlock: "b1",
+				Payload: []byte(`{"hook_event_name":"session_start","reason":"startup","session_id":"p1","session_file":"/h/.pi/agent/sessions/x/p1.jsonl","cwd":"/w/proj"}`),
+			})
+			if err != nil || len(ch) != 0 {
+				t.Fatalf("hook = %v, %v", kinds(ch), err)
+			}
+			if e.rx.sessionCalls != 0 || e.rx.blockCalls != 0 {
+				t.Fatalf("unsupported fallback was used: sessions=%d blocks=%d", e.rx.sessionCalls, e.rx.blockCalls)
+			}
+			if _, ok, _ := e.st.PaneByBlock(e.ctx, "h", "b1"); ok {
+				t.Fatal("unresolved block was recorded")
+			}
+		})
+	}
+}
+
+func TestHookFailsClosedWhenStaleSessionBlockIsGone(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(101, cwdA))
+	e.piHook("b1", "session_start", "p1", "startup", e.at(5))
+	e.rx.removeBlock(sess1, "b1")
+	e.rx.sessionCalls, e.rx.blockCalls = 0, 0
+
+	ch, err := e.reg.Hook(e.ctx, HookReport{
+		Runtime: agents.Pi, Event: "session_start", At: e.at(6), RexSession: sess1, RexBlock: "b1",
+		Payload: []byte(`{"hook_event_name":"session_start","reason":"resume","session_id":"p2","session_file":"/h/.pi/agent/sessions/x/p2.jsonl","cwd":"/w/proj"}`),
+	})
+	if err != nil || len(ch) != 0 {
+		t.Fatalf("hook = %v, %v", kinds(ch), err)
+	}
+	if e.rx.sessionCalls != 0 || e.rx.blockCalls != 0 {
+		t.Fatalf("no-result response used legacy scan: sessions=%d blocks=%d", e.rx.sessionCalls, e.rx.blockCalls)
+	}
+	if got := e.pane("b1"); got.Session != sess1 || got.ConversationID != e.conv(agents.Pi, "p1").ID {
+		t.Fatalf("no-result hook changed the pane: %+v", got)
+	}
+}
+
+func TestHookDoesNotFallbackOnResolverError(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(101, cwdA))
+	e.rx.resolveErr = errors.New("permission denied")
+	_, err := e.reg.Hook(e.ctx, HookReport{
+		Runtime: agents.Pi, Event: "session_start", At: e.at(5), RexBlock: "b1",
+		Payload: []byte(`{"hook_event_name":"session_start","reason":"startup","session_id":"p1","session_file":"/h/.pi/agent/sessions/x/p1.jsonl","cwd":"/w/proj"}`),
+	})
+	if err == nil {
+		t.Fatal("resolver error was ignored")
+	}
+	if e.rx.sessionCalls != 0 || e.rx.blockCalls != 0 {
+		t.Fatalf("resolver error used legacy scan: sessions=%d blocks=%d", e.rx.sessionCalls, e.rx.blockCalls)
+	}
+}
+
+func TestHookUsesLegacyScanOnlyWhenResolverIsUnsupported(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(101, cwdA))
+	e.rx.resolveErr = rex.ErrBlockSessionResolverUnsupported
+	ch, err := e.reg.Hook(e.ctx, HookReport{
+		Runtime: agents.Pi, Event: "session_start", At: e.at(5), RexBlock: "b1",
+		Payload: []byte(`{"hook_event_name":"session_start","reason":"startup","session_id":"p1","session_file":"/h/.pi/agent/sessions/x/p1.jsonl","cwd":"/w/proj"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds(t, ch, SessionStarted)
+	if e.rx.sessionCalls == 0 || e.rx.blockCalls == 0 {
+		t.Fatalf("legacy exact scan did not run: sessions=%d blocks=%d", e.rx.sessionCalls, e.rx.blockCalls)
 	}
 }
 

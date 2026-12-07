@@ -83,6 +83,9 @@ func waitNotice(reason string, canSteer bool) string {
 	if reason == errClaudeRecreateDraft.Error() {
 		return "for the possible Claude /exit draft to be cleared in Rex."
 	}
+	if reason == errCodexRecreateDraft.Error() {
+		return "for the possible Codex /quit draft to be cleared in Rex."
+	}
 	if !canSteer {
 		return waitIdle
 	}
@@ -721,7 +724,7 @@ func (d *daemon) onTyped(e evTyped) {
 	d.dirty[e.thread] = true
 	now := d.now()
 	switch {
-	case errors.Is(e.err, errPausedBefore), errors.Is(e.err, errRetryBefore), errors.Is(e.err, errPromptBefore), errors.Is(e.err, errClaudeRecreateDraft):
+	case errors.Is(e.err, errPausedBefore), errors.Is(e.err, errRetryBefore), errors.Is(e.err, errPromptBefore), errors.Is(e.err, errClaudeRecreateDraft), errors.Is(e.err, errCodexRecreateDraft):
 		if th, err := d.st.Thread(d.ctx, e.thread); err == nil && th.Status == store.ThreadClosed {
 			d.refuse(th, e.in, inbound.ReasonTopicNotLive)
 			return

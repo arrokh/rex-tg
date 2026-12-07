@@ -80,6 +80,11 @@ func InspectClaude(p Paths) HookReport {
 	return p.inspectHooks(p.ClaudeSettings, "claude", claudeEvents)
 }
 
+// InspectCodex checks the hook installation at the configured Codex home.
+func InspectCodex(p Paths) HookReport {
+	return p.inspectHooks(p.CodexHooks, "codex", codexEvents)
+}
+
 func inspectFile(path string, want []byte) FileReport {
 	r := FileReport{Path: path, State: StateMissing}
 	got, err := os.ReadFile(path)

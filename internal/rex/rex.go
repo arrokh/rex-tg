@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // DefaultTimeout is the time limit of one non-streaming call.
@@ -94,6 +96,25 @@ type Block struct {
 	WindowID    string `json:"window_id"`
 	Owner       string `json:"owner"`
 }
+
+// BlockSessionStatus is the result of looking up a block's owning session.
+type BlockSessionStatus string
+
+const (
+	BlockSessionResolved  BlockSessionStatus = "resolved"
+	BlockSessionNotFound  BlockSessionStatus = "not_found"
+	BlockSessionAmbiguous BlockSessionStatus = "ambiguous"
+)
+
+// BlockSessionResolution is the result of resolving one exact block ID.
+type BlockSessionResolution struct {
+	Status    BlockSessionStatus
+	SessionID string
+}
+
+// ErrBlockSessionResolverUnsupported means the connected Rex server does not
+// expose target.resolve. Callers may use an exact legacy enumeration instead.
+var ErrBlockSessionResolverUnsupported = errors.New("rex target.resolve is not supported")
 
 // ProcInfo describes one process.
 type ProcInfo struct {
@@ -259,6 +280,92 @@ func (c *Client) Blocks(ctx context.Context, session string) ([]Block, error) {
 		return nil, err
 	}
 	return r.Blocks, nil
+}
+
+// ResolveBlockSession runs the supported target.resolve API for one exact
+// block ID. Older servers without that method return
+// ErrBlockSessionResolverUnsupported; other API errors must not be treated as
+// evidence that the block is absent.
+func (c *Client) ResolveBlockSession(ctx context.Context, block string) (BlockSessionResolution, error) {
+	if !fullBlockID(block) {
+		return BlockSessionResolution{Status: BlockSessionNotFound}, nil
+	}
+	const method = "target.resolve"
+	body, err := json.Marshal(struct {
+		Kinds   []string `json:"kinds"`
+		Queries []string `json:"queries"`
+	}{Kinds: []string{"session"}, Queries: []string{block}})
+	if err != nil {
+		return BlockSessionResolution{}, fmt.Errorf("rex api call %s: %w", method, err)
+	}
+	out, err := c.run(ctx, "api call "+method, body, "api", "call", method, "-")
+	if err != nil {
+		if targetResolveUnsupported(err) {
+			return BlockSessionResolution{}, fmt.Errorf("%w: %v", ErrBlockSessionResolverUnsupported, err)
+		}
+		return BlockSessionResolution{}, err
+	}
+	var response struct {
+		Results []struct {
+			Query  string `json:"query"`
+			Status string `json:"status"`
+			Target *struct {
+				Kind      string `json:"kind"`
+				SessionID string `json:"session_id"`
+			} `json:"target"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(out, &response); err != nil {
+		return BlockSessionResolution{}, &Error{Command: "api call " + method, Err: fmt.Errorf("parse output: %w", err)}
+	}
+	if len(response.Results) != 1 || response.Results[0].Query != block {
+		return BlockSessionResolution{}, &Error{Command: "api call " + method, Err: errors.New("answer does not match the query")}
+	}
+	result := response.Results[0]
+	switch BlockSessionStatus(result.Status) {
+	case BlockSessionNotFound, BlockSessionAmbiguous:
+		if result.Target != nil {
+			return BlockSessionResolution{}, &Error{Command: "api call " + method, Err: errors.New("unresolved answer names a target")}
+		}
+		return BlockSessionResolution{Status: BlockSessionStatus(result.Status)}, nil
+	case BlockSessionResolved:
+		if result.Target == nil || result.Target.Kind != "session" || !validResolvedSessionID(result.Target.SessionID) {
+			return BlockSessionResolution{}, &Error{Command: "api call " + method, Err: errors.New("answer does not name one session")}
+		}
+		return BlockSessionResolution{Status: BlockSessionResolved, SessionID: result.Target.SessionID}, nil
+	default:
+		return BlockSessionResolution{}, &Error{Command: "api call " + method, Err: fmt.Errorf("unknown resolution status %q", result.Status)}
+	}
+}
+
+func fullBlockID(id string) bool {
+	if !strings.HasPrefix(id, "block:") || len(id) == len("block:") || !utf8.ValidString(id) {
+		return false
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func validResolvedSessionID(id string) bool {
+	if id == "" || !utf8.ValidString(id) {
+		return false
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func targetResolveUnsupported(err error) bool {
+	var re *Error
+	return errors.As(err, &re) && re.Command == "api call target.resolve" &&
+		strings.Contains(re.Stderr, `no handler for method "target.resolve" (status=404 code=method_not_found)`)
 }
 
 // Window is one tab of a Rex session.

@@ -17,6 +17,7 @@ import (
 
 	"rex-tg/internal/agents"
 	"rex-tg/internal/agents/claude"
+	"rex-tg/internal/agents/codex"
 	"rex-tg/internal/format"
 	"rex-tg/internal/inbound"
 	"rex-tg/internal/registry"
@@ -727,7 +728,9 @@ func (d *daemon) startTab(a newAgent, dir string) (st rex.Started, in string, er
 	label := strings.TrimSpace(d.cfg.Rex.NewSession)
 	tab := rex.Tab{Label: tabLabel(dir, a.key), CWD: dir, Command: a.command, KeepOpen: a.rt == agents.Pi}
 	managed := a.key == "claude" && len(a.command) != 0 && a.command[0] == claude.ManagedDirect
+	managedCodex := a.key == "codex" && len(a.command) != 0 && a.command[0] == codex.ManagedDirect
 	var launch claude.ManagedLaunch
+	var codexLaunch codex.ManagedLaunch
 	if managed {
 		launch, err = claude.ResolveManagedLaunch(d.home, a.command)
 		if err != nil {
@@ -738,6 +741,16 @@ func (d *daemon) startTab(a newAgent, dir string) (st rex.Started, in string, er
 			return st, "", errors.New("cannot resolve the managed Claude working directory")
 		}
 		tab.Command, tab.Direct, tab.KeepOpen = launch.Argv(""), true, true
+	} else if managedCodex {
+		codexLaunch, err = codex.ResolveManagedLaunch(d.home, a.command)
+		if err != nil {
+			return st, "", err
+		}
+		tab.CWD, err = filepath.EvalSymlinks(dir)
+		if err != nil {
+			return st, "", errors.New("cannot resolve the managed Codex working directory")
+		}
+		tab.Command, tab.Direct, tab.KeepOpen = codexLaunch.Argv(), true, true
 	}
 	in = "the tab <b>" + esc(tab.Label) + "</b> of the new Rex session <b>" + esc(label) + "</b>"
 	err = WithNewSessionLock(d.ctx, d.cfg.State.Dir, func() error {
@@ -749,7 +762,7 @@ func (d *daemon) startTab(a newAgent, dir string) (st rex.Started, in string, er
 		var before rex.Whoami
 		if tab.KeepOpen {
 			before, err = d.rx.Whoami(d.ctx)
-			if err != nil || before.InstanceID == "" || before.HostID == "" || (managed && !localClaudeRex(before)) {
+			if err != nil || before.InstanceID == "" || before.HostID == "" || ((managed || managedCodex) && !localClaudeRex(before)) {
 				return errors.New("cannot verify Rex identity before keep-open launch")
 			}
 		}
@@ -770,6 +783,10 @@ func (d *daemon) startTab(a newAgent, dir string) (st rex.Started, in string, er
 		if managed {
 			if err := d.rememberManagedClaude(d.ctx, st, launch, before, tab.CWD, 0); err != nil {
 				d.log.Warn("new: managed Claude launched without recreate proof", "err", err)
+			}
+		} else if managedCodex {
+			if err := d.rememberManagedCodex(d.ctx, st, codexLaunch, before, tab.CWD, 0); err != nil {
+				d.log.Warn("new: managed Codex launched without launch proof", "err", err)
 			}
 		} else if tab.KeepOpen {
 			if err := d.rememberKeepOpen(st, a.rt, a.command, before); err != nil {

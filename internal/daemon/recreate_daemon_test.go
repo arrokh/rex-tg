@@ -15,6 +15,31 @@ import (
 	"rex-tg/internal/store"
 )
 
+func TestRecreateCodexRefusesUnmanagedExternalConversationBeforeInput(t *testing.T) {
+	e := newEnv(t)
+	e.seedOwner()
+	e.setProcess("codex", "codex", 6161)
+	path := filepath.Join(e.home, ".codex", "sessions", "2026", "11", "11", "rollout-cdx-old.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	meta := fmt.Sprintf(`{"timestamp":%q,"type":"session_meta","payload":{"id":"cdx-old","cwd":%q,"originator":"codex-tui","source":"cli"}}`+"\n", now(), paneCWD)
+	if err := os.WriteFile(path, []byte(meta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// This conversation came from the default ~/.codex profile, not a managed-direct launch.
+	e.start()
+	e.spool("codex", "SessionStart", map[string]any{
+		"hook_event_name": "SessionStart", "source": "startup", "session_id": "cdx-old", "transcript_path": path, "cwd": paneCWD,
+	})
+	thread := e.openTopic()
+	e.say(thread, "/recreate")
+	e.waitText(thread, "pinned CODEX_HOME. Nothing was sent.")
+	if len(e.keys()) != 0 || len(e.pastes()) != 0 || e.rexCommand("window", "new") != nil {
+		t.Fatalf("unmanaged Codex recreate sent input or launched: keys=%q pastes=%q new=%q", e.keys(), e.pastes(), e.rexCommand("window", "new"))
+	}
+}
+
 func TestRecreatePiResumesExactConversationInSameTopic(t *testing.T) {
 	e, p, topic := piTopic(t, "pi-recreate-exact")
 	addSyntheticPiKeepOpenProvenance(t, e, p)

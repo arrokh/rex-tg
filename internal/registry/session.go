@@ -18,7 +18,8 @@ type session struct {
 	ID, Transcript, CWD, Title string
 	Started                    time.Time
 	verifiedResumeHook         bool
-	resumeProcess              *rex.Process // provided only by a verified Claude start hook
+	verifiedResumeStatus       bool
+	resumeProcess              *rex.Process // physical process read with the verified resume evidence
 }
 
 // syncPane compares a pane's foreground process with what the registry knows.
@@ -60,7 +61,7 @@ func (r *Registry) syncPane(ctx context.Context, rexSession, block, label string
 		mem.hasProc = true
 		mem.proc = procIdent{pid: fg.PID, name: fg.Name, rt: rt, cwd: fg.CWD, start: r.startOf(fg.PID, now)}
 	}
-	if guess && pane.ConversationID == 0 {
+	if guess && pane.ConversationID == 0 && !r.recreateTargetForPane(pane) {
 		ch, err := r.guess(ctx, pane, mem, now)
 		if err != nil {
 			return nil, err
@@ -193,6 +194,16 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
+func (r *Registry) recreateTargetForPane(pane store.Pane) bool {
+	for _, target := range r.recreateTargets {
+		if target.Host == pane.Host && target.Session == pane.Session && pane.Block != target.OldBlock &&
+			(target.Block == "" || pane.Block == target.Block) {
+			return true
+		}
+	}
+	return false
+}
+
 // classify decides whether a session was resumed, and the word for the
 // divider. Without a hook source it uses the saved cursor, then the age of
 // the file against the process (design section 6).
@@ -222,10 +233,87 @@ func startFor(resume, hasCursor bool) TailStart {
 	return TailStart{AtEnd: true, Backfill: true}
 }
 
+// AdoptVerifiedCodexStatus adopts only the original Codex conversation named by
+// a fresh checked status card from the fenced replacement process.
+func (r *Registry) AdoptVerifiedCodexStatus(ctx context.Context, evidence VerifiedCodexStatus) ([]Change, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	target, guarded := r.recreateTargets[evidence.ConversationID]
+	if !guarded || target.Host != r.opt.Host || target.Session == "" || target.Block == "" ||
+		target.Block == target.OldBlock || target.OldPID <= 0 || target.PID <= 0 || target.PID == target.OldPID ||
+		target.Executable == "" || target.Verify == nil || evidence.NativeID == "" || evidence.Transcript == "" || evidence.CWD == "" {
+		return nil, false, nil
+	}
+	thread, old, current, err := r.st.CurrentTopicConversation(ctx, target.ThreadID, evidence.ConversationID)
+	if err != nil || !current || thread.Status != store.ThreadOffline || thread.ChatID != target.ChatID ||
+		thread.MessageThreadID != target.MessageThreadID || old.Runtime != agents.Codex || old.NativeID != evidence.NativeID ||
+		old.Transcript != evidence.Transcript || old.CWD != evidence.CWD {
+		return nil, false, err
+	}
+	if !target.Verify(ctx) {
+		return nil, false, nil
+	}
+	pane, found, err := r.st.PaneByBlock(ctx, target.Host, target.Block)
+	if err != nil || !found || pane.GoneAt.IsZero() == false || pane.Session != target.Session ||
+		pane.ConversationID != 0 || pane.LastConversationID != 0 || pane.Source != "" || pane.ID == 0 {
+		return nil, false, err
+	}
+	proc, err := r.rx.Process(ctx, target.Session, target.Block)
+	runtime, isAgent := Detect(r.opt.Rules, proc.Foreground)
+	if err != nil || !isAgent || runtime != agents.Codex || proc.Foreground.CWD != evidence.CWD ||
+		!AgentInFront(proc, target.PID, proc.Foreground.Name) || !proc.DirectExecutable(target.PID, target.Executable) {
+		return nil, false, err
+	}
+	header, err := r.readHeader(agents.Codex, evidence.Transcript)
+	if err != nil || header.SessionID != evidence.NativeID || header.CWD != evidence.CWD {
+		return nil, false, err
+	}
+	statuses, err := r.rx.ProgramStatus(ctx, target.Session, target.Block)
+	if err != nil {
+		return nil, false, err
+	}
+	owned, idle := 0, false
+	var idleAt time.Time
+	for _, status := range statuses {
+		if status.Owner == nil || status.Owner.PID != target.PID {
+			continue
+		}
+		owned++
+		idle = status.State == "idle"
+		idleAt = status.UpdatedAt
+	}
+	if owned != 1 || !idle {
+		return nil, false, nil
+	}
+	mem := r.memFor(ctx, pane)
+	if mem.hasProc && (mem.proc.pid != target.PID || mem.proc.rt != agents.Codex || mem.proc.cwd != evidence.CWD) {
+		return nil, false, nil
+	}
+	mem.hasProc = true
+	mem.proc = procIdent{pid: target.PID, name: proc.Foreground.Name, rt: agents.Codex,
+		cwd: evidence.CWD, start: r.startOf(target.PID, pane.SeenAt)}
+	physical := proc
+	s := session{ID: evidence.NativeID, Transcript: evidence.Transcript, CWD: evidence.CWD,
+		verifiedResumeStatus: true, resumeProcess: &physical}
+	changes, adopted, err := r.adopt(ctx, pane, mem, agents.Codex, s, "resume", store.SourceVerifiedStatus, r.opt.Now())
+	if err != nil || !adopted {
+		return changes, adopted, err
+	}
+	pane, err = r.st.Pane(ctx, pane.ID)
+	if err != nil {
+		return nil, false, fmt.Errorf("registry: reload verified Codex pane: %w", err)
+	}
+	stateChanges, err := r.signal(ctx, pane, mem, "idle", "", "", idleAt, false, r.opt.Now())
+	if err != nil {
+		return nil, false, err
+	}
+	return append(changes, stateChanges...), true, nil
+}
+
 // adopt records that session s runs in the pane and applies the topic rules of
 // design section 7. The bool is false when a recreate fence rejects the report,
-// so a later report cannot hide its retry ordering. how is store.SourceHook or
-// store.SourceGuess; source is the hook's source or reason ("" when unknown).
+// so a later report cannot hide its retry ordering. how is a verified source;
+// source is the hook's source or reason ("" when unknown).
 func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt agents.Runtime, s session, source, how string, now time.Time) ([]Change, bool, error) {
 	if s.ID == "" || s.Transcript == "" {
 		return nil, false, nil
@@ -240,7 +328,7 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 		return nil, false, fmt.Errorf("registry: find conversation: %w", err)
 	}
 	if target, guarded := r.recreateTargets[old.ID]; found && guarded {
-		if !s.verifiedResumeHook || s.Transcript != old.Transcript || s.CWD != old.CWD ||
+		if !s.verifiedResumeHook && !s.verifiedResumeStatus || s.Transcript != old.Transcript || s.CWD != old.CWD ||
 			pane.Host != target.Host || pane.Session != target.Session || pane.Block == target.OldBlock ||
 			mem.proc.pid <= 0 || mem.proc.pid == target.OldPID {
 			return nil, false, nil
@@ -252,7 +340,10 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 		if pane.Block != target.Block {
 			return nil, false, nil
 		}
-		if rt == agents.Claude && (s.resumeProcess == nil || !s.resumeProcess.DirectExecutable(target.PID, target.Executable)) {
+		if target.Verify != nil && !target.Verify(ctx) {
+			return nil, false, nil
+		}
+		if (rt == agents.Claude || rt == agents.Codex) && (s.resumeProcess == nil || !s.resumeProcess.DirectExecutable(target.PID, target.Executable)) {
 			return nil, false, nil
 		}
 		th, _, current, err := r.st.CurrentTopicConversation(ctx, target.ThreadID, old.ID)

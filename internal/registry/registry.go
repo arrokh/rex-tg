@@ -225,8 +225,18 @@ type RecreateResumeTarget struct {
 	Host, Session, Block, OldBlock    string
 	OldPID                            int
 	ThreadID, ChatID, MessageThreadID int64
-	PID                               int    // pinned direct child for managed Claude
-	Executable                        string // exact executable path for that child
+	PID                               int                        // pinned direct child for managed Claude and Codex
+	Executable                        string                     // exact executable path for that child
+	Verify                            func(context.Context) bool // rechecks managed physical proof before adoption
+}
+
+// VerifiedCodexStatus carries identity printed by one checked native /status
+// command; the registry still rechecks the fenced topic and physical process.
+type VerifiedCodexStatus struct {
+	ConversationID int64
+	NativeID       string
+	Transcript     string
+	CWD            string
 }
 
 func (r *Registry) RequireRecreateResumeTarget(convID int64, target RecreateResumeTarget) {

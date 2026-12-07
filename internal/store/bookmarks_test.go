@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestMigrateV6ToV7PreservesPartsAndAddsFullText(t *testing.T) {
+func TestMigrateV6ToV8PreservesPartsAndAddsFullText(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db")
 	s, err := open(path, migrations[:6])
 	noErr(t, err)
@@ -21,8 +21,13 @@ func TestMigrateV6ToV7PreservesPartsAndAddsFullText(t *testing.T) {
 	s, err = Open(path)
 	noErr(t, err)
 	defer s.Close()
-	if version := must(s.version(ctx)); version != 7 {
-		t.Fatalf("schema version = %d, want 7", version)
+	if version := must(s.version(ctx)); version != 8 {
+		t.Fatalf("schema version = %d, want 8", version)
+	}
+	var bookmarkTable int
+	noErr(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='bookmark'`).Scan(&bookmarkTable))
+	if bookmarkTable != 1 {
+		t.Fatalf("bookmark table count after migration = %d, want 1", bookmarkTable)
 	}
 	row := must(s.OutboxRow(ctx, oldID))
 	if row.FullText != "" || len(row.Parts) != 1 || row.Parts[0].Content != "legacy part" {

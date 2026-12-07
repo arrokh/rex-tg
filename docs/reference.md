@@ -149,6 +149,15 @@ launch = ["managed-direct", "/Users/you/.claude", "/Users/you/.local/bin/claude"
 
 Start a **new** pane with Telegram `/new claude`. This mode uses local Rex with `--shell=none` and pins `CLAUDE_CONFIG_DIR` to the hook-installed `~/.claude` directory. It does not inherit account or provider environment variables from Rex or the shell. `/recreate` refuses default-shell and existing unproven panes, a changed launcher or profile, and transcripts outside the pinned project's Claude directory. Ordinary `launch = ["claude"]` and `/new cux` are unchanged. The `rex-tg new` CLI does not start `managed-direct` panes.
 
+Codex also has an explicit launch-only mode. It requires a separate, canonical CODEX_HOME directory and a trusted native Codex executable. Its `hooks.json` must already contain current rex-tg hooks; the current install command targets `~/.codex`, so preparing hooks in a different CODEX_HOME is an out-of-band step. The managed launcher uses local Rex with `--shell=none`, verifies the exact profile hooks and pins the native executable, and passes only an allowlisted environment with `CODEX_HOME` set to that directory. It starts Codex with `--no-daemon` so the private process does not use the shared background server. It does not inherit Codex/provider credential variables. It does not enable Codex `/recreate`; ordinary `launch = ["codex"]` remains unchanged.
+
+```toml
+[agents.codex]
+launch = ["managed-direct", "/Users/you/.config/rex-tg/codex-profile", "/absolute/path/to/native/codex"]
+```
+
+Start a **new** pane with Telegram `/new codex`. The configured profile cannot be the default `~/.codex`, and both the profile and executable must resolve to canonical paths. `rex-tg doctor` checks the selected profile and executable. The `rex-tg new` CLI does not start `managed-direct` panes.
+
 Run `/recreate` in the agent's topic when its input is empty and idle. The bot refuses open prompts, queued messages, unknown screens, stale processes, and deleted or unverified topics. An uncertain exit or launch is never repeated. Inspect the original pane, the new tab if present, and `/agents` before acting. If a Claude Code `/exit` paste may still be in the original editor, rex-tg holds Telegram input and keys for that pane, even after a daemon restart. Clear the draft in Rex and leave the editor empty to allow pending input to continue.
 
 ### Buttons under the message box

@@ -117,6 +117,13 @@ func doctorCmd(ctx context.Context, args []string, env Env) int {
 		}
 		hookLine(d, "Claude hooks", rep.Claude)
 		hookLine(d, "Codex hooks", rep.Codex)
+		if len(cfg.Agents.Codex.Launch) != 0 && cfg.Agents.Codex.Launch[0] == codex.ManagedDirect {
+			if launch, err := codex.ResolveManagedLaunch(env.Home, cfg.Agents.Codex.Launch); err != nil {
+				d.bad("managed Codex launch: %v", err)
+			} else {
+				d.ok("managed Codex launch is pinned to CODEX_HOME %s and executable %s", launch.Profile, launch.Executable)
+			}
+		}
 		fileLine(d, "pi extension", rep.Pi)
 		fileLine(d, "Claude skill", rep.ClaudeSkill)
 		fileLine(d, "Codex/Pi skill", rep.SharedSkill)

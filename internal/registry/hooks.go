@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -76,6 +77,17 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 		at = now
 	}
 	proc, err := r.rx.Process(ctx, rep.RexSession, rep.RexBlock)
+	if rex.IsGone(err) {
+		session, resolveErr := r.sessionForBlock(ctx, rep.RexBlock)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		if session == "" || session == rep.RexSession {
+			return nil, nil
+		}
+		rep.RexSession = session
+		proc, err = r.rx.Process(ctx, rep.RexSession, rep.RexBlock)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("registry: process of %s: %w", rep.RexBlock, err)
 	}
@@ -141,11 +153,11 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 		switch {
 		case rt == agents.Pi && event == "session_start":
 			startPath = p.SessionFile
-		case rt == agents.Claude && event == "SessionStart":
+		case (rt == agents.Claude || rt == agents.Codex) && event == "SessionStart":
 			startPath = p.TranscriptPath
 		}
 		s.verifiedResumeHook = startPath != "" && startPath == s.Transcript && p.CWD != "" && p.CWD == fg.CWD
-		if rt == agents.Claude && s.verifiedResumeHook {
+		if (rt == agents.Claude || rt == agents.Codex) && s.verifiedResumeHook {
 			s.resumeProcess = &proc
 		}
 		if a, have := r.adapter(rt); have && a.IsSubagentTranscript(s.Transcript) {
@@ -176,11 +188,39 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 	return out, nil
 }
 
-// sessionForBlock finds the Rex session of a block when a hook process has no
-// REX_SESSION environment variable. The stored session is a fast-path hint,
-// but the block may have moved since the last scan. The Rex scan also covers
-// the first hook, which can arrive before the daemon's pane scan.
+// sessionForBlock finds the Rex session of a block when a hook has no usable
+// REX_SESSION. The supported resolver handles current Rex directly; older
+// servers and callers without it keep the exact enumeration fallback.
 func (r *Registry) sessionForBlock(ctx context.Context, block string) (string, error) {
+	if resolver, ok := r.rx.(interface {
+		ResolveBlockSession(context.Context, string) (rex.BlockSessionResolution, error)
+	}); ok {
+		resolution, err := resolver.ResolveBlockSession(ctx, block)
+		switch {
+		case errors.Is(err, rex.ErrBlockSessionResolverUnsupported):
+			// The server explicitly lacks target.resolve; enumerate exactly.
+		case err != nil:
+			return "", fmt.Errorf("registry: resolve session for hook block %s: %w", block, err)
+		default:
+			switch resolution.Status {
+			case rex.BlockSessionResolved:
+				if resolution.SessionID == "" {
+					return "", fmt.Errorf("registry: resolve session for hook block %s: empty session ID", block)
+				}
+				return resolution.SessionID, nil
+			case rex.BlockSessionNotFound, rex.BlockSessionAmbiguous:
+				return "", nil
+			default:
+				return "", fmt.Errorf("registry: resolve session for hook block %s: unknown status %q", block, resolution.Status)
+			}
+		}
+	}
+	return r.sessionForBlockByScan(ctx, block)
+}
+
+// sessionForBlockByScan is the exact compatibility path for Rex servers or
+// callers that do not support target.resolve.
+func (r *Registry) sessionForBlockByScan(ctx context.Context, block string) (string, error) {
 	pane, ok, err := r.st.PaneByBlock(ctx, r.opt.Host, block)
 	if err != nil {
 		return "", fmt.Errorf("registry: find pane for hook: %w", err)

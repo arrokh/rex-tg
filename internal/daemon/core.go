@@ -212,6 +212,9 @@ type daemon struct {
 	// promptChecks are the sessions whose transcript went on while their
 	// pane may be blocked, by when to read the screen (checkPromptGone).
 	promptChecks map[int64]time.Time
+	// promptReads counts screen captures in flight per blocked pane. Overlapping
+	// reads may both describe the old screen after a new prompt is visible.
+	promptReads map[int64]int
 	// blockedSince holds the blocked panes' sessions, by when they were
 	// noted blocked, and recheckAt when their screen was last asked for
 	// (tickPromptChecks).
@@ -304,6 +307,7 @@ func newDaemon(cfg config.Config, home string, log *slog.Logger, now func() time
 		logins:         &miniLogins{},
 		below:          map[int64]bool{},
 		promptChecks:   map[int64]time.Time{},
+		promptReads:    map[int64]int{},
 		blockedSince:   map[int64]time.Time{},
 		recheckAt:      map[int64]time.Time{},
 		goneReads:      goneConfirm{},
