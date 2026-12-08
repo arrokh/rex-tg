@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"context"
 	"crypto/sha256"
 	"debug/elf"
 	"debug/macho"
@@ -9,16 +10,22 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"syscall"
+	"time"
 
 	"rex-tg/internal/install"
 )
 
 // ManagedDirect is an explicit /new launch selector, not a shell command.
 const ManagedDirect = "managed-direct"
+
+// ManagedCux opts in to a native cux wrapper and a pinned native Claude child.
+const ManagedCux = "managed-cux"
 
 // ManagedExec is the private exec entry point in rex-tg. It starts only a
 // verified native Claude executable with a controlled environment.
@@ -37,12 +44,14 @@ type managedFileID struct {
 // ManagedLaunch pins both executables and the hook-installed config directory.
 // Directory contents can change; replacing the directory changes its identity.
 type ManagedLaunch struct {
-	Profile, Executable, Shim string
-	profile, executable, shim managedFileID
+	Profile, Executable, Shim        string
+	claudeChild                      string
+	profile, executable, shim, child managedFileID
 }
 
 func ResolveManagedLaunch(home string, argv []string) (ManagedLaunch, error) {
-	if len(argv) != 3 || argv[0] != ManagedDirect || !filepath.IsAbs(home) || !filepath.IsAbs(argv[2]) ||
+	cux := len(argv) == 4 && argv[0] == ManagedCux
+	if (!cux && (len(argv) != 3 || argv[0] != ManagedDirect)) || !filepath.IsAbs(home) || !filepath.IsAbs(argv[2]) ||
 		filepath.Clean(argv[1]) != argv[1] || argv[1] != filepath.Join(home, ".claude") {
 		return ManagedLaunch{}, errors.New("managed Claude launch needs exactly managed-direct, the absolute hook-installed .claude directory, and an absolute native Claude executable")
 	}
@@ -83,7 +92,25 @@ func ResolveManagedLaunch(home string, argv []string) (ManagedLaunch, error) {
 	if err != nil || !settings.Mode().IsRegular() || !install.InspectClaude(paths).Installed() {
 		return ManagedLaunch{}, errors.New("managed Claude needs current rex-tg hooks in the selected .claude directory")
 	}
-	return ManagedLaunch{Profile: profile, Executable: bin, Shim: shim, profile: pid, executable: bid, shim: sid}, nil
+	m := ManagedLaunch{Profile: profile, Executable: bin, Shim: shim, profile: pid, executable: bid, shim: sid}
+	if cux {
+		if filepath.Base(bin) != "cux" || !filepath.IsAbs(argv[3]) {
+			return ManagedLaunch{}, errors.New("managed cux needs a native cux executable named cux and an absolute Claude executable")
+		}
+		child, err := filepath.EvalSymlinks(argv[3])
+		if err != nil || child == bin || !nativeExecutable(child) {
+			return ManagedLaunch{}, errors.New("managed cux needs a separate native Claude executable")
+		}
+		identity, err := managedIdentity(child, false)
+		if err != nil {
+			return ManagedLaunch{}, err
+		}
+		m.claudeChild, m.child = child, identity
+		if err := m.checkCuxConfig(); err != nil {
+			return ManagedLaunch{}, err
+		}
+	}
+	return m, nil
 }
 
 func managedIdentity(path string, dir bool) (managedFileID, error) {
@@ -128,13 +155,20 @@ func nativeExecutable(path string) bool {
 }
 
 func (m ManagedLaunch) Fingerprint() string {
-	data, _ := json.Marshal([]any{ManagedExec, m.Profile, m.Executable, m.Shim, m.profile, m.executable, m.shim})
+	pin := []any{ManagedExec, m.Profile, m.Executable, m.Shim, m.profile, m.executable, m.shim}
+	if m.claudeChild != "" {
+		pin = append(pin, ManagedCux, m.claudeChild, m.child)
+	}
+	data, _ := json.Marshal(pin)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
 
 func (m ManagedLaunch) Argv(nativeID string) []string {
 	argv := []string{m.Shim, ManagedExec, m.Profile, m.Executable, m.Fingerprint()}
+	if m.claudeChild != "" {
+		argv = append(argv, ManagedCux, m.claudeChild)
+	}
 	if nativeID != "" {
 		argv = append(argv, nativeID)
 	}
@@ -160,13 +194,17 @@ func (m ManagedLaunch) managedEnvironment(getenv func(string) string) ([]string,
 		return nil, errors.New("managed Claude requires a Rex block")
 	}
 	home := filepath.Dir(m.Profile)
-	return []string{
+	env := []string{
 		"HOME=" + home,
 		"PATH=" + filepath.Join(home, ".local", "bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 		"TERM=xterm-256color", "LANG=en_US.UTF-8",
 		"REX_BLOCK=" + block, "REX_SESSION=" + getenv("REX_SESSION"),
 		"CLAUDE_CONFIG_DIR=" + m.Profile,
-	}, nil
+	}
+	if m.claudeChild != "" {
+		env = append(env, "CUX_CLAUDE_BIN="+m.claudeChild)
+	}
+	return env, nil
 }
 
 func (m ManagedLaunch) nativeArgv(nativeID string) []string {
@@ -180,10 +218,19 @@ func (m ManagedLaunch) nativeArgv(nativeID string) []string {
 // ExecManaged rechecks the pin at exec time. Exec keeps the Rex child's PID;
 // a successful launch leaves neither a shell nor a wrapper process in front.
 func ExecManaged(args []string, getenv func(string) string) error {
-	if len(args) != 3 && len(args) != 4 || len(args) == 4 && !ValidNativeSessionID(args[3]) {
+	if len(args) < 3 {
 		return errors.New("invalid managed Claude launch arguments")
 	}
-	m, err := ResolveManagedLaunch(filepath.Dir(args[0]), []string{ManagedDirect, args[0], args[1]})
+	selector := []string{ManagedDirect, args[0], args[1]}
+	tail := args[3:]
+	if len(tail) >= 2 && tail[0] == ManagedCux {
+		selector = []string{ManagedCux, args[0], args[1], tail[1]}
+		tail = tail[2:]
+	}
+	if len(tail) > 1 || len(tail) == 1 && !ValidNativeSessionID(tail[0]) {
+		return errors.New("invalid managed Claude launch arguments")
+	}
+	m, err := ResolveManagedLaunch(filepath.Dir(args[0]), selector)
 	if err != nil {
 		return err
 	}
@@ -195,8 +242,41 @@ func ExecManaged(args []string, getenv func(string) string) error {
 		return err
 	}
 	var nativeID string
-	if len(args) == 4 {
-		nativeID = args[3]
+	if len(tail) == 1 {
+		nativeID = tail[0]
+	}
+	if m.claudeChild != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		version := exec.CommandContext(ctx, m.Executable, "--version")
+		version.Env = env
+		out, err := version.Output()
+		if err != nil || strings.TrimSpace(string(out)) != "cux 0.4.1" {
+			return errors.New("managed cux requires the verified native cux 0.4.1")
+		}
+		if err := m.checkCuxConfig(); err != nil {
+			return err
+		}
 	}
 	return fmt.Errorf("exec managed Claude: %w", syscall.Exec(m.Executable, m.nativeArgv(nativeID), env))
+}
+
+// cux 0.4.1 reads this file from HOME when XDG_CONFIG_HOME is unset.
+// Require explicit safe values instead of accepting cux's replay defaults.
+func (m ManagedLaunch) checkCuxConfig() error {
+	path := filepath.Join(filepath.Dir(m.Profile), ".config", "cux", "config.json")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return errors.New("managed cux needs a regular ~/.config/cux/config.json")
+	}
+	data, err := os.ReadFile(path)
+	var cfg struct {
+		AutoResume  *bool   `json:"auto_resume"`
+		AutoMessage *string `json:"auto_message"`
+	}
+	if err != nil || json.Unmarshal(data, &cfg) != nil ||
+		cfg.AutoResume == nil || *cfg.AutoResume || cfg.AutoMessage == nil || *cfg.AutoMessage != "" {
+		return errors.New("managed cux needs auto_resume=false and an empty auto_message")
+	}
+	return nil
 }

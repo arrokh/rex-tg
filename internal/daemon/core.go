@@ -129,6 +129,7 @@ type (
 	// evNewReady: the agent that /new started reported its session.
 	evNewReady     struct{ paneID, thread int64 }
 	evRecreateDone struct{ threadID int64 }
+	evDestroyDone  struct{ threadID int64 }
 	evAlertDone    struct{ threadID int64 }
 	// evAlertStale: an alert's prompt is no longer on the screen.
 	evAlertStale struct{ threadID int64 }
@@ -561,6 +562,9 @@ func (d *daemon) handle(ev any) {
 		d.openNewTopic(e.paneID, e.thread)
 	case evRecreateDone:
 		delete(d.recreating, e.threadID)
+		delete(d.busy, e.threadID)
+		d.dirty[e.threadID] = true
+	case evDestroyDone:
 		delete(d.busy, e.threadID)
 		d.dirty[e.threadID] = true
 	case evAlertDone:

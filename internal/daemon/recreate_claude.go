@@ -276,7 +276,7 @@ func (d *daemon) checkClaudeRecreateDraft(ctx context.Context, session, block st
 }
 
 func (d *daemon) claudeRecreateExecutable(ctx context.Context, op recreateOperation) (string, error) {
-	managed, err := d.managedClaudeLaunch()
+	managed, err := d.managedClaudeProcessLaunch(op.ProcessName)
 	if err != nil || op.Version != managedClaudeProvenanceVersion || managed.Fingerprint() != op.LauncherFingerprint ||
 		!managed.MatchesTranscript(op.CWD, op.NativeID, op.Transcript) ||
 		!d.recreatePaneRetained(ctx, store.Pane{Host: op.Host, Session: op.Session, Block: op.Block}, op) {

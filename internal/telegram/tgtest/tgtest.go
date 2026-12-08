@@ -859,6 +859,18 @@ func (s *Server) handle(method string, p map[string]any, docName string, docData
 			t.Name = n
 		}
 		return true, nil
+	case "deleteForumTopic":
+		t := s.topic(chat, num(p, "message_thread_id"))
+		if t == nil || t.Deleted {
+			return nil, bad("message thread not found")
+		}
+		t.Deleted = true
+		for _, m := range s.msgs[chat] {
+			if m.ThreadID == t.ThreadID {
+				m.Deleted = true
+			}
+		}
+		return true, nil
 	case "answerCallbackQuery":
 		if str(p, "callback_query_id") == "" {
 			return nil, bad("query ID must be specified")

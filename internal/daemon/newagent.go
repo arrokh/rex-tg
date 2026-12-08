@@ -129,7 +129,9 @@ func (d *daemon) newAgents() []newAgent {
 		{key: "pi", rt: agents.Pi, command: d.cfg.Input(agents.Pi).Launch},
 		{key: "claude", rt: agents.Claude, command: d.cfg.Input(agents.Claude).Launch},
 	}
-	if d.hasProgram("cux") {
+	if len(d.cfg.Agents.CuxLaunch) != 0 {
+		list = append(list, newAgent{key: "cux", rt: agents.Claude, command: d.cfg.Agents.CuxLaunch})
+	} else if d.hasProgram("cux") {
 		list = append(list, newAgent{key: "cux", rt: agents.Claude, command: []string{"cux"}})
 	}
 	return append(list, newAgent{key: "codex", rt: agents.Codex, command: d.cfg.Input(agents.Codex).Launch})
@@ -727,7 +729,11 @@ func (d *daemon) startTab(a newAgent, dir string) (st rex.Started, in string, er
 	defer d.newMu.Unlock()
 	label := strings.TrimSpace(d.cfg.Rex.NewSession)
 	tab := rex.Tab{Label: tabLabel(dir, a.key), CWD: dir, Command: a.command, KeepOpen: a.rt == agents.Pi}
-	managed := a.key == "claude" && len(a.command) != 0 && a.command[0] == claude.ManagedDirect
+	managed := len(a.command) != 0 && (a.key == "claude" && a.command[0] == claude.ManagedDirect ||
+		a.key == "cux" && len(d.cfg.Agents.CuxLaunch) != 0)
+	if a.key == "cux" && managed && a.command[0] != claude.ManagedCux {
+		return st, "", errors.New("agents.cux_launch must use the managed-cux selector")
+	}
 	managedCodex := a.key == "codex" && len(a.command) != 0 && a.command[0] == codex.ManagedDirect
 	var launch claude.ManagedLaunch
 	var codexLaunch codex.ManagedLaunch

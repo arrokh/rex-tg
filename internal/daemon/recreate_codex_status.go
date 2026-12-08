@@ -211,7 +211,7 @@ func (d *daemon) codexStatusResumeReady(ctx context.Context, op recreateOperatio
 	}
 	if pin.PID == op.PID || !launch.MatchesTranscript(op.NativeID, op.Transcript) ||
 		verifyRecreateTranscript(store.Conversation{Runtime: agents.Codex, NativeID: op.NativeID, Transcript: op.Transcript, CWD: op.CWD}, codex.New()) != nil {
-		return false, store.Pane{}, codex.ManagedLaunch{}, errors.New("Codex profile or transcript identity changed")
+		return false, store.Pane{}, codex.ManagedLaunch{}, errors.New("the Codex profile or transcript identity changed")
 	}
 	thread, conv, current, err := d.st.CurrentTopicConversation(ctx, op.ThreadID, op.ConversationID)
 	if err != nil || !current || thread.Status != store.ThreadOffline || thread.ChatID != op.ChatID ||
@@ -271,18 +271,18 @@ func (d *daemon) checkCodexStatusResumeTarget(ctx context.Context, op recreateOp
 	runtime, isAgent := registry.Detect(d.rules, proc.Foreground)
 	if err != nil || !isAgent || runtime != agents.Codex || !registry.AgentInFront(proc, pin.PID, proc.Foreground.Name) ||
 		proc.Foreground.PID != pin.PID || proc.Foreground.CWD != op.CWD || !proc.DirectExecutable(pin.PID, launch.Executable) {
-		return rex.Process{}, errors.New("Codex replacement is not the pinned executable and CWD")
+		return rex.Process{}, errors.New("the Codex replacement is not the pinned executable and CWD")
 	}
 	if !launch.MatchesTranscript(op.NativeID, op.Transcript) || verifyRecreateTranscript(store.Conversation{
 		Runtime: agents.Codex, NativeID: op.NativeID, Transcript: op.Transcript, CWD: op.CWD,
 	}, codex.New()) != nil {
-		return rex.Process{}, errors.New("Codex profile or transcript identity changed")
+		return rex.Process{}, errors.New("the Codex profile or transcript identity changed")
 	}
 	statusAPI, ok := d.rx.(interface {
 		ProgramStatus(context.Context, string, string) ([]rex.StatusRecord, error)
 	})
 	if !ok {
-		return rex.Process{}, errors.New("Rex cannot verify the Codex replacement's idle state")
+		return rex.Process{}, errors.New("cannot verify the Codex replacement's idle state in Rex")
 	}
 	statuses, err := statusAPI.ProgramStatus(ctx, op.Session, op.NewBlock)
 	if err != nil {
@@ -297,7 +297,7 @@ func (d *daemon) checkCodexStatusResumeTarget(ctx context.Context, op recreateOp
 		idle = status.State == "idle"
 	}
 	if owned != 1 || !idle {
-		return rex.Process{}, errors.New("Codex replacement has no exact idle process status")
+		return rex.Process{}, errors.New("the Codex replacement has no exact idle process status")
 	}
 	queued, err := d.st.QueuedInbound(ctx, op.ThreadID)
 	if err != nil || len(queued) != 0 {

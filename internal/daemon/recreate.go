@@ -153,9 +153,13 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 	}
 	version, fingerprint := 1, launcherFingerprint(launch)
 	if binding.conv.Runtime == agents.Claude {
-		managed, err := d.managedClaudeLaunch()
+		managed, err := d.managedClaudeProcessLaunch(binding.pane.ProcessName)
 		if err != nil || !managed.MatchesTranscript(binding.conv.CWD, binding.conv.NativeID, binding.conv.Transcript) {
-			fail("Claude /recreate needs a managed-direct launch and the exact transcript in its pinned profile. Nothing was sent.")
+			if binding.pane.ProcessName == "cux" {
+				fail("cux /recreate needs a managed-cux launch and the exact transcript in its pinned profile. Nothing was sent.")
+			} else {
+				fail("Claude /recreate needs a managed-direct launch and the exact transcript in its pinned profile. Nothing was sent.")
+			}
 			return
 		}
 		version, fingerprint = managedClaudeProvenanceVersion, managed.Fingerprint()
@@ -186,7 +190,11 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 		LauncherFingerprint: fingerprint, CreatedAt: d.now(),
 	}
 	if (op.Runtime == agents.Claude || op.Runtime == agents.Codex) && !d.recreatePaneRetained(ctx, binding.pane, op) {
-		fail("This " + name + " pane is not proven to have a managed-direct launch. Nothing was sent; start a new pane with /new " + map[bool]string{true: "claude", false: "codex"}[op.Runtime == agents.Claude] + ".")
+		if op.ProcessName == "cux" {
+			fail("This cux pane has no managed-cux launch proof. Nothing was sent; start a new pane with /new cux.")
+		} else {
+			fail("This " + name + " pane is not proven to have a managed-direct launch. Nothing was sent; start a new pane with /new " + string(op.Runtime) + ".")
+		}
 		return
 	}
 	if err := d.checkRecreateTarget(ctx, op); err != nil {
@@ -531,7 +539,7 @@ func (d *daemon) captureStableRecreatePrompt(ctx context.Context, pane store.Pan
 func (d *daemon) checkRecreateTarget(ctx context.Context, op recreateOperation) error {
 	var executable string
 	if op.Runtime == agents.Claude {
-		managed, err := d.managedClaudeLaunch()
+		managed, err := d.managedClaudeProcessLaunch(op.ProcessName)
 		if err != nil || op.Version != managedClaudeProvenanceVersion || managed.Fingerprint() != op.LauncherFingerprint ||
 			!managed.MatchesTranscript(op.CWD, op.NativeID, op.Transcript) ||
 			!d.recreatePaneRetained(ctx, store.Pane{Host: op.Host, Session: op.Session, Block: op.Block}, op) {
@@ -740,7 +748,7 @@ func (d *daemon) launchRecreateResume(ctx context.Context, op *recreateOperation
 		var managed claude.ManagedLaunch
 		var managedCodexLaunch codex.ManagedLaunch
 		if op.Runtime == agents.Claude {
-			managed, err = d.managedClaudeLaunch()
+			managed, err = d.managedClaudeProcessLaunch(op.ProcessName)
 			conv := store.Conversation{Runtime: op.Runtime, NativeID: op.NativeID, Transcript: op.Transcript, CWD: op.CWD}
 			if err != nil || op.Version != managedClaudeProvenanceVersion || managed.Fingerprint() != op.LauncherFingerprint ||
 				!managed.MatchesTranscript(op.CWD, op.NativeID, op.Transcript) ||

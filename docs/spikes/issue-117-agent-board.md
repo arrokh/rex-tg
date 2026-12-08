@@ -27,6 +27,13 @@ Measured on Go 1.27.3 with `go build -o <temp>/rex-tg ./cmd/rex-tg`:
 
 The browser receives the filter as gzip. The app-shell figures are source sizes; the Board code is part of the existing HTML and JavaScript shell.
 
+## Browser-first acceptance
+
+- Acceptance is direct access to the daemon's Mini App URL in a normal browser; iOS and Android Telegram WebView testing is not required for this PR. Native Telegram WebViews were not run.
+- The source-backed Panel/Board entry is `/app?k=<current keyboard key>&go=panel`, the same keyed URL generated for the Panel reply-keyboard button (`internal/daemon/keyboard.go`). In a browser, `app.js` sends the key to `/api/launch?go=panel`; the returned control page reads `/api/control`, where Board is a tab. This uses the existing keyboard-key flow, not a new external Panel route.
+- With the default `[miniapp] tailnet_only = true`, requests must come through Tailscale Serve with Tailscale enabled on the browser device. The server verifies the current keyboard key and the Tailscale login against its learned/configured owner logins; when no login is configured or learned yet, the first use of the valid key learns that login. On a shared tailnet, configure `tailnet_users` before first use. That key can read Panel data and run the validated, deduplicated control actions. Use the existing HTTPS Serve URL and loopback listener configuration. The key is a bearer secret in the URL; do not expose or share it, and use `/rekey` if it leaks. There is no public or unauthenticated Panel/Board bypass.
+- The synthetic browser fixture below is not a live daemon/Tailscale authentication test. No live browser session against the daemon was run for this docs-only update; direct browser access is the acceptance path.
+
 ## Verification
 
 - `go test ./internal/miniapp ./internal/daemon ./internal/store` passed.
@@ -35,4 +42,4 @@ The browser receives the filter as gzip. The app-shell figures are source sizes;
 - `make e2e` passed using the isolated end-to-end suite.
 - The synthetic browser regression can be run with `python3 internal/miniapp/testdata/board/server.py`, then opening `http://127.0.0.1:8765/test/smoke` in a browser. It checks rendered state columns and filters, keyboard navigation and focus outline, distinct sessions in one folder, stale-link refusal, exact Annotate binding, and return focus. The responsive-grid check follows the browser viewport. The fixture omits Telegram's external script and contacts no Telegram or Rex service.
 - The earlier UI lane reported passing synthetic Chrome checks for desktop and phone layout, keyboard status filtering, per-session Annotate histories, stale-card handling, and Board return state. Those checks used synthetic fixtures.
-- Telegram WebView device acceptance remains **deferred**: WebViews were **not** run on iOS or Android. No test Telegram account or device setup was authorized. No real user data, sessions, or credentials were used.
+- Native Telegram WebView testing is **not required** for this PR and was **not run** on iOS or Android. No test Telegram account or device setup was used. No real user data, sessions, or credentials were used.

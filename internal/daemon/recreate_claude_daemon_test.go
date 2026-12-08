@@ -51,9 +51,26 @@ func managedClaudeRecreateTopic(t *testing.T, mode string, recreateExitWait ...t
 	selector := filepath.Join(home, "claude")
 	linkTestExecutable(t, selector)
 	var launch claude.ManagedLaunch
+	managedCux := mode == "managed cux"
 	if mode != "default" {
 		e.cfg.Agents.Claude.Launch = []string{claude.ManagedDirect, profile, selector}
-		launch, err = claude.ResolveManagedLaunch(home, e.cfg.Agents.Claude.Launch)
+		command := e.cfg.Agents.Claude.Launch
+		if managedCux {
+			cux := filepath.Join(home, "cux")
+			if err := os.Link(shim, cux); err != nil {
+				t.Fatal(err)
+			}
+			cfg := filepath.Join(home, ".config", "cux")
+			if err := os.MkdirAll(cfg, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(cfg, "config.json"), []byte(`{"auto_resume":false,"auto_message":""}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			command = []string{claude.ManagedCux, profile, cux, selector}
+			e.cfg.Agents.CuxLaunch = command
+		}
+		launch, err = claude.ResolveManagedLaunch(home, command)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +91,11 @@ func managedClaudeRecreateTopic(t *testing.T, mode string, recreateExitWait ...t
 	e.fake.On([]string{"whoami"}, fmt.Sprintf(`{"principal":{"kind":"peer","transport":"unix","uid":%d},"instance_id":"fake-instance","host_id":"physical-host"}`, os.Getuid()), 0)
 	e.fake.On([]string{"new"}, fmt.Sprintf(`{"session_id":%q,"initial_windows":[{"window_id":"W1","block_ids":[%q]}]}`, rexSess, rexBlock), 0)
 	setClaudeRexBlocks(e, false)
-	setRecreateClaudeProcess(e, rexBlock, dir, shim, 5151)
+	if managedCux {
+		setRecreateProcess(e, rexBlock, dir, launch.Executable, "cux", "cux", 5151)
+	} else {
+		setRecreateClaudeProcess(e, rexBlock, dir, shim, 5151)
+	}
 	if mode == "legacy" {
 		// Even a matching launcher hash must not make a v1 Rex pane eligible.
 		v1 := fmt.Sprintf(`{"version":1,"instance":"fake-instance","host":"physical-host","session":%q,"block":%q,"runtime":"claude","launcher":%q,"window":"W1","pid":5151}`, rexSess, rexBlock, launch.Fingerprint())
@@ -92,17 +113,17 @@ func managedClaudeRecreateTopic(t *testing.T, mode string, recreateExitWait ...t
 	opt.HasProgram = func(program string) bool { return program == "cux" }
 	e.startWith(opt)
 	launcher := "claude"
-	if mode == "cux" || mode == "legacy" {
+	if mode == "cux" || mode == "legacy" || managedCux {
 		launcher = "cux"
 	}
 	e.say(0, "/new "+launcher+" "+dir)
 	e.waitFor("the launcher command", func() bool { return e.rexCommand("new") != nil })
 	got := e.rexCommand("new")
-	if managed := mode == "managed"; slices.Contains(got, "--keep-open") != managed || slices.Contains(got, "--shell=none") != managed || slices.Contains(got, "--interactive") == managed {
+	if managed := mode == "managed" || managedCux; slices.Contains(got, "--keep-open") != managed || slices.Contains(got, "--shell=none") != managed || slices.Contains(got, "--interactive") == managed {
 		t.Fatalf("launch %s flags = %q", mode, got)
 	}
-	if mode == "managed" {
-		want := append([]string{"new", "--cwd=" + dir, "--window=project · claude", "--shell=none", "--json", "--keep-open", e.cfg.Rex.NewSession, "--"}, launch.Argv("")...)
+	if mode == "managed" || managedCux {
+		want := append([]string{"new", "--cwd=" + dir, "--window=project · " + launcher, "--shell=none", "--json", "--keep-open", e.cfg.Rex.NewSession, "--"}, launch.Argv("")...)
 		if !slices.Equal(got, want) {
 			t.Fatalf("initial launch argv = %q, want %q", got, want)
 		}
@@ -143,13 +164,31 @@ func spoolRecreateClaude(e *env, block, event, source string, conv store.Convers
 }
 
 func setRecreateClaudeProcess(e *env, block, cwd, path string, pid int) {
-	info := fmt.Sprintf(`{"pid":%d,"name":"2.1.302","argv0":"claude","path":%q,"cwd":%q}`, pid, path, cwd)
+	setRecreateProcess(e, block, cwd, path, "2.1.302", "claude", pid)
+}
+
+func setRecreateProcess(e *env, block, cwd, path, name, argv0 string, pid int) {
+	info := fmt.Sprintf(`{"pid":%d,"name":%q,"argv0":%q,"path":%q,"cwd":%q}`, pid, name, argv0, path, cwd)
 	e.fake.On([]string{"block", "call", "-s", rexSess, "-b", block, "process"},
 		fmt.Sprintf(`{"foreground":%s,"child":%s}`, info, info), 0)
 }
 
 func TestRecreateClaudeResumesExactConversationInSameTopic(t *testing.T) {
-	e, topic, conv, launch := managedClaudeRecreateTopic(t, "managed", 10*time.Second)
+	for _, mode := range []string{"managed", "managed cux"} {
+		t.Run(mode, func(t *testing.T) { testRecreateClaudeResumesExactConversation(t, mode) })
+	}
+}
+
+func testRecreateClaudeResumesExactConversation(t *testing.T, mode string) {
+	t.Helper()
+	e, topic, conv, launch := managedClaudeRecreateTopic(t, mode, 10*time.Second)
+	process := func(block, path string, pid int) {
+		if mode == "managed cux" {
+			setRecreateProcess(e, block, conv.CWD, path, "cux", "cux", pid)
+		} else {
+			setRecreateClaudeProcess(e, block, conv.CWD, path, pid)
+		}
+	}
 	creates := len(e.tg.Calls("createForumTopic"))
 	e.waitText(topic, "Ready to recreate")
 	e.setScreen(claudeNeutralView)
@@ -173,7 +212,7 @@ func TestRecreateClaudeResumesExactConversationInSameTopic(t *testing.T) {
 	}
 	e.fake.On([]string{"window", "new"}, `{"window_id":"W2","block_ids":["B2"]}`, 0)
 	setClaudeRexBlocks(e, true)
-	setRecreateClaudeProcess(e, "B2", conv.CWD, launch.Executable, 6161)
+	process("B2", launch.Executable, 6161)
 	e.fake.On([]string{"block", "call", "-s", rexSess, "-b", rexBlock, "process"}, `{"last_exit":{"exit_code":0}}`, 0)
 	e.waitFor("one exact Claude resume tab", func() bool { return e.rexCommand("window", "new") != nil })
 	want := append([]string{"window", "new", "--session=" + rexSess, "--cwd=" + conv.CWD,
@@ -189,13 +228,13 @@ func TestRecreateClaudeResumesExactConversationInSameTopic(t *testing.T) {
 	})
 	// An exact transcript hook from the wrong block, PID, or executable
 	// must not attach; only the pinned direct child can reclaim the topic.
-	setRecreateClaudeProcess(e, "other", conv.CWD, launch.Executable, 6162)
+	process("other", launch.Executable, 6162)
 	spoolRecreateClaude(e, "other", "SessionStart", "resume", conv)
 	for _, wrong := range []struct {
 		path string
 		pid  int
 	}{{launch.Executable, 5151}, {"/unproven/claude", 6161}} {
-		setRecreateClaudeProcess(e, "B2", conv.CWD, wrong.path, wrong.pid)
+		process("B2", wrong.path, wrong.pid)
 		spoolRecreateClaude(e, "B2", "SessionStart", "resume", conv)
 		e.waitFor("wrong-target hooks to be processed", func() bool {
 			pending, err := os.ReadDir(e.cfg.SpoolDir())
@@ -205,7 +244,7 @@ func TestRecreateClaudeResumesExactConversationInSameTopic(t *testing.T) {
 			t.Fatalf("wrong process reclaimed the topic: %+v found=%v err=%v", th, ok, err)
 		}
 	}
-	setRecreateClaudeProcess(e, "B2", conv.CWD, launch.Executable, 6161)
+	process("B2", launch.Executable, 6161)
 	spoolRecreateClaude(e, "B2", "SessionStart", "resume", conv)
 	e.waitText(topic, "Claude Code resumed the same session")
 	th, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, topic)
@@ -226,6 +265,7 @@ func TestRecreateClaudeRefusalsDoNotSendInput(t *testing.T) {
 	for _, tc := range []struct{ name, mode, message, state string }{
 		{"default shell", "default", "needs a managed-direct launch", ""},
 		{"cux", "cux", "not proven to have a managed-direct launch", ""},
+		{"cux replay enabled", "managed cux", "needs a managed-cux launch", ""},
 		{"legacy argv-only proof", "legacy", "not proven to have a managed-direct launch", ""},
 		{"changed launcher selector", "managed", "not proven to have a managed-direct launch", ""},
 		{"different actual executable", "managed", "process is no longer in front", ""},
@@ -236,6 +276,11 @@ func TestRecreateClaudeRefusalsDoNotSendInput(t *testing.T) {
 			e, topic, conv, _ := managedClaudeRecreateTopic(t, tc.mode)
 			screen := claudeNeutralView
 			switch tc.name {
+			case "cux replay enabled":
+				cfg := filepath.Join(e.home, ".config", "cux", "config.json")
+				if err := os.WriteFile(cfg, []byte(`{"auto_resume":true,"auto_message":""}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			case "changed launcher selector":
 				selector := e.cfg.Agents.Claude.Launch[2]
 				if err := os.Remove(selector); err != nil {

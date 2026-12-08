@@ -254,7 +254,7 @@ func (r *Registry) AdoptVerifiedCodexStatus(ctx context.Context, evidence Verifi
 		return nil, false, nil
 	}
 	pane, found, err := r.st.PaneByBlock(ctx, target.Host, target.Block)
-	if err != nil || !found || pane.GoneAt.IsZero() == false || pane.Session != target.Session ||
+	if err != nil || !found || !pane.GoneAt.IsZero() || pane.Session != target.Session ||
 		pane.ConversationID != 0 || pane.LastConversationID != 0 || pane.Source != "" || pane.ID == 0 {
 		return nil, false, err
 	}

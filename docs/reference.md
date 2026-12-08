@@ -129,8 +129,9 @@ Common commands and settings:
 | `/mute`, `/unmute` | Answers arrive without or with sound. |
 | `/at <time or delay> <text>`, `/at`, `/at cancel <n>` | Sends text to the agent later, lists the schedules, or removes one. See [`/at`](#at). |
 | `/rename <name>`, `/rename auto` | Renames the topic, its Rex pane, and its Rex tab. `/rename auto` names them after the session again. |
-| `/recreate` | Restarts an idle, managed Pi or direct Claude Code session in a new tab. It resumes the exact session and keeps the same topic and history. See [Recreate](#recreate). |
-| `/unlink` | Closes the topic in rex-tg. |
+| `/recreate` | Restarts an idle, managed Pi, Claude Code, cux, or Codex session in a new tab. It resumes the exact session and keeps the same topic and history. See [Recreate](#recreate). |
+| `/unlink` | Stops mirroring. The Telegram topic and its messages stay as history. |
+| `/destroy confirm` | Permanently deletes the linked Telegram topic and its messages. The bot needs permission to delete topics. The Rex pane stays open. |
 | `/attach` | Lists resolved Rex agents with no open topic. Choose one to attach it to this existing Telegram topic. A live topic must be unlinked first. |
 | `/annotate` | Says that ✍️ Annotate opens from its button under the message box. |
 | `/rekey` | Makes a new key for the buttons under the message box; the old buttons stop working. |
@@ -147,9 +148,16 @@ Claude Code requires an explicit opt-in. Install current Claude hooks with `rex-
 launch = ["managed-direct", "/Users/you/.claude", "/Users/you/.local/bin/claude"]
 ```
 
-Start a **new** pane with Telegram `/new claude`. This mode uses local Rex with `--shell=none` and pins `CLAUDE_CONFIG_DIR` to the hook-installed `~/.claude` directory. It does not inherit account or provider environment variables from Rex or the shell. `/recreate` refuses default-shell and existing unproven panes, a changed launcher or profile, and transcripts outside the pinned project's Claude directory. Ordinary `launch = ["claude"]` and `/new cux` are unchanged. The `rex-tg new` CLI does not start `managed-direct` panes.
+Start a **new** pane with Telegram `/new claude`. This mode uses local Rex with `--shell=none` and pins `CLAUDE_CONFIG_DIR` to the hook-installed `~/.claude` directory. It does not inherit account or provider environment variables from Rex or the shell. `/recreate` refuses default-shell and existing unproven panes, a changed launcher or profile, and transcripts outside the pinned project's Claude directory. Ordinary `launch = ["claude"]` is unchanged. The `rex-tg new` CLI does not start `managed-direct` panes.
 
-Codex also has an explicit launch-only mode. It requires a separate, canonical CODEX_HOME directory and a trusted native Codex executable. Its `hooks.json` must already contain current rex-tg hooks; the current install command targets `~/.codex`, so preparing hooks in a different CODEX_HOME is an out-of-band step. The managed launcher uses local Rex with `--shell=none`, verifies the exact profile hooks and pins the native executable, and passes only an allowlisted environment with `CODEX_HOME` set to that directory. It starts Codex with `--no-daemon` so the private process does not use the shared background server. It does not inherit Codex/provider credential variables. It does not enable Codex `/recreate`; ordinary `launch = ["codex"]` remains unchanged.
+To opt in for cux, configure both native executables. This mode supports native cux 0.4.1, not the npm shim. Use the hook-installed Claude directory. Set `cux config set auto_resume false` and `cux config set auto_message ''` before launching a new pane with Telegram `/new cux`. Managed launch checks those settings in `~/.config/cux/config.json`; it does not change them. This prevents cux from replaying a prompt or adding a continuation message. cux still selects its account normally. Resume uses the same Claude UUID through cux, never plain Claude as a fallback. Without this setting, ordinary `/new cux` works as before but cannot be recreated.
+
+```toml
+[agents]
+cux_launch = ["managed-cux", "/Users/you/.claude", "/Users/you/.local/bin/cux", "/Users/you/.local/bin/claude"]
+```
+
+Codex also has an explicit managed launch mode. It requires a separate, canonical CODEX_HOME directory and a trusted native Codex executable. Its `hooks.json` must already contain current rex-tg hooks; the current install command targets `~/.codex`, so preparing hooks in a different CODEX_HOME is an out-of-band step. The managed launcher uses local Rex with `--shell=none`, verifies the exact profile hooks and pins the native executable, and passes only an allowlisted environment with `CODEX_HOME` set to that directory. It starts Codex with `--no-daemon` so the private process does not use the shared background server. It does not inherit Codex/provider credential variables. Codex `/recreate` verifies the exact native session with a fresh `/status` card, without starting a model turn. Ordinary `launch = ["codex"]` remains unchanged.
 
 ```toml
 [agents.codex]
@@ -355,7 +363,7 @@ In a linked topic, open the **Config** tab inside **📁 Project** to change the
 - While typing is paused, the panel says so. `/pause` and `/unpause` stay chat commands, so init data that leaked cannot undo a `/pause`. The panel starts no agent while typing is paused.
 - Each tap acts at most once. The page sends a random id with each action, and rex-tg keeps the ids for a day, so a request that the network repeats does nothing a second time. When rex-tg cannot say yet how an action ended (it was busy, or the action still runs), the panel says so. Tap again to ask: the page sends the same id, so the action does not run twice.
 - Signed panel reads accept owner init data up to 24 hours old; signed actions need data from the last hour. Close and reopen with `/rt` if it expires. A keyboard-key launch uses the current key and allowed tailnet login instead; it can run validated panel actions too. `/rekey` revokes the key.
-- It needs the Mini App.
+- It needs the Mini App. To open Panel and Board in a regular browser instead of Telegram's WebView, open the configured HTTPS Mini App address as `/app?k=<current keyboard key>&go=panel` while connected through Tailscale Serve. This is the existing key-authenticated Panel button route, not a separate public route: with the default `tailnet_only = true`, the request must come through Tailscale Serve and use a trusted Tailscale login, as described in [Who may open a page](#mini-app). The key is a bearer secret in the URL; do not share it, and use `/rekey` if it leaks. Panel actions remain validated and deduplicated.
 
 ### Files and photos
 

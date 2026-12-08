@@ -51,6 +51,8 @@ func TestRouteText(t *testing.T) {
 		{"topic help", "/help", true, cmd("help", "")},
 		{"topic queue", "/queue", true, cmd("queue", "")},
 		{"topic recreate", "/recreate", true, cmd("recreate", "")},
+		{"topic destroy", "/destroy confirm", true, cmd("destroy", "confirm")},
+		{"main destroy", "/destroy confirm", false, cmd(inbound.CmdTopicOnly, "destroy")},
 		{"topic double slash recreate", "//recreate", true, txt("/recreate")},
 		{"main queue", "/queue", false, cmd(inbound.CmdTopicOnly, "queue")},
 		{"main recreate", "/recreate", false, cmd(inbound.CmdTopicOnly, "recreate")},

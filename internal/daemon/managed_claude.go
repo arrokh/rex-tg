@@ -19,6 +19,17 @@ func (d *daemon) managedClaudeLaunch() (claude.ManagedLaunch, error) {
 	return claude.ResolveManagedLaunch(d.home, d.cfg.Input(agents.Claude).Launch)
 }
 
+func (d *daemon) managedClaudeProcessLaunch(name string) (claude.ManagedLaunch, error) {
+	if name == "cux" {
+		argv := d.cfg.Agents.CuxLaunch
+		if len(argv) == 0 || argv[0] != claude.ManagedCux {
+			return claude.ManagedLaunch{}, errors.New("agents.cux_launch must use the managed-cux selector")
+		}
+		return claude.ResolveManagedLaunch(d.home, argv)
+	}
+	return d.managedClaudeLaunch()
+}
+
 func localClaudeRex(who rex.Whoami) bool {
 	p := who.Principal
 	return p.Kind == "peer" && p.Transport == "unix" && p.UID != nil && *p.UID == os.Getuid() && who.HostID != "" && who.InstanceID != ""
@@ -84,7 +95,7 @@ func (d *daemon) managedClaudeProvenance(ctx context.Context, who rex.Whoami, se
 }
 
 func (d *daemon) managedClaudeResumePin(ctx context.Context, op recreateOperation) (claude.ManagedLaunch, keepOpenProvenance, bool) {
-	launch, err := d.managedClaudeLaunch()
+	launch, err := d.managedClaudeProcessLaunch(op.ProcessName)
 	if err != nil || op.Version != managedClaudeProvenanceVersion || launch.Fingerprint() != op.LauncherFingerprint ||
 		!launch.MatchesTranscript(op.CWD, op.NativeID, op.Transcript) {
 		return claude.ManagedLaunch{}, keepOpenProvenance{}, false
