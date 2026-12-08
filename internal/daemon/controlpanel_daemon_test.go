@@ -44,7 +44,7 @@ func miniControl(t *testing.T, e *env, addr, path string, body *miniapp.ControlA
 	return res.StatusCode
 }
 
-func TestControlPanelReconnectsWhenTelegramTopicWasDeleted(t *testing.T) {
+func TestControlPanelDoesNotReconnectWhenTelegramTopicWasDeleted(t *testing.T) {
 	addr := freeAddr(t)
 	e := newEnvSerial(t)
 	e.cfg.MiniApp.URL = "https://mac.example.ts.net:8443"
@@ -91,7 +91,6 @@ func TestControlPanelReconnectsWhenTelegramTopicWasDeleted(t *testing.T) {
 	if state.Agents[0].Topic == nil {
 		t.Fatal("first open did not link a topic")
 	}
-	oldThread := state.Agents[0].Topic.Thread
 	var telegramThread int64
 	for _, topic := range e.tg.Topics(chatID) {
 		if !topic.Deleted && !topic.Closed {
@@ -101,16 +100,20 @@ func TestControlPanelReconnectsWhenTelegramTopicWasDeleted(t *testing.T) {
 	if telegramThread == 0 {
 		t.Fatal("first Telegram topic is missing")
 	}
+	createCalls := len(e.tg.Calls("createForumTopic"))
 	e.tg.DeleteTopic(chatID, telegramThread)
 
 	second := open("0000000000000002")
-	if !second.OK || second.Link == "" || second.Link == first.Link {
-		t.Fatalf("reconnect: first %+v, second %+v", first, second)
+	if second.OK || second.Link != "" {
+		t.Fatalf("deleted-topic open should not reconnect: first %+v, second %+v", first, second)
 	}
 	state = miniapp.ControlState{}
 	miniControl(t, e, addr, base, nil, &state)
-	if state.Agents[0].Topic == nil || state.Agents[0].Topic.Thread == oldThread || state.Agents[0].Topic.Link != second.Link {
-		t.Fatalf("topic after reconnect: %+v", state.Agents[0].Topic)
+	if state.Agents[0].Topic != nil {
+		t.Fatalf("deleted topic was replaced: %+v", state.Agents[0].Topic)
+	}
+	if got := len(e.tg.Calls("createForumTopic")); got != createCalls {
+		t.Fatalf("verified deletion created a replacement: calls %d, want %d", got, createCalls)
 	}
 }
 

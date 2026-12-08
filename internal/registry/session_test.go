@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -8,6 +9,134 @@ import (
 	"rex-tg/internal/rex"
 	"rex-tg/internal/store"
 )
+
+func TestManagedRecreateResumeRequiresExactHookIdentity(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(100, cwdA))
+	path := e.writePi("p1", cwdA, e.at(0), e.at(0))
+	e.hook(agents.Pi, "session_start", "b1", e.at(1), map[string]any{
+		"reason": "startup", "session_file": path, "cwd": cwdA, "session_id": "p1",
+	})
+	original := e.conv(agents.Pi, "p1")
+	th := e.link(original)
+
+	// The original Pi exits; its offline topic is kept for the active recreate.
+	e.rx.setBlock(sess1, "b1", shellProc(777))
+	wantKinds(t, e.event(rex.ProcessChanged, "b1"), SessionStopped, TopicOffline)
+	e.reg.RequireRecreateResumeTarget(original.ID, RecreateResumeTarget{
+		Host: e.pane("b1").Host, Session: sess1, Block: "b2", OldBlock: "b1", OldPID: 100,
+		ThreadID: th.ID, ChatID: th.ChatID, MessageThreadID: th.MessageThreadID,
+	})
+	e.rx.setBlock(sess1, "b2", piProc(101, cwdA))
+
+	for i, tc := range []struct {
+		name, transcript, cwd, processCWD string
+	}{
+		{name: "different transcript", transcript: original.Transcript + ".other", cwd: cwdA, processCWD: cwdA},
+		{name: "different cwd", transcript: original.Transcript, cwd: cwdA + "-other", processCWD: cwdA},
+		{name: "missing cwd", transcript: original.Transcript, processCWD: cwdA},
+		{name: "foreground moved since previous hook", transcript: original.Transcript, cwd: cwdA, processCWD: cwdA + "-other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e.rx.setBlock(sess1, "b2", piProc(101, tc.processCWD))
+			ch := e.hook(agents.Pi, "session_start", "b2", e.at(float64(5+i)), map[string]any{
+				"hook_event_name": "session_start", "reason": "resume", "session_file": tc.transcript,
+				"cwd": tc.cwd, "session_id": original.NativeID,
+			})
+			if len(ch) != 0 {
+				t.Fatalf("mismatched hook changes = %v", kinds(ch))
+			}
+			got := e.conv(agents.Pi, original.NativeID)
+			if got.ID != original.ID || got.Transcript != original.Transcript || got.CWD != original.CWD {
+				t.Fatalf("mismatched hook changed original conversation: %+v", got)
+			}
+			if got := e.thread(th.ID); got.Status != store.ThreadOffline || got.CurrentConversationID != original.ID {
+				t.Fatalf("mismatched hook claimed original topic: %+v", got)
+			}
+			if got := e.pane("b2"); got.ConversationID != 0 {
+				t.Fatalf("mismatched hook occupied new pane with old conversation: %+v", got)
+			}
+		})
+	}
+
+	e.rx.setBlock(sess1, "b2", piProc(101, cwdA))
+	ch := e.hook(agents.Pi, "session_start", "b2", e.at(10), map[string]any{
+		"hook_event_name": "session_start", "reason": "resume", "session_file": original.Transcript,
+		"cwd": original.CWD, "session_id": original.NativeID,
+	})
+	wantKinds(t, ch, Resume, TopicLive)
+	if got := e.thread(th.ID); got.Status != store.ThreadLive || got.CurrentConversationID != original.ID {
+		t.Fatalf("exact resume did not reclaim its topic: %+v", got)
+	}
+	if got := e.pane("b2"); got.ConversationID != original.ID || got.Source != store.SourceHook {
+		t.Fatalf("exact resume pane = %+v", got)
+	}
+}
+
+func TestDeferredExactResumeHookKeepsOrderingAcrossAgentEnd(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(100, cwdA))
+	path := e.writePi("p1", cwdA, e.at(0), e.at(0))
+	e.hook(agents.Pi, "session_start", "b1", e.at(1), map[string]any{
+		"reason": "startup", "session_file": path, "cwd": cwdA, "session_id": "p1",
+	})
+	original := e.conv(agents.Pi, "p1")
+	th := e.link(original)
+	e.rx.setBlock(sess1, "b1", shellProc(777))
+	wantKinds(t, e.event(rex.ProcessChanged, "b1"), SessionStopped, TopicOffline)
+	target := RecreateResumeTarget{
+		Host: e.pane("b1").Host, Session: sess1, OldBlock: "b1", OldPID: 100,
+		ThreadID: th.ID, ChatID: th.ChatID, MessageThreadID: th.MessageThreadID,
+	}
+	e.reg.RequireRecreateResumeTarget(original.ID, target)
+	e.rx.setBlock(sess1, "b2", piProc(101, cwdA))
+	start := map[string]any{
+		"hook_event_name": "session_start", "reason": "resume", "session_file": original.Transcript,
+		"cwd": original.CWD, "session_id": original.NativeID,
+	}
+	if _, err := e.hookRaw(agents.Pi, "session_start", "b2", e.at(5), start); err == nil {
+		t.Fatal("start hook was not deferred before the replacement block was confirmed")
+	}
+	end := map[string]any{
+		"hook_event_name": "agent_end", "session_file": original.Transcript,
+		"cwd": original.CWD, "session_id": original.NativeID,
+	}
+	ch, err := e.hookRaw(agents.Pi, "agent_end", "b2", e.at(6), end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds(t, ch, StateChanged)
+
+	target.Block = "b2"
+	e.reg.RequireRecreateResumeTarget(original.ID, target)
+	ch = e.hook(agents.Pi, "session_start", "b2", e.at(5), start)
+	wantKinds(t, ch, Resume, TopicLive)
+	if got := e.thread(th.ID); got.Status != store.ThreadLive || got.CurrentConversationID != original.ID {
+		t.Fatalf("retry of the exact start hook did not reclaim its topic: %+v", got)
+	}
+}
+
+func TestManagedClaudeRecreateRejectsMissingTranscriptPath(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))
+	e.claudeHook("b1", "SessionStart", "c1", "startup", e.at(1))
+	original := e.conv(agents.Claude, "c1")
+	th := e.link(original)
+	e.rx.setBlock(sess1, "b1", shellProc(777))
+	wantKinds(t, e.event(rex.ProcessChanged, "b1"), SessionStopped, TopicOffline)
+	e.reg.RequireRecreateResumeTarget(original.ID, RecreateResumeTarget{
+		Host: e.pane("b1").Host, Session: sess1, Block: "b2", OldBlock: "b1", OldPID: 100,
+		ThreadID: th.ID, ChatID: th.ChatID, MessageThreadID: th.MessageThreadID,
+	})
+	e.rx.setBlock(sess1, "b2", claudeProc(101, cwdA))
+	ch := e.hook(agents.Claude, "SessionStart", "b2", e.at(5), map[string]any{
+		"source": "resume", "session_id": original.NativeID, "cwd": original.CWD,
+	})
+	wantKinds(t, ch)
+	if got := e.thread(th.ID); got.Status != store.ThreadOffline || e.pane("b2").ConversationID != 0 {
+		t.Fatalf("pathless hook adopted the managed session: %+v", got)
+	}
+}
 
 func TestClaudeSessionStartedWithTailStart(t *testing.T) {
 	e := newEnv(t)
@@ -75,6 +204,115 @@ func TestHookFindsMovedBlockWhenRexSessionIsMissing(t *testing.T) {
 	wantKinds(t, ch, SessionStopped, SessionStarted)
 	if got := e.pane("b1"); got.Session != movedSession || got.ConversationID != e.conv(agents.Pi, "p2").ID {
 		t.Fatalf("pane after moved-block hook = %+v", got)
+	}
+}
+
+func TestHookFindsMovedBlockWhenRexSessionIsStale(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(101, cwdA))
+	e.piHook("b1", "session_start", "p1", "startup", e.at(5))
+
+	const movedSession = "session:two"
+	e.rx.removeBlock(sess1, "b1")
+	e.rx.setBlock(movedSession, "b1", piProc(101, cwdA))
+	ch, err := e.reg.Hook(e.ctx, HookReport{
+		Runtime: agents.Pi, Event: "session_start", At: e.at(7), RexSession: sess1, RexBlock: "b1",
+		Payload: []byte(`{"hook_event_name":"session_start","reason":"resume","session_id":"p2","session_file":"/h/.pi/agent/sessions/x/p2.jsonl","cwd":"/w/proj"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds(t, ch, SessionStopped, SessionStarted)
+	if got := e.pane("b1"); got.Session != movedSession || got.ConversationID != e.conv(agents.Pi, "p2").ID {
+		t.Fatalf("pane after stale-session hook = %+v", got)
+	}
+}
+
+func TestHookDoesNotUseLegacyScanForNoResultOrAmbiguousBlock(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		second bool
+	}{
+		{name: "no result"},
+		{name: "reused ID is ambiguous", second: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.rx.setBlock(sess1, "b1", piProc(101, cwdA))
+			if tc.second {
+				e.rx.setBlock("session:two", "b1", piProc(102, cwdA))
+			} else {
+				e.rx.removeBlock(sess1, "b1")
+			}
+			ch, err := e.reg.Hook(e.ctx, HookReport{
+				Runtime: agents.Pi, Event: "session_start", At: e.at(5), RexBlock: "b1",
+				Payload: []byte(`{"hook_event_name":"session_start","reason":"startup","session_id":"p1","session_file":"/h/.pi/agent/sessions/x/p1.jsonl","cwd":"/w/proj"}`),
+			})
+			if err != nil || len(ch) != 0 {
+				t.Fatalf("hook = %v, %v", kinds(ch), err)
+			}
+			if e.rx.sessionCalls != 0 || e.rx.blockCalls != 0 {
+				t.Fatalf("unsupported fallback was used: sessions=%d blocks=%d", e.rx.sessionCalls, e.rx.blockCalls)
+			}
+			if _, ok, _ := e.st.PaneByBlock(e.ctx, "h", "b1"); ok {
+				t.Fatal("unresolved block was recorded")
+			}
+		})
+	}
+}
+
+func TestHookFailsClosedWhenStaleSessionBlockIsGone(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(101, cwdA))
+	e.piHook("b1", "session_start", "p1", "startup", e.at(5))
+	e.rx.removeBlock(sess1, "b1")
+	e.rx.sessionCalls, e.rx.blockCalls = 0, 0
+
+	ch, err := e.reg.Hook(e.ctx, HookReport{
+		Runtime: agents.Pi, Event: "session_start", At: e.at(6), RexSession: sess1, RexBlock: "b1",
+		Payload: []byte(`{"hook_event_name":"session_start","reason":"resume","session_id":"p2","session_file":"/h/.pi/agent/sessions/x/p2.jsonl","cwd":"/w/proj"}`),
+	})
+	if err != nil || len(ch) != 0 {
+		t.Fatalf("hook = %v, %v", kinds(ch), err)
+	}
+	if e.rx.sessionCalls != 0 || e.rx.blockCalls != 0 {
+		t.Fatalf("no-result response used legacy scan: sessions=%d blocks=%d", e.rx.sessionCalls, e.rx.blockCalls)
+	}
+	if got := e.pane("b1"); got.Session != sess1 || got.ConversationID != e.conv(agents.Pi, "p1").ID {
+		t.Fatalf("no-result hook changed the pane: %+v", got)
+	}
+}
+
+func TestHookDoesNotFallbackOnResolverError(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(101, cwdA))
+	e.rx.resolveErr = errors.New("permission denied")
+	_, err := e.reg.Hook(e.ctx, HookReport{
+		Runtime: agents.Pi, Event: "session_start", At: e.at(5), RexBlock: "b1",
+		Payload: []byte(`{"hook_event_name":"session_start","reason":"startup","session_id":"p1","session_file":"/h/.pi/agent/sessions/x/p1.jsonl","cwd":"/w/proj"}`),
+	})
+	if err == nil {
+		t.Fatal("resolver error was ignored")
+	}
+	if e.rx.sessionCalls != 0 || e.rx.blockCalls != 0 {
+		t.Fatalf("resolver error used legacy scan: sessions=%d blocks=%d", e.rx.sessionCalls, e.rx.blockCalls)
+	}
+}
+
+func TestHookUsesLegacyScanOnlyWhenResolverIsUnsupported(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(101, cwdA))
+	e.rx.resolveErr = rex.ErrBlockSessionResolverUnsupported
+	ch, err := e.reg.Hook(e.ctx, HookReport{
+		Runtime: agents.Pi, Event: "session_start", At: e.at(5), RexBlock: "b1",
+		Payload: []byte(`{"hook_event_name":"session_start","reason":"startup","session_id":"p1","session_file":"/h/.pi/agent/sessions/x/p1.jsonl","cwd":"/w/proj"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds(t, ch, SessionStarted)
+	if e.rx.sessionCalls == 0 || e.rx.blockCalls == 0 {
+		t.Fatalf("legacy exact scan did not run: sessions=%d blocks=%d", e.rx.sessionCalls, e.rx.blockCalls)
 	}
 }
 

@@ -2,12 +2,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"rex-tg/internal/format"
@@ -116,6 +118,7 @@ func (d *daemon) onChanges(chs []registry.Change) {
 		case registry.TopicOffline:
 			d.topicOffline(c)
 		case registry.TopicLive:
+			d.clearCompletedRecreateOnResume(c)
 			if d.topicTerminating(c.ThreadID) {
 				d.markTopicClosePending(c.ThreadID)
 				if _, err := d.st.SetThreadStatusIf(d.ctx, c.ThreadID, store.ThreadLive, store.ThreadOffline); err != nil {
@@ -223,12 +226,13 @@ const nameSyncInterval = 30 * time.Second
 // syncNames renames each topic whose pane name, session name, or state
 // changed.
 func (d *daemon) syncNames() {
-	threads, err := d.st.Threads(d.ctx)
+	threads, err := d.st.Threads(d.ctx, store.ThreadLive, store.ThreadOffline)
 	if err != nil {
 		return
 	}
+	d.verifyTopics(threads)
 	for _, th := range threads {
-		if th.Status == store.ThreadClosed || th.CurrentConversationID == 0 {
+		if th.CurrentConversationID == 0 {
 			continue
 		}
 		if conv, err := d.st.Conversation(d.ctx, th.CurrentConversationID); err == nil {
@@ -237,12 +241,66 @@ func (d *daemon) syncNames() {
 	}
 }
 
+const topicVerificationBatchSize = 10
+
+// verifyTopics checks a bounded, round-robin batch of open topics. The sender
+// gives these edits lower priority than answers and alerts, so verification
+// cannot monopolize normal traffic.
+func (d *daemon) verifyTopics(threads []store.Thread) {
+	if !d.topicVerifyBusy.CompareAndSwap(false, true) {
+		return
+	}
+	batch, cursor := topicVerificationBatch(threads, d.topicVerifyCursor, topicVerificationBatchSize)
+	if len(batch) == 0 {
+		d.topicVerifyBusy.Store(false)
+		return
+	}
+	d.topicVerifyCursor = cursor
+	d.spawn(func() {
+		defer d.topicVerifyBusy.Store(false)
+		for _, th := range batch {
+			if d.ctx.Err() != nil {
+				return
+			}
+			unlock := d.lockTopic(th.ID)
+			binding, ok := d.topicBinding(th.ID, th.CurrentConversationID)
+			if ok && d.checkTopic(binding.thread) == topicCheckDeleted {
+				d.detachDeletedTopic(binding)
+			}
+			unlock()
+		}
+	})
+}
+
+// topicVerificationBatch selects up to limit topics after cursor, wrapping to
+// the beginning. Threads are ordered by ID by the store.
+func topicVerificationBatch(threads []store.Thread, cursor int64, limit int) ([]store.Thread, int64) {
+	if len(threads) == 0 || limit <= 0 {
+		return nil, cursor
+	}
+	start := 0
+	for i, th := range threads {
+		if th.ID > cursor {
+			start = i
+			break
+		}
+	}
+	n := min(limit, len(threads))
+	batch := make([]store.Thread, 0, n)
+	for i := 0; i < n; i++ {
+		batch = append(batch, threads[(start+i)%len(threads)])
+	}
+	return batch, batch[len(batch)-1].ID
+}
+
 // rename gives a topic the name of its session and pane, when it changed.
 // The title may come from the transcript, so the work runs in a worker. The
 // new name is saved only once Telegram took it, so a rename that failed is
 // tried again at the next check (syncNames).
 func (d *daemon) rename(th store.Thread, conv store.Conversation) {
 	d.spawn(func() {
+		unlock := d.lockTopic(th.ID)
+		defer unlock()
 		// Another rename may have run since the caller read th: work from
 		// the stored state, so an older rename cannot undo a newer one.
 		if fresh, err := d.st.Thread(d.ctx, th.ID); err == nil {
@@ -454,8 +512,11 @@ func (d *daemon) syncTab(th store.Thread, conv store.Conversation) {
 // topicOffline records the end of an agent session, posts a final notice,
 // then closes the Telegram topic while keeping its history.
 func (d *daemon) topicOffline(c registry.Change) {
-	th, err := d.st.Thread(d.ctx, c.ThreadID)
-	if err != nil || th.Status == store.ThreadClosed {
+	th, _, current, err := d.st.CurrentTopicConversation(d.ctx, c.ThreadID, c.ConversationID)
+	if err != nil || !current || th.Status != store.ThreadOffline {
+		return // a delayed stop must not close a topic that has since resumed or changed owners
+	}
+	if d.preserveExpectedRecreateExit(c) {
 		return
 	}
 	if _, loaded := d.terminatingTopics.LoadOrStore(th.ID, &topicTermination{}); loaded {
@@ -511,6 +572,9 @@ func (d *daemon) closeRestoredOfflineTopics() {
 	for _, th := range targets {
 		if d.ctx.Err() != nil {
 			return
+		}
+		if d.preserveRestoredOfflineRecreateTopic(th) {
+			continue
 		}
 		d.terminatingTopics.Store(th.ID, &topicTermination{})
 		d.markTopicClosePending(th.ID)
@@ -666,17 +730,57 @@ func (d *daemon) openTopic(paneID, replyThread int64, answer func(text string, a
 			return
 		}
 		conv := *v.Conversation
+		lockID := conv.ThreadID
+		if v.Thread != nil && v.Thread.Status != store.ThreadClosed {
+			lockID = v.Thread.ID
+		}
+		unlock := d.lockTopic(lockID)
+		defer unlock()
+		if lockID > 0 {
+			deleted, err := d.topicDeletionConfirmed(lockID)
+			if err != nil || deleted {
+				answer("That topic was deleted. rex-tg will not make a replacement for this pane.", true)
+				return
+			}
+		}
 		title := d.convTitle(conv)
 		name := topicName(v.Pane.Label, conv.Runtime, conv.CWD, title)
-		var gone int64 // a topic that the user deleted: closed once the new one exists
+		var gone int64 // an ambiguous topic error: replace it only after validation
+		var binding topicBinding
 		if v.Thread != nil && v.Thread.Status != store.ThreadClosed {
 			th := *v.Thread
-			if d.topicExists(th, statusName(th, name)) {
+			var ok bool
+			binding, ok = d.topicBinding(th.ID, conv.ID)
+			if !ok {
+				answer("That topic's agent changed. Refresh /agents and try again.", true)
+				return
+			}
+			switch d.checkTopic(th) {
+			case topicCheckPresent:
+				if name != th.Name {
+					d.rename(th, conv)
+				}
+				answer("", false)
+				d.say(chat, replyThread, "↗ "+format.Escape(noAutoLink(name)), linkMarkup("Open topic", d.topicLink(th.MessageThreadID)))
+				return
+			case topicCheckDeleted:
+				if d.detachDeletedTopic(binding) {
+					answer("That Telegram topic was deleted. rex-tg will not make a replacement.", true)
+				} else {
+					answer("That Telegram topic was deleted. No replacement was made because its local link could not be safely detached.", true)
+				}
+				return
+			case topicCheckThreadGone:
+				gone = th.ID
+			default:
 				answer("", false)
 				d.say(chat, replyThread, "↗ "+format.Escape(noAutoLink(name)), linkMarkup("Open topic", d.topicLink(th.MessageThreadID)))
 				return
 			}
-			gone = th.ID // the pane and the session still exist: make a new topic
+		}
+		if gone != 0 && !d.topicBindingCurrent(binding) {
+			answer("That topic's agent changed. Refresh /agents and try again.", true)
+			return
 		}
 		var ft telegram.ForumTopic
 		err = d.snd.Call(sender.PriorityAlert, func(ctx context.Context, tg *telegram.Client) error {
@@ -701,9 +805,14 @@ func (d *daemon) openTopic(paneID, replyThread int64, answer func(text string, a
 			return
 		}
 		if gone != 0 {
-			// Both events go through the main loop in this order, so the old
-			// topic is closed before the session is linked to the new one.
-			d.emit(evSender{sender.Event{Kind: sender.ThreadGone, ThreadID: gone}})
+			// Close the old link before the new one claims this conversation.
+			done := make(chan struct{})
+			d.emit(evCloseTopicLink{threadID: gone, convID: conv.ID, done: done})
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return
+			}
 		}
 		ready := make(chan bool, 1)
 		d.emit(evTopicCreated{chatID: chat, threadID: ft.MessageThreadID, name: name, convID: conv.ID, title: title, ready: ready})
@@ -721,30 +830,170 @@ func (d *daemon) openTopic(paneID, replyThread int64, answer func(text string, a
 	})
 }
 
-// topicExists checks that a topic is still there, because Telegram does not
-// report a topic that the user deleted. It sets the topic's name, which also
-// keeps the name current: Telegram answers TOPIC_NOT_MODIFIED for the same
-// name and "message thread not found" for a deleted topic. Any other answer,
-// such as no answer in time, counts as "still there".
-func (d *daemon) topicExists(th store.Thread, name string) bool {
-	err := d.snd.Call(sender.PriorityAlert, func(ctx context.Context, tg *telegram.Client) error {
-		return tg.EditForumTopic(ctx, th.ChatID, th.MessageThreadID, name)
-	})
-	switch telegram.Classify(err) {
-	case telegram.ClassThreadNotFound:
-		return false
-	case telegram.ClassNone, telegram.ClassNotModified:
-		if name != th.Name {
-			if err := d.st.SetThreadName(d.ctx, th.ID, name); err != nil {
-				d.log.Warn("rename topic", "err", err)
-			}
-		}
-	default:
-		d.log.Warn("check topic", "thread", th.ID, "err", err)
+type topicCheck int
+
+const (
+	topicCheckUnknown topicCheck = iota
+	topicCheckPresent
+	topicCheckThreadGone
+	topicCheckDeleted
+)
+
+// checkTopic verifies one stored topic with a non-message edit using its exact
+// saved name and IDs. The shared thread-not-found class is not deletion proof.
+func (d *daemon) checkTopic(th store.Thread) topicCheck {
+	if th.ID <= 0 || th.ChatID == 0 || th.MessageThreadID <= 0 || th.Name == "" {
+		return topicCheckUnknown
 	}
+	err := d.editTopic(th, th.Name)
+	if verifiedTopicDeletionResponse(err) {
+		return topicCheckDeleted
+	}
+	switch telegram.Classify(err) {
+	case telegram.ClassNone, telegram.ClassNotModified:
+		return topicCheckPresent
+	case telegram.ClassThreadNotFound:
+		return topicCheckThreadGone
+	default:
+		if err != nil && d.ctx.Err() == nil {
+			d.log.Warn("check topic", "thread", th.ID, "err", err)
+		}
+		return topicCheckUnknown
+	}
+}
+
+type topicBinding struct {
+	thread  store.Thread
+	conv    store.Conversation
+	pane    store.Pane
+	hasPane bool
+}
+
+func (d *daemon) lockTopic(threadID int64) func() {
+	if threadID <= 0 {
+		return func() {}
+	}
+	d.topicLockMu.Lock()
+	if d.topicLocks == nil {
+		d.topicLocks = make(map[int64]*sync.Mutex)
+	}
+	lock := d.topicLocks[threadID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		d.topicLocks[threadID] = lock
+	}
+	d.topicLockMu.Unlock()
+	lock.Lock()
+	return lock.Unlock
+}
+
+func (d *daemon) topicBinding(threadID, convID int64) (topicBinding, bool) {
+	th, conv, ok, err := d.st.CurrentTopicConversation(d.ctx, threadID, convID)
+	if err != nil || !ok || conv.ThreadID != threadID {
+		return topicBinding{}, false
+	}
+	b := topicBinding{thread: th, conv: conv}
+	pane, found, err := d.st.PaneByConversation(d.ctx, convID)
+	if err != nil {
+		return topicBinding{}, false
+	}
+	if found {
+		b.pane, b.hasPane = pane, true
+	}
+	return b, true
+}
+
+func (d *daemon) topicConversationCurrent(b topicBinding) bool {
+	th, conv, ok, err := d.st.CurrentTopicConversation(d.ctx, b.thread.ID, b.conv.ID)
+	return err == nil && ok && th.ChatID == b.thread.ChatID && th.MessageThreadID == b.thread.MessageThreadID &&
+		conv.ThreadID == b.conv.ThreadID && conv.NativeID == b.conv.NativeID && conv.Runtime == b.conv.Runtime &&
+		conv.Transcript == b.conv.Transcript
+}
+
+func (d *daemon) topicBindingCurrent(b topicBinding) bool {
+	if !d.topicConversationCurrent(b) {
+		return false
+	}
+	if !b.hasPane {
+		return true
+	}
+	p, found, err := d.st.PaneByConversation(d.ctx, b.conv.ID)
+	return err == nil && found && p.ID == b.pane.ID && p.Host == b.pane.Host && p.Session == b.pane.Session &&
+		p.Block == b.pane.Block && p.ConversationID == b.pane.ConversationID && p.PID == b.pane.PID &&
+		p.ProcessName == b.pane.ProcessName && p.GoneAt.IsZero()
+}
+
+func topicDeletionKey(threadID int64) string {
+	return fmt.Sprintf("verified_topic_deletion:%d", threadID)
+}
+
+const topicDeletionMarker = "confirmed; pane preserved because Rex block close lacks an atomic pane-occupant guard"
+
+func (d *daemon) topicDeletionConfirmed(threadID int64) (bool, error) {
+	if threadID <= 0 {
+		return false, nil
+	}
+	_, ok, err := d.st.Get(d.ctx, topicDeletionKey(threadID))
+	return ok, err
+}
+
+func verifiedTopicDeletionResponse(err error) bool {
+	var api *telegram.APIError
+	if !errors.As(err, &api) || api.Method != "editForumTopic" || api.Code != 400 {
+		return false
+	}
+	description := strings.ToLower(strings.TrimSpace(api.Description))
+	description = strings.TrimSpace(strings.TrimPrefix(description, "bad request:"))
+	return description == "topic_deleted" || description == "message thread not found"
+}
+
+// detachDeletedTopic records Telegram's confirmed deletion and detaches only
+// the still-current local link. Rex block close has no atomic occupant guard,
+// so the linked pane is deliberately left open.
+func (d *daemon) detachDeletedTopic(b topicBinding) bool {
+	if !d.topicConversationCurrent(b) {
+		return false
+	}
+	key := topicDeletionKey(b.thread.ID)
+	_, recorded, err := d.st.Get(d.ctx, key)
+	if err != nil {
+		d.log.Warn("record deleted topic", "thread", b.thread.ID, "err", err)
+		return false
+	}
+	if !recorded {
+		if err := d.st.Set(d.ctx, key, topicDeletionMarker); err != nil {
+			d.log.Warn("record deleted topic", "thread", b.thread.ID, "err", err)
+			return false
+		}
+		d.log.Warn("compatibility blocker: Rex block close has no atomic pane-occupant guard; preserving pane for deleted Telegram topic", "thread", b.thread.ID)
+	}
+	if !d.topicConversationCurrent(b) {
+		return false
+	}
+	d.emit(evCloseTopicLink{threadID: b.thread.ID, convID: b.conv.ID})
 	return true
 }
 
+func (d *daemon) resolveThreadGone(threadID int64) {
+	unlock := d.lockTopic(threadID)
+	defer unlock()
+	th, err := d.st.Thread(d.ctx, threadID)
+	if err != nil || th.Status == store.ThreadClosed {
+		return
+	}
+	binding, ok := d.topicBinding(threadID, th.CurrentConversationID)
+	if !ok {
+		return
+	}
+	switch d.checkTopic(binding.thread) {
+	case topicCheckDeleted:
+		d.detachDeletedTopic(binding)
+	case topicCheckThreadGone:
+		d.emit(evCloseTopicLink{threadID: threadID, convID: binding.conv.ID})
+	}
+}
+
+// linkMarkup formats an inline link to a Telegram topic.
 func linkMarkup(label, url string) *telegram.InlineKeyboardMarkup {
 	return &telegram.InlineKeyboardMarkup{InlineKeyboard: [][]telegram.InlineKeyboardButton{{{Text: "↗ " + label, URL: url}}}}
 }

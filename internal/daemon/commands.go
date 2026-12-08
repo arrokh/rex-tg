@@ -39,8 +39,10 @@ const (
 		"/mute, /unmute - answers without or with sound\n" +
 		"/rename &lt;name&gt; - rename this topic, its Rex pane and its tab; /rename auto names them after the session again\n" +
 		"/unlink - stop mirroring this session\n" +
+		"/destroy confirm - delete this Telegram topic and its messages; leave the Rex pane open\n" +
 		"/queue - see waiting messages and send the eligible FIFO prefix now\n" +
 		"/last - post the newest answer held from the Mac, once\n" +
+		"/recreate - gracefully restart an idle, managed Pi, Claude Code, cux, or Codex session in a new tab, keeping its topic and history\n" +
 		"/bookmark or /b - save the message you are replying to\n" +
 		"/bookmarks - open saved messages\n" +
 		"/attach - choose an unattached Rex agent for this topic\n" +
@@ -406,6 +408,10 @@ func (d *daemon) topicCommand(u telegram.Update, m *telegram.Message, th store.T
 		d.resend(th, upd, r.Args)
 	case "queue":
 		d.queueCommand(th)
+	case "recreate":
+		d.recreateCommand(th, upd, r.Args)
+	case "destroy":
+		d.destroyCommand(th, upd, r.Args)
 	case "last":
 		if r.Args != "" {
 			reply("last", "Usage: /last")
@@ -594,6 +600,12 @@ func (d *daemon) keysCommand(th store.Thread, upd int64, keys []string, piVim bo
 			d.replyTopic(th, tag, "⛔ Not sent: "+format.Escape(reason)+".")
 			return
 		}
+		unlock, err := d.beginPaneInput(d.ctx, pane.Session, pane.Block)
+		if err != nil {
+			d.replyTopic(th, tag, "⛔ Not sent: "+format.Escape(err.Error())+".")
+			return
+		}
+		defer unlock()
 		check := func() error { return d.deliveryCheck(d.ctx, th.ID, pane) }
 		if piVim {
 			_, err := d.settlePiVimChecked(d.ctx, pane, vimNormal, check)

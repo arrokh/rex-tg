@@ -19,6 +19,7 @@ type rule struct {
 	Stderr    string   `json:"stderr"`
 	Exit      int      `json:"exit"`
 	DelayMS   int      `json:"delay_ms"`
+	HoldFile  string   `json:"hold_file"`
 	EchoStdin bool     `json:"echo_stdin"`
 }
 
@@ -60,7 +61,6 @@ func main() {
 	}
 	args := os.Args[1:]
 	stripped := stripGlobals(args)
-
 	var sc scenario
 	if b, err := os.ReadFile(filepath.Join(dir, "scenario.json")); err == nil {
 		_ = json.Unmarshal(b, &sc)
@@ -109,6 +109,9 @@ func main() {
 	r := sc.Rules[best]
 	if r.DelayMS > 0 {
 		waitOrExitWhenOrphaned(time.Duration(r.DelayMS) * time.Millisecond)
+	}
+	if r.HoldFile != "" {
+		waitForRelease(r.HoldFile)
 	}
 	out := r.Stdout
 	if _, err := os.Stat(filepath.Join(dir, "follow-windows")); err == nil && r.Exit == 0 && len(stripped) >= 2 && stripped[0] == "window" {
@@ -173,6 +176,18 @@ func waitOrExitWhenOrphaned(d time.Duration) {
 			os.Exit(0)
 		}
 		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
+	}
+}
+
+func waitForRelease(path string) {
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if os.Getppid() == 1 {
+			os.Exit(0)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

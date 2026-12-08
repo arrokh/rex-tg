@@ -286,6 +286,68 @@ func TestForumTopics(t *testing.T) {
 	}
 }
 
+func TestDeleteForumTopic(t *testing.T) {
+	s, c := setup(t)
+	ctx := context.Background()
+	topic, err := c.CreateForumTopic(ctx, chat, "delete me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := send(t, c, topic.MessageThreadID, "inside topic")
+
+	if err := c.DeleteForumTopic(ctx, chat, topic.MessageThreadID+1); telegram.Classify(err) != telegram.ClassThreadNotFound {
+		t.Fatalf("delete missing topic: %v", err)
+	}
+	if got := s.Topics(chat)[0]; got.Deleted {
+		t.Fatalf("missing-topic refusal changed topic: %+v", got)
+	}
+	if got := s.Messages(chat)[0]; got.Deleted {
+		t.Fatalf("missing-topic refusal changed message: %+v", got)
+	}
+
+	if err := c.DeleteForumTopic(ctx, chat, topic.MessageThreadID); err != nil {
+		t.Fatal(err)
+	}
+	calls := s.Calls("deleteForumTopic")
+	if len(calls) != 2 {
+		t.Fatalf("deleteForumTopic calls = %d", len(calls))
+	}
+	p := calls[1].Params
+	if len(p) != 2 || p["chat_id"] != float64(chat) || p["message_thread_id"] != float64(topic.MessageThreadID) {
+		t.Fatalf("deleteForumTopic params = %v", p)
+	}
+	if got := s.Topics(chat)[0]; !got.Deleted {
+		t.Fatalf("topic was not deleted: %+v", got)
+	}
+	messages := s.Messages(chat)
+	if len(messages) != 1 || messages[0].ID != msg.MessageID || !messages[0].Deleted {
+		t.Fatalf("topic messages = %+v", messages)
+	}
+	if err := c.DeleteForumTopic(ctx, chat, topic.MessageThreadID); telegram.Classify(err) != telegram.ClassThreadNotFound {
+		t.Fatalf("delete already-deleted topic: %v", err)
+	}
+}
+
+func TestDeleteForumTopicLostAnswer(t *testing.T) {
+	s, c := setup(t)
+	topic, err := c.CreateForumTopic(context.Background(), chat, "lost answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.LoseAnswerNext("deleteForumTopic", 1)
+	err = c.DeleteForumTopic(context.Background(), chat, topic.MessageThreadID)
+	var unknown *telegram.UnknownOutcomeError
+	if !errors.As(err, &unknown) || unknown.Method != "deleteForumTopic" || telegram.Classify(err) != telegram.ClassUnknownOutcome {
+		t.Fatalf("lost answer = %v", err)
+	}
+	if calls := s.Calls("deleteForumTopic"); len(calls) != 1 {
+		t.Fatalf("deleteForumTopic calls after lost answer = %d", len(calls))
+	}
+	if got := s.Topics(chat)[0]; !got.Deleted {
+		t.Fatalf("lost-answer delete did not take effect: %+v", got)
+	}
+}
+
 func TestParseEntities(t *testing.T) {
 	s, c := setup(t)
 	ctx := context.Background()

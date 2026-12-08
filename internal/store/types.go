@@ -26,9 +26,10 @@ const (
 
 // Pane occupant sources.
 const (
-	SourceHook  = "hook"
-	SourceScan  = "scan"
-	SourceGuess = "guess"
+	SourceHook           = "hook"
+	SourceScan           = "scan"
+	SourceGuess          = "guess"
+	SourceVerifiedStatus = "verified-status"
 )
 
 // Outbox and outbox-part states. Parts use all but OutboxSkipped.

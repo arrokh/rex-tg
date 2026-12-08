@@ -572,6 +572,17 @@
   function backToPanel() {
     if (history.length > 1) { history.back(); } else if (tg && tg.close) { tg.close(); }
   }
+  function backToBoard() {
+    if (history.length > 1) { history.back(); return; }
+    try {
+      var saved = JSON.parse(sessionStorage.getItem("rex-tg.panel.board-return") || "null");
+      if (saved && typeof saved.url === "string" && saved.url.charAt(0) === "/" && saved.url.indexOf("//") !== 0) {
+        location.href = saved.url;
+        return;
+      }
+    } catch (e) { /* no stored return path */ }
+    backToPanel();
+  }
   function closeMiniApp() {
     if (tg && tg.close) { tg.close(); }
   }
@@ -1660,7 +1671,7 @@
 
     var state = null, asked = 0, timer = null;
     var tab = load("rex-tg.panel.tab");
-    if (tab !== "new" && tab !== "topics") { tab = "agents"; }
+    if (tab !== "new" && tab !== "topics" && tab !== "board") { tab = "agents"; }
     var scrollAt = {}; // the scroll position of each tab
     var group = load("rex-tg.panel.group") || "none";
     if (["none", "state", "folder", "session"].indexOf(group) < 0) { group = "none"; }
@@ -1670,6 +1681,10 @@
     var pulse = null; // the pane of a new agent to show
     var cards = {}; // by pane: { sig, el }
     var sheet = null, newPanel = null;
+    var boardFilter = load("rex-tg.panel.board-filter") || "all";
+    var boardFilterCleanup = null, boardFilterLoad = null;
+    var boardCards = Object.create(null);
+    var boardNoticeText = "";
 
     // --- the sticky head: paused banner, tabs, state filters ---
     var head = el("div", "ctl-head");
@@ -1681,12 +1696,13 @@
     seg.setAttribute("aria-label", "Panel");
     var tabAgents = button("Agents", "", "");
     var tabTopics = button("Topics", "", "");
+    var tabBoard = button("Board", "", "");
     var tabNew = button("New agent", "", "");
     var count = el("span", "cnt", "");
     var tcount = el("span", "cnt", "");
     tabAgents.appendChild(count);
     tabTopics.appendChild(tcount);
-    [tabAgents, tabTopics, tabNew].forEach(function (b) { b.setAttribute("role", "tab"); seg.appendChild(b); });
+    [tabAgents, tabTopics, tabBoard, tabNew].forEach(function (b) { b.setAttribute("role", "tab"); seg.appendChild(b); });
     var chipsRow = el("div", "schips");
     chipsRow.setAttribute("role", "group");
     chipsRow.setAttribute("aria-label", "Filter by state");
@@ -1700,10 +1716,14 @@
     errBar.setAttribute("role", "alert");
     var agentsView = el("div", "view-agents");
     var topicsView = el("div", "view-topics");
+    var boardView = el("section", "view-board");
+    boardView.hidden = true;
+    boardView.setAttribute("aria-label", "Agent Board");
     var newView = el("div", "view-new");
     page.appendChild(errBar);
     page.appendChild(agentsView);
     page.appendChild(topicsView);
+    page.appendChild(boardView);
     page.appendChild(newView);
 
     // --- the Agents tab: tools, then the list ---
@@ -1752,6 +1772,255 @@
       syncExpandAll();
     });
 
+    // --- the Board tab: one linked session in one Rex-state column ---
+    var boardHead = el("div", "board-head");
+    boardHead.appendChild(el("h2", "board-title", "Agent Board"));
+    boardHead.appendChild(el("p", "board-subtitle", "Open Annotate for a linked session. The Board refreshes while this panel is visible."));
+    var boardFilterLabel = el("h3", "board-filter-label", "Filter by status");
+    var boardFilterRoot = el("div", "board-filter");
+    var boardNotice = el("div", "board-message", "");
+    boardNotice.hidden = true;
+    boardNotice.setAttribute("role", "alert");
+    boardNotice.setAttribute("aria-live", "assertive");
+    var boardGrid = el("div", "board-grid");
+    var boardEmpty = el("div", "empty");
+    boardEmpty.hidden = true;
+    var boardFoot = el("div", "foot", "");
+    boardView.appendChild(boardHead);
+    boardView.appendChild(boardFilterLabel);
+    boardView.appendChild(boardFilterRoot);
+    boardView.appendChild(boardNotice);
+    boardView.appendChild(boardGrid);
+    boardView.appendChild(boardEmpty);
+    boardView.appendChild(boardFoot);
+    var boardFilterOptions = [
+      { value: "all", label: "All" },
+      { value: "working", label: "Working" },
+      { value: "blocked", label: "Blocked" },
+      { value: "idle", label: "Idle" },
+      { value: "done", label: "Done" },
+      { value: "error", label: "Error" },
+      { value: "unknown", label: "Unknown" },
+      { value: "empty", label: "No state" }
+    ];
+    if (!boardFilterOptions.some(function (option) { return option.value === boardFilter; })) { boardFilter = "all"; }
+    var boardGroupOrder = ["working", "blocked", "idle", "done", "error", "unknown", "empty"];
+    var boardGroupLabel = {
+      working: "Working", blocked: "Blocked", idle: "Idle", done: "Done", error: "Error",
+      unknown: "Unknown", empty: "State unavailable"
+    };
+    var boardStateValues = ["working", "blocked", "idle", "done", "error"];
+    var boardFilterPath = "board-filter-1.49.0.js";
+    function setBoardNotice(message) {
+      boardNoticeText = message || "";
+      boardNotice.textContent = boardNoticeText;
+      boardNotice.hidden = !boardNoticeText;
+    }
+    function mountBoardFilter() {
+      if (boardFilterCleanup || !window.RexBoardFilter) { return; }
+      if (boardNoticeText === "The status filter could not be loaded. Reopen the Board to try again.") { setBoardNotice(""); }
+      boardFilterCleanup = window.RexBoardFilter.mount(boardFilterRoot, boardFilterLabel, {
+        id: "rex-board-status-filter",
+        value: boardFilter,
+        items: boardFilterOptions,
+        onChange: function (value) {
+          if (boardFilterOptions.some(function (option) { return option.value === value; })) {
+            boardFilter = value;
+            save("rex-tg.panel.board-filter", value === "all" ? null : value);
+            drawBoard();
+          }
+        }
+      });
+    }
+    function loadBoardFilter() {
+      if (window.RexBoardFilter) { mountBoardFilter(); return; }
+      if (boardFilterLoad) { return; }
+      boardFilterLoad = new Promise(function (resolve, reject) {
+        var script = document.createElement("script");
+        script.src = boardFilterPath;
+        script.async = true;
+        script.onload = function () {
+          if (window.RexBoardFilter && typeof window.RexBoardFilter.mount === "function") { resolve(); }
+          else { reject(new Error("filter SDK unavailable")); }
+        };
+        script.onerror = function () { reject(new Error("filter SDK unavailable")); };
+        document.head.appendChild(script);
+      }).then(function () {
+        mountBoardFilter();
+      }).catch(function () {
+        boardFilterLoad = null;
+        setBoardNotice("The status filter could not be loaded. Reopen the Board to try again.");
+      });
+    }
+    function exactBoardID(value) {
+      if (typeof value === "string") { return /^[1-9][0-9]*$/.test(value) ? value : ""; }
+      if (typeof value === "number" && isFinite(value) && Math.floor(value) === value && value > 0 && value <= 9007199254740991) {
+        return String(value);
+      }
+      return "";
+    }
+    function boardPair(agent) {
+      var topic = agent && agent.topic;
+      if (!topic) { return null; }
+      var thread = exactBoardID(topic.thread), conv = exactBoardID(topic.conv);
+      return thread && conv ? { key: thread + ":" + conv, thread: thread, conv: conv } : null;
+    }
+    function boardAgents() {
+      var found = [], seen = Object.create(null);
+      (state && state.agents || []).forEach(function (agent) {
+        var pair = boardPair(agent);
+        if (!pair || seen[pair.key]) { return; }
+        seen[pair.key] = true;
+        found.push(agent);
+      });
+      return found;
+    }
+    function boardStatus(agent) {
+      var raw = typeof agent.rexState === "string" ? agent.rexState : "";
+      if (raw === "") { return "empty"; }
+      return boardStateValues.indexOf(raw) >= 0 ? raw : "unknown";
+    }
+    function boardStatusText(agent) {
+      var raw = typeof agent.rexState === "string" ? agent.rexState : "";
+      if (raw === "") { return "State unavailable"; }
+      if (raw === "unknown") { return "Unknown"; }
+      if (boardStateValues.indexOf(raw) >= 0) { return raw.charAt(0).toUpperCase() + raw.slice(1); }
+      return "Unrecognized: " + raw;
+    }
+    function boardTitle(agent) {
+      return (agent.topic && agent.topic.name) || agent.title || "Topic " + exactBoardID(agent.topic.thread);
+    }
+    function pendingBoardReturn() {
+      try { return JSON.parse(sessionStorage.getItem("rex-tg.panel.board-return") || "null"); } catch (e) { return null; }
+    }
+    function boardCard(agent, pair) {
+      var status = boardStatus(agent), titleText = boardTitle(agent);
+      var signature = JSON.stringify([pair.thread, pair.conv, titleText, agent.title, agent.agent, agent.folder, agent.rexState]);
+      var old = boardCards[pair.key];
+      if (old && old.el.getAttribute("aria-busy") === "true") {
+        if (!pendingBoardReturn()) { return old.el; }
+        old.el.removeAttribute("aria-busy");
+        old.el.removeAttribute("aria-disabled");
+      }
+      if (old && old.signature === signature) { return old.el; }
+      var card = button("", "board-card board-tone-" + status);
+      card.id = "board-session-" + pair.thread + "-" + pair.conv;
+      card.setAttribute("data-board-pair", pair.key);
+      card.setAttribute("data-board-thread", pair.thread);
+      card.setAttribute("data-board-conv", pair.conv);
+      card.setAttribute("data-board-status", status);
+      card.setAttribute("aria-label", "Annotate " + titleText + "; " + (agent.agent || "agent unavailable") + "; " + (agent.folder || "folder unavailable") + "; " + boardStatusText(agent));
+      card.appendChild(el("span", "board-card-name", titleText));
+      if (agent.title && agent.title !== titleText) { card.appendChild(el("span", "board-card-title", agent.title)); }
+      var meta = el("span", "board-card-meta");
+      meta.appendChild(el("span", "board-card-agent", agent.agent || "Agent unavailable"));
+      card.appendChild(meta);
+      card.appendChild(el("span", "board-card-folder", agent.folder || "Folder unavailable"));
+      card.appendChild(el("span", "board-card-state", boardStatusText(agent)));
+      card.addEventListener("click", function () { launchBoardCard(agent, pair, card); });
+      boardCards[pair.key] = { signature: signature, el: card };
+      return card;
+    }
+    function drawBoard() {
+      if (!state) { return; }
+      var focusPair = "";
+      if (boardView.contains(document.activeElement)) { focusPair = document.activeElement.getAttribute("data-board-pair") || ""; }
+      var linked = boardAgents();
+      var seen = Object.create(null), groups = Object.create(null);
+      boardGroupOrder.forEach(function (key) { groups[key] = []; });
+      linked.forEach(function (agent) {
+        var pair = boardPair(agent), status = boardStatus(agent);
+        seen[pair.key] = true;
+        if (boardFilter === "all" || boardFilter === status) { groups[status].push({ agent: agent, pair: pair }); }
+      });
+      Object.keys(boardCards).forEach(function (key) { if (!seen[key]) { delete boardCards[key]; } });
+      boardGrid.textContent = "";
+      var visible = 0;
+      boardGroupOrder.forEach(function (key) {
+        var rows = groups[key];
+        if (!rows.length) { return; }
+        visible += rows.length;
+        var column = el("section", "board-column");
+        column.setAttribute("aria-label", boardGroupLabel[key] + ", " + rows.length + " sessions");
+        var h = el("div", "board-column-head board-tone-" + key);
+        h.appendChild(el("i", "board-tone-dot", ""));
+        h.appendChild(el("h3", "board-column-title", boardGroupLabel[key]));
+        h.appendChild(el("span", "board-column-count", String(rows.length)));
+        var cardsList = el("div", "board-cards");
+        rows.forEach(function (row) { cardsList.appendChild(boardCard(row.agent, row.pair)); });
+        column.appendChild(h);
+        column.appendChild(cardsList);
+        boardGrid.appendChild(column);
+      });
+      boardEmpty.textContent = "";
+      boardEmpty.hidden = linked.length > 0 && visible > 0;
+      boardGrid.hidden = visible === 0;
+      if (!linked.length) {
+        boardEmpty.appendChild(el("div", "eico", "◌"));
+        boardEmpty.appendChild(el("div", "etitle", "No linked sessions"));
+        boardEmpty.appendChild(el("div", "ehint", "A session appears here when its Telegram topic is linked."));
+      } else if (!visible) {
+        boardEmpty.appendChild(el("div", "etitle", "No sessions match this status."));
+        boardEmpty.appendChild(el("div", "ehint", "Choose All to show every linked session."));
+      }
+      boardFoot.textContent = "Updated " + (state.at || "") + " · " + linked.length + " linked sessions";
+      if (focusPair && boardCards[focusPair] && boardGrid.contains(boardCards[focusPair].el)) {
+        try { boardCards[focusPair].el.focus({ preventScroll: true }); } catch (e) { /* card moved or disappeared */ }
+      }
+    }
+    function boardReturnURL() {
+      var query = new URLSearchParams();
+      if (id) { query.set("p", id); }
+      if (params.get("from") === "kb") { query.set("from", "kb"); }
+      return location.pathname + "?" + query.toString() + location.hash;
+    }
+    function saveBoardReturn(pair) {
+      try {
+        sessionStorage.setItem("rex-tg.panel.board-return", JSON.stringify({
+          thread: pair.thread, conv: pair.conv, pair: pair.key, scrollY: window.scrollY, url: boardReturnURL()
+        }));
+      } catch (e) { /* browser history still returns to the Board */ }
+    }
+    function restoreBoardReturn() {
+      if (tab !== "board") { return; }
+      var record = pendingBoardReturn();
+      if (!record) { return; }
+      try { sessionStorage.removeItem("rex-tg.panel.board-return"); } catch (e2) { /* restored on this render only */ }
+      var pair = boardPair({ topic: { thread: record.thread, conv: record.conv } });
+      var y = typeof record.scrollY === "number" && isFinite(record.scrollY) ? Math.max(0, record.scrollY) : 0;
+      window.requestAnimationFrame(function () {
+        window.scrollTo(0, y);
+        var target = pair && boardCards[pair.key] && boardCards[pair.key].el;
+        if (target && boardGrid.contains(target)) {
+          target.removeAttribute("aria-busy");
+          target.removeAttribute("aria-disabled");
+          try { target.focus({ preventScroll: true }); } catch (e3) { /* focus is best-effort */ }
+        }
+      });
+    }
+    function launchBoardCard(agent, pair, card) {
+      if (card.getAttribute("aria-busy") === "true") { return; }
+      card.setAttribute("aria-busy", "true");
+      card.setAttribute("aria-disabled", "true");
+      api("api/launch?go=annotate&t=" + encodeURIComponent(pair.thread) + "&conv=" + encodeURIComponent(pair.conv))
+        .then(function (result) {
+          if (!result.page) { throw new Error("No Annotate page was returned."); }
+          setBoardNotice("");
+          saveBoardReturn(pair);
+          location.href = appURL({ p: result.page, from: "board" });
+        })
+        .catch(function (e) {
+          card.removeAttribute("aria-busy");
+          card.removeAttribute("aria-disabled");
+          if (e && e.status === 409) {
+            setBoardNotice("This card is out of date. Its session link changed, so Annotate was not opened. The Board has refreshed; choose the current session card.");
+            refresh();
+            return;
+          }
+          setBoardNotice("Annotate could not be opened. Refresh the Board and try again.");
+        });
+    }
+
     function syncExpandAll() {
       var shown = visible();
       var anyClosed = shown.some(function (a) { return !open[a.pane]; });
@@ -1760,7 +2029,7 @@
     }
 
     // --- tabs and the Telegram buttons ---
-    var tabBtns = [[tabAgents, "agents"], [tabTopics, "topics"], [tabNew, "new"]];
+    var tabBtns = [[tabAgents, "agents"], [tabTopics, "topics"], [tabBoard, "board"], [tabNew, "new"]];
     function setTab(t) {
       if (t !== tab) { scrollAt[tab] = window.scrollY; }
       var changed = t !== tab;
@@ -1768,6 +2037,7 @@
       save("rex-tg.panel.tab", t === "agents" ? null : t);
       agentsView.hidden = t !== "agents";
       topicsView.hidden = t !== "topics";
+      boardView.hidden = t !== "board";
       newView.hidden = t !== "new";
       chipsRow.hidden = t !== "agents" || !state || !state.agents.length;
       tabBtns.forEach(function (p) {
@@ -1776,6 +2046,7 @@
         p[0].tabIndex = p[1] === t ? 0 : -1;
       });
       if (t === "new" && newPanel) { newPanel.shown(); }
+      if (t === "board") { loadBoardFilter(); }
       document.body.classList.toggle("on-new", t === "new");
       syncBack();
       if (changed) { window.scrollTo(0, scrollAt[t] || 0); }
@@ -1797,7 +2068,7 @@
       var f = null;
       if (sheet) { f = function () { sheet.close(); }; }
       else if (tab === "new") { f = newPanel && newPanel.canUp() ? newPanel.up : function () { setTab("agents"); }; }
-      else if (tab === "topics") { f = function () { setTab("agents"); }; }
+      else if (tab === "topics" || tab === "board") { f = function () { setTab("agents"); }; }
       setBack(f);
     }
 
@@ -2645,6 +2916,7 @@
       drawHead();
       drawAgents();
       drawTopics();
+      drawBoard();
       if (!newPanel) { newPanel = buildNew(); setTab(tab); }
       newPanel.update();
     }
@@ -2659,6 +2931,7 @@
           state.agents = s.agents || [];
           errBar.hidden = true;
           render();
+          restoreBoardReturn();
         })
         .catch(function (e) {
           if (mine !== asked) { return; }
@@ -4337,7 +4610,14 @@
       canOpenExternalBookmarks = p.can_open_external_bookmarks === true;
       canOpenExternalAnswer = p.can_open_external_answer === true;
       var from = params.get("from");
-      if (p.kind !== "control" && from === "panel") {
+      if (p.kind !== "control" && from === "board") {
+        rootBack = backToBoard;
+        var boardBack = el("button", "backlink", "‹ Back to Board");
+        boardBack.type = "button";
+        boardBack.setAttribute("aria-label", "Back to the Board");
+        boardBack.addEventListener("click", backToBoard);
+        title.parentNode.insertBefore(boardBack, title);
+      } else if (p.kind !== "control" && from === "panel") {
         rootBack = backToPanel;
         var back = el("button", "backlink", "‹ Panel");
         back.type = "button";

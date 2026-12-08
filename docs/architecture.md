@@ -133,6 +133,7 @@ The source-chat Open link waits for successful linkage and a durable intro. Back
 - A new conversation in the same pane may take over the existing topic. Old conversations remain history.
 - A resumed conversation may attach to its existing topic in a new pane while that topic is still open.
 - An agent exit or gone pane waits for the turn and any in-flight paste, then tries to close its Telegram topic after queued answers. It closes the local binding even if Telegram's call fails. This does not stop a Rex pane or session; Telegram history stays.
+- Owner-issued `/recreate` is an exception for managed Pi and explicitly opted-in, shell-free Claude Code. Claude uses the same pinned hook-installed profile and native executable on both starts. It records the exact old process and topic before one exit attempt and preserves the topic only for the matching expected exit. It starts one tab in the same Rex session with the exact Pi transcript path or Claude native ID. A hook must report the same session and transcript with a new PID. Unknown outcomes and daemon startup never trigger a retry or launch.
 - `/unlink` and a Telegram-side topic deletion close only the local binding. Telegram can delete a topic without notifying the bot; a failed send/rename or a validated Open action detects this and reconciles state.
 - Startup question buttons retain the process that displayed the question, so another instance of the same runtime cannot inherit an old answer button.
 
@@ -424,7 +425,7 @@ Requires `[miniapp] url` and HTTPS via Tailscale Serve. Keep the listener on loo
 
 | Page / feature | Behavior |
 | --- | --- |
-| Control panel | Agents, Topics, and New agent tabs; search, state filters, grouping, open topics, rename, unlink, and clean up stopped topics. |
+| Control panel | Agents, Topics, Board, and New agent tabs; search, state filters, grouping, open topics, rename, unlink, and clean up stopped topics. Board groups linked sessions by Rex state, keeps Idle distinct from Done, and opens Annotate for the exact topic/session binding. |
 | Folder explorer | Starts in your home folder; shows folders, optional hidden entries, pinned/recent folders, and repository badges. Forget one/all recent folders without deleting files. |
 | Live screen | Read-only terminal colors, refresh while visible, pause, fit width, and scroll-to-bottom controls. It sends no input. |
 | File browser | Read-only folder tree; redacted text/Markdown and supported image/video previews. HTML/video/PDF browser links require the owner's Tailscale identity; PDFs open externally as `application/pdf` with byte-range support. Path containment, ignored-file filtering, and credential-name filtering apply. |
@@ -552,6 +553,7 @@ An unlinked Threaded Mode topic acts as the main chat. These commands also work 
 | `/rename <name>` | Rename topic, Rex pane, and eligible tab; the response reports what succeeded. |
 | `/rename auto` | Clear manual naming and resume automatic naming. |
 | `/queue` | Show the linked topic’s waiting messages and offer Send now for the eligible messages at the front of the queue. |
+| `/recreate` | Restart an idle, managed Pi or direct Claude Code session in a new tab, preserving the exact session and Telegram topic. Unknown outcomes are not retried. |
 | `/unlink` | Stop mirroring the topic and cancel queued/in-flight work where possible. Leaves Telegram history; does not close the agent's pane. |
 
 #### Sending commands to the agent

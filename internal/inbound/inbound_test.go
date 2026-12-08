@@ -50,7 +50,12 @@ func TestRouteText(t *testing.T) {
 		{"topic double slash new", "//new", true, txt("/new")},
 		{"topic help", "/help", true, cmd("help", "")},
 		{"topic queue", "/queue", true, cmd("queue", "")},
+		{"topic recreate", "/recreate", true, cmd("recreate", "")},
+		{"topic destroy", "/destroy confirm", true, cmd("destroy", "confirm")},
+		{"main destroy", "/destroy confirm", false, cmd(inbound.CmdTopicOnly, "destroy")},
+		{"topic double slash recreate", "//recreate", true, txt("/recreate")},
 		{"main queue", "/queue", false, cmd(inbound.CmdTopicOnly, "queue")},
+		{"main recreate", "/recreate", false, cmd(inbound.CmdTopicOnly, "recreate")},
 		{"topic pause", "/pause", true, cmd("pause", "")},
 		{"main command", "/agents", false, cmd("agents", "")},
 		{"main attach command", "/attach", false, cmd("attach", "")},
@@ -105,7 +110,7 @@ func TestRouteTextButtons(t *testing.T) {
 }
 
 func TestRouteTextAllCommands(t *testing.T) {
-	for _, c := range []string{"info", "screen", "files", "changes", "approve", "deny", "esc", "interrupt", "key", "force", "mode", "verbose", "reasoning", "resend", "unlink", "mute", "unmute", "queue", "last", "bookmark", "b", "bookmarks", "help"} {
+	for _, c := range []string{"info", "screen", "files", "changes", "approve", "deny", "esc", "interrupt", "key", "force", "mode", "verbose", "reasoning", "resend", "unlink", "mute", "unmute", "queue", "last", "recreate", "bookmark", "b", "bookmarks", "help"} {
 		if r := inbound.RouteText("/"+c, true, "b"); r.Kind != inbound.RouteCommand || r.Command != c {
 			t.Errorf("topic /%s: %+v", c, r)
 		}

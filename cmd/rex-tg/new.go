@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"rex-tg/internal/agents/claude"
+	"rex-tg/internal/agents/codex"
 	"rex-tg/internal/config"
 	"rex-tg/internal/daemon"
 	"rex-tg/internal/rex"
@@ -196,8 +198,14 @@ func newCommand(name string, cfg config.Config, home string) ([]string, error) {
 		command = cfg.Agents.Pi.Launch
 	case "claude":
 		command = cfg.Agents.Claude.Launch
+		if len(command) != 0 && command[0] == claude.ManagedDirect {
+			return nil, errors.New("managed-direct Claude starts only with Telegram /new claude")
+		}
 	case "codex":
 		command = cfg.Agents.Codex.Launch
+		if len(command) != 0 && command[0] == codex.ManagedDirect {
+			return nil, errors.New("managed-direct Codex starts only with Telegram /new codex")
+		}
 	case "cux":
 		if !daemon.HasProgram(home, "cux") {
 			return nil, errors.New("cux was not found on PATH or in ~/.local/bin")

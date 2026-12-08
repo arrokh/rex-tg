@@ -2,6 +2,7 @@ package miniapp
 
 import (
 	"encoding/json"
+	"errors"
 	"html"
 	"io"
 	"net/http"
@@ -65,6 +66,33 @@ func (s *Server) launchPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"This button is not known."}`, http.StatusBadRequest)
 		return
 	}
+	if q.Has("conv") {
+		if view != ViewAnnotate {
+			http.Error(w, `{"error":"This button is not known."}`, http.StatusBadRequest)
+			return
+		}
+		thread, threadOK := positiveLaunchID(q, "t")
+		conv, convOK := positiveLaunchID(q, "conv")
+		if !threadOK || !convOK {
+			http.Error(w, `{"error":"This button is not known."}`, http.StatusBadRequest)
+			return
+		}
+		exact, ok := s.launch.(ExactAnnotateLauncher)
+		if !ok {
+			http.Error(w, `{"error":"Could not verify this session. Try again."}`, http.StatusServiceUnavailable)
+			return
+		}
+		result, err := exact.LaunchAnnotateExact(r.Context(), thread, conv)
+		switch {
+		case errors.Is(err, ErrStaleAnnotateBinding):
+			http.Error(w, `{"error":"This session changed. Refresh the Board."}`, http.StatusConflict)
+		case err != nil:
+			http.Error(w, `{"error":"Could not verify this session. Try again."}`, http.StatusServiceUnavailable)
+		default:
+			_ = json.NewEncoder(w).Encode(result)
+		}
+		return
+	}
 	var thread int64
 	if t := q.Get("t"); t != "" {
 		n, err := strconv.ParseInt(t, 10, 64)
@@ -75,6 +103,20 @@ func (s *Server) launchPage(w http.ResponseWriter, r *http.Request) {
 		thread = n
 	}
 	_ = json.NewEncoder(w).Encode(s.launch.Launch(r.Context(), view, thread))
+}
+
+func positiveLaunchID(q url.Values, name string) (int64, bool) {
+	values, ok := q[name]
+	if !ok || len(values) != 1 || values[0] == "" {
+		return 0, false
+	}
+	for _, digit := range values[0] {
+		if digit < '0' || digit > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(values[0], 10, 64)
+	return n, err == nil && n > 0
 }
 
 // annotateList answers the answers of an Annotate page.

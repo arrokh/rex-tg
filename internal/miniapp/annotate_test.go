@@ -13,16 +13,26 @@ import (
 )
 
 type fakeLauncher struct {
-	view   string
-	thread int64
+	view       string
+	thread     int64
+	conv       int64
+	calls      int
+	exactCalls int
 }
 
 func (f *fakeLauncher) Launch(_ context.Context, view string, thread int64) LaunchResult {
+	f.calls++
 	f.view, f.thread = view, thread
 	if thread == 0 && view != ViewPanel {
 		return LaunchResult{Pick: []TopicPick{{Thread: 7, Name: "api", Live: true}}}
 	}
 	return LaunchResult{Page: "an1"}
+}
+
+func (f *fakeLauncher) LaunchAnnotateExact(_ context.Context, thread, conv int64) (LaunchResult, error) {
+	f.exactCalls++
+	f.thread, f.conv = thread, conv
+	return LaunchResult{Page: "an1"}, nil
 }
 
 type fakeAnnotations struct {
@@ -212,6 +222,24 @@ func TestLaunch(t *testing.T) {
 	}
 	if code, body := c.do("GET", "/api/launch?go=annotate", key, ""); code != http.StatusOK || len(body["pick"].([]any)) != 1 {
 		t.Fatalf("no topic: %d %v", code, body)
+	}
+	exactCalls := fl.exactCalls
+	if code, body := c.do("GET", "/api/launch?go=annotate&t=7&conv=5", key, ""); code != http.StatusOK || body["page"] != "an1" || fl.exactCalls != exactCalls+1 || fl.thread != 7 || fl.conv != 5 {
+		t.Fatalf("exact Annotate pair: %d %v %+v", code, body, fl)
+	}
+	genericCalls, exactCalls := fl.calls, fl.exactCalls
+	for _, q := range []string{
+		"go=annotate&conv=5", "go=annotate&t=0&conv=5", "go=annotate&t=7&conv=0",
+		"go=annotate&t=7&conv=no", "go=annotate&t=7&conv=",
+		"go=annotate&t=7&conv=+5", "go=annotate&t=7&conv=5&conv=6",
+		"go=annotate&t=7&t=8&conv=5", "go=screen&t=7&conv=5",
+	} {
+		if code, body := c.do("GET", "/api/launch?"+q, key, ""); code != http.StatusBadRequest {
+			t.Errorf("invalid exact launch %s: %d %v", q, code, body)
+		}
+	}
+	if fl.calls != genericCalls || fl.exactCalls != exactCalls {
+		t.Errorf("invalid exact launches fell back: generic %d->%d exact %d->%d", genericCalls, fl.calls, exactCalls, fl.exactCalls)
 	}
 	for _, q := range []string{"go=wipe", "go=screen&t=x", "go=screen&t=-1"} {
 		if code, _ := c.do("GET", "/api/launch?"+q, key, ""); code != http.StatusBadRequest {

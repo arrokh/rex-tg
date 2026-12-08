@@ -72,6 +72,74 @@ func TestSessionsAndBlocks(t *testing.T) {
 	}
 }
 
+func TestResolveBlockSession(t *testing.T) {
+	c, f := newClient(t)
+	f.On([]string{"api", "call", "target.resolve"}, `{"results":[{"query":"block:0123","status":"resolved","target":{"kind":"session","session_id":"session:a","label":"work"}}]}`, 0)
+	got, err := c.ResolveBlockSession(context.Background(), "block:0123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (rex.BlockSessionResolution{Status: rex.BlockSessionResolved, SessionID: "session:a"}); got != want {
+		t.Fatalf("resolution = %+v, want %+v", got, want)
+	}
+	calls := f.Calls()
+	if len(calls) != 1 || !reflect.DeepEqual(calls[0].Args, []string{"--autostart=false", "api", "call", "target.resolve", "-"}) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].Stdin != `{"kinds":["session"],"queries":["block:0123"]}` {
+		t.Fatalf("request = %q", calls[0].Stdin)
+	}
+}
+
+func TestResolveBlockSessionNoResultAndAmbiguous(t *testing.T) {
+	for _, status := range []rex.BlockSessionStatus{rex.BlockSessionNotFound, rex.BlockSessionAmbiguous} {
+		t.Run(string(status), func(t *testing.T) {
+			c, f := newClient(t)
+			f.On([]string{"api", "call", "target.resolve"}, `{"results":[{"query":"block:0123","status":"`+string(status)+`"}]}`, 0)
+			got, err := c.ResolveBlockSession(context.Background(), "block:0123")
+			if err != nil || got != (rex.BlockSessionResolution{Status: status}) {
+				t.Fatalf("resolution = %+v, err = %v", got, err)
+			}
+		})
+	}
+}
+
+func TestResolveBlockSessionFailsClosed(t *testing.T) {
+	t.Run("malformed ID is not queried", func(t *testing.T) {
+		c, f := newClient(t)
+		got, err := c.ResolveBlockSession(context.Background(), "shell")
+		if err != nil || got != (rex.BlockSessionResolution{Status: rex.BlockSessionNotFound}) {
+			t.Fatalf("resolution = %+v, err = %v", got, err)
+		}
+		if len(f.Calls()) != 0 {
+			t.Fatalf("malformed ID made Rex calls: %+v", f.Calls())
+		}
+	})
+	t.Run("malformed response", func(t *testing.T) {
+		c, f := newClient(t)
+		f.On([]string{"api", "call", "target.resolve"}, `{"results":[{"query":"shell","status":"resolved","target":{"kind":"session","session_id":"session:a"}}]}`, 0)
+		if _, err := c.ResolveBlockSession(context.Background(), "block:0123"); err == nil {
+			t.Fatal("accepted a response for a different query")
+		}
+	})
+}
+
+func TestResolveBlockSessionUnsupportedIsSpecific(t *testing.T) {
+	c, f := newClient(t)
+	f.OnError([]string{"api", "call", "target.resolve"}, `Error: stream response "control-1" failed: netapi: no handler for method "target.resolve" (status=404 code=method_not_found)`, 3)
+	_, err := c.ResolveBlockSession(context.Background(), "block:0123")
+	if !errors.Is(err, rex.ErrBlockSessionResolverUnsupported) {
+		t.Fatalf("err = %v", err)
+	}
+
+	c, f = newClient(t)
+	f.OnError([]string{"api", "call", "target.resolve"}, "permission denied", 3)
+	_, err = c.ResolveBlockSession(context.Background(), "block:0123")
+	if errors.Is(err, rex.ErrBlockSessionResolverUnsupported) || err == nil {
+		t.Fatalf("authorization failure classified as unsupported: %v", err)
+	}
+}
+
 func TestProcess(t *testing.T) {
 	c, f := newClient(t)
 	f.On([]string{"block", "call"}, `{"last_exit":null,"child":{"pid":2,"user_id":0,"user":"root","name":"login","path":"/usr/bin/login"},"foreground":{"pid":3,"user_id":501,"user":"u","name":"node","path":"/bin/node","invoked_path":"/bin/node","argv0":"pi","cwd":"/work"},"ancestors":[{"pid":4,"name":"zsh","argv0":"-zsh","cwd":"/work"}],"home":"/h"}`, 0)

@@ -489,10 +489,11 @@ func (d *daemon) answerAlertAs(alertID int64, idx int, tapped int64, outcome str
 	if al.TGMessageID == 0 {
 		al.TGMessageID = tapped
 	}
-	pane, lines, ok := d.alertReady(ctx, th, al, respond)
-	if !ok {
+	pane, lines, unlock := d.alertReady(ctx, th, al, respond)
+	if unlock == nil {
 		return false
 	}
+	defer unlock()
 	opt := al.Options[idx]
 	switch {
 	case len(opt.Keys) == 1 && opt.Keys[0] == nextKey:
@@ -562,18 +563,37 @@ func (d *daemon) answerAlertAs(alertID int64, idx int, tapped int64, outcome str
 
 // alertReady checks, before a key, that the alert's prompt is still on the
 // screen and that every safety check passes (a worker). A stale alert is
-// closed, and a newer prompt gets its own.
-func (d *daemon) alertReady(ctx context.Context, th store.Thread, al store.Alert, respond func(string, bool)) (store.Pane, []string, bool) {
+// closed, and a newer prompt gets its own. On success the caller must keep
+// the input lock until it has finished pressing keys.
+func (d *daemon) alertReady(ctx context.Context, th store.Thread, al store.Alert, respond func(string, bool)) (store.Pane, []string, func()) {
 	// Under the claim, read the alert again: an answer that just finished
 	// (a second reply, a second tap) must find it answered.
 	if now, err := d.st.Alert(ctx, al.ID); err != nil || now.State != store.AlertOpen {
 		respond("This prompt is gone.", true)
-		return store.Pane{}, nil, false
+		return store.Pane{}, nil, nil
 	}
 	f, pane, err := d.facts(ctx, th)
 	if err != nil {
 		respond("Could not read the pane: Rex is not reachable.", true)
-		return pane, nil, false
+		return pane, nil, nil
+	}
+	var unlock func()
+	ready := false
+	if f.PaneExists {
+		unlock, err = d.beginPaneInput(ctx, pane.Session, pane.Block)
+		if err != nil {
+			respond("Not sent: "+err.Error()+".", true)
+			return pane, nil, nil
+		}
+		defer func() {
+			if !ready {
+				unlock()
+			}
+		}()
+		if err := d.deliveryCheck(ctx, th.ID, pane); err != nil {
+			respond("Not sent: "+err.Error()+".", true)
+			return pane, nil, nil
+		}
 	}
 	// The alert is open, and the pane must still report its prompt: a
 	// screen that only looks like one (a numbered list in the agent's
@@ -584,7 +604,7 @@ func (d *daemon) alertReady(ctx context.Context, th store.Thread, al store.Alert
 		screen, err := d.rx.Capture(ctx, pane.Session, pane.Block)
 		if err != nil {
 			respond("Could not read the screen.", true)
-			return pane, nil, false
+			return pane, nil, nil
 		}
 		lines = lastLines(screen, alertLines)
 		f.AlertMatches = alertHash(lines) == al.ScreenHash
@@ -595,12 +615,13 @@ func (d *daemon) alertReady(ctx context.Context, th store.Thread, al store.Alert
 			d.finishAlert(th.ChatID, al.TGMessageID, al.ID, "↻ The prompt changed")
 			respond("This prompt is gone.", true)
 			d.emit(evAlertStale{th.ID}) // a newer prompt may show now
-			return pane, nil, false
+			return pane, nil, nil
 		}
 		respond("⛔ Not sent: "+reason+".", true)
-		return pane, nil, false
+		return pane, nil, nil
 	}
-	return pane, lines, true
+	ready = true
+	return pane, lines, unlock
 }
 
 // refreshAlert shows a question again after a box was ticked (a worker): it

@@ -186,6 +186,36 @@ CREATE INDEX bookmark_chat_order ON bookmark (chat_id, id DESC);
 CREATE INDEX bookmark_chat_topic_order ON bookmark (chat_id, message_thread_id, id DESC);
 `
 
+// schemaV8 permits the narrowly verified Codex status adoption source.
+const schemaV8 = `
+CREATE TABLE pane_new (
+  id                   INTEGER PRIMARY KEY,
+  rex_host             TEXT NOT NULL,
+  rex_block            TEXT NOT NULL,
+  rex_session          TEXT NOT NULL,
+  label                TEXT,
+  conversation_id      INTEGER REFERENCES conversation (id),
+  last_conversation_id INTEGER REFERENCES conversation (id),
+  pid                  INTEGER,
+  process_name         TEXT,
+  source               TEXT CHECK (source IN ('hook', 'scan', 'guess', 'verified-status')),
+  state                TEXT,
+  state_kind           TEXT,
+  state_at             INTEGER,
+  busy_until           INTEGER,
+  seen_at              INTEGER NOT NULL,
+  gone_at              INTEGER,
+  UNIQUE (rex_host, rex_block)
+) STRICT;
+INSERT INTO pane_new (id, rex_host, rex_block, rex_session, label, conversation_id, last_conversation_id,
+  pid, process_name, source, state, state_kind, state_at, busy_until, seen_at, gone_at)
+  SELECT id, rex_host, rex_block, rex_session, label, conversation_id, last_conversation_id,
+    pid, process_name, source, state, state_kind, state_at, busy_until, seen_at, gone_at FROM pane;
+DROP TABLE pane;
+ALTER TABLE pane_new RENAME TO pane;
+CREATE UNIQUE INDEX pane_conversation ON pane (conversation_id) WHERE conversation_id IS NOT NULL;
+`
+
 // migrations is the numbered list of schema steps. Append only.
 var migrations = []migration{
 	{version: 1, sql: schemaV1},
@@ -195,6 +225,7 @@ var migrations = []migration{
 	{version: 5, sql: schemaV5},
 	{version: 6, sql: schemaV6},
 	{version: 7, sql: schemaV7},
+	{version: 8, sql: schemaV8},
 }
 
 // Store is an open database.
@@ -460,6 +491,16 @@ func (s *Store) Set(ctx context.Context, key, value string) error {
 		return fmt.Errorf("store: set %q: %w", key, err)
 	}
 	return nil
+}
+
+// InsertKey stores an immutable value only if its key is not already present.
+func (s *Store) InsertKey(ctx context.Context, key, value string) (bool, error) {
+	r, err := s.db.ExecContext(ctx, `INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING`, key, value)
+	if err != nil {
+		return false, fmt.Errorf("store: insert key %q: %w", key, err)
+	}
+	n, err := r.RowsAffected()
+	return n == 1, err
 }
 
 // Delete removes a small value. A missing key is not an error.

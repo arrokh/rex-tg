@@ -101,6 +101,7 @@ type Config struct {
 		CodexNames     []string     `toml:"codex_names"`
 		Pi             RuntimeInput `toml:"pi"`
 		Claude         RuntimeInput `toml:"claude"`
+		CuxLaunch      []string     `toml:"cux_launch"`
 		Codex          RuntimeInput `toml:"codex"`
 	} `toml:"agents"`
 	Display struct {

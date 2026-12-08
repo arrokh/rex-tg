@@ -129,11 +129,44 @@ Common commands and settings:
 | `/mute`, `/unmute` | Answers arrive without or with sound. |
 | `/at <time or delay> <text>`, `/at`, `/at cancel <n>` | Sends text to the agent later, lists the schedules, or removes one. See [`/at`](#at). |
 | `/rename <name>`, `/rename auto` | Renames the topic, its Rex pane, and its Rex tab. `/rename auto` names them after the session again. |
-| `/unlink` | Closes the topic in rex-tg. |
+| `/recreate` | Restarts an idle, managed Pi, Claude Code, cux, or Codex session in a new tab. It resumes the exact session and keeps the same topic and history. See [Recreate](#recreate). |
+| `/unlink` | Stops mirroring. The Telegram topic and its messages stay as history. |
+| `/destroy confirm` | Permanently deletes the linked Telegram topic and its messages. The bot needs permission to delete topics. The Rex pane stays open. |
 | `/attach` | Lists resolved Rex agents with no open topic. Choose one to attach it to this existing Telegram topic. A live topic must be unlinked first. |
 | `/annotate` | Says that ✍️ Annotate opens from its button under the message box. |
 | `/rekey` | Makes a new key for the buttons under the message box; the old buttons stop working. |
 | `/help` | Lists the commands and brings the buttons back. |
+
+### Recreate
+
+Start Pi with `/new pi`. Older and externally started panes are refused because rex-tg cannot prove they stay open after exit. cux and Codex are not supported.
+
+Claude Code requires an explicit opt-in. Install current Claude hooks with `rex-tg install --only claude`, then set the following in the config and restart the daemon. Use your actual absolute paths and a trusted native Claude executable, not a script or wrapper.
+
+```toml
+[agents.claude]
+launch = ["managed-direct", "/Users/you/.claude", "/Users/you/.local/bin/claude"]
+```
+
+Start a **new** pane with Telegram `/new claude`. This mode uses local Rex with `--shell=none` and pins `CLAUDE_CONFIG_DIR` to the hook-installed `~/.claude` directory. It does not inherit account or provider environment variables from Rex or the shell. `/recreate` refuses default-shell and existing unproven panes, a changed launcher or profile, and transcripts outside the pinned project's Claude directory. Ordinary `launch = ["claude"]` is unchanged. The `rex-tg new` CLI does not start `managed-direct` panes.
+
+To opt in for cux, configure both native executables. This mode supports native cux 0.4.1, not the npm shim. Use the hook-installed Claude directory. Set `cux config set auto_resume false` and `cux config set auto_message ''` before launching a new pane with Telegram `/new cux`. Managed launch checks those settings in `~/.config/cux/config.json`; it does not change them. This prevents cux from replaying a prompt or adding a continuation message. cux still selects its account normally. Resume uses the same Claude UUID through cux, never plain Claude as a fallback. Without this setting, ordinary `/new cux` works as before but cannot be recreated.
+
+```toml
+[agents]
+cux_launch = ["managed-cux", "/Users/you/.claude", "/Users/you/.local/bin/cux", "/Users/you/.local/bin/claude"]
+```
+
+Codex also has an explicit managed launch mode. It requires a separate, canonical CODEX_HOME directory and a trusted native Codex executable. Its `hooks.json` must already contain current rex-tg hooks; the current install command targets `~/.codex`, so preparing hooks in a different CODEX_HOME is an out-of-band step. The managed launcher uses local Rex with `--shell=none`, verifies the exact profile hooks and pins the native executable, and passes only an allowlisted environment with `CODEX_HOME` set to that directory. It starts Codex with `--no-daemon` so the private process does not use the shared background server. It does not inherit Codex/provider credential variables. Codex `/recreate` verifies the exact native session with a fresh `/status` card, without starting a model turn. Ordinary `launch = ["codex"]` remains unchanged.
+
+```toml
+[agents.codex]
+launch = ["managed-direct", "/Users/you/.config/rex-tg/codex-profile", "/absolute/path/to/native/codex"]
+```
+
+Start a **new** pane with Telegram `/new codex`. The configured profile cannot be the default `~/.codex`, and both the profile and executable must resolve to canonical paths. `rex-tg doctor` checks the selected profile and executable. The `rex-tg new` CLI does not start `managed-direct` panes.
+
+Run `/recreate` in the agent's topic when its input is empty and idle. The bot refuses open prompts, queued messages, unknown screens, stale processes, and deleted or unverified topics. An uncertain exit or launch is never repeated. Inspect the original pane, the new tab if present, and `/agents` before acting. If a Claude Code `/exit` paste may still be in the original editor, rex-tg holds Telegram input and keys for that pane, even after a daemon restart. Clear the draft in Rex and leave the editor empty to allow pending input to continue.
 
 ### Buttons under the message box
 
@@ -180,7 +213,7 @@ Save any message by replying to it with `/bookmark` or `/b`, in the main chat or
 
 - `/agents` lists the agents: the ones that wait for you first, then working, then idle, each with how long it has been in that state, such as `waiting for you · 12m`. `💻 on the Mac` marks a session in use on the Mac.
 - The newest `/agents` list updates by itself when an agent's state changes. Pin it to see all agents at a glance. Older lists do not change.
-- Tap an agent in the list: if the session already has a topic, you get a link to it. If you deleted that topic, a new one is made for the same session.
+- Tap an agent in the list: if the session already has a topic, you get a link to it. If Telegram reports the topic deleted, rex-tg confirms that independently, detaches the local link, and does not make a replacement topic. The Rex pane stays open: Rex's `rex block close --help` has no atomic guard for the expected pane occupant, so closing it is a compatibility blocker. `TOPIC_CLOSED`, invalid IDs, and uncertain results do not authorize a pane close.
 - In an unlinked, offline, or locally closed Telegram topic, `/attach` lists resolved Rex sessions that have no open topic. Tap one to link it to this same Telegram topic; rex-tg posts a link card and backfills recent answers. It does not create a new Telegram topic or type into the agent. A live topic must be unlinked first. An agent already serving another open topic is not offered. A closed topic's unsent old-session output is discarded; if a message is already in flight, wait for it to finish and try again. The link card carries the reply keyboard, and the topic uses the configured `[display] mode`.
 - An agent marked `(guess)` has no hook report yet. rex-tg took the newest transcript in the agent's folder that changed after the agent started.
 - An agent marked `(waiting for session)` has no known session file yet. rex-tg learns it at the agent's next prompt or turn end.
@@ -317,19 +350,20 @@ In a linked topic, open the **Config** tab inside **📁 Project** to change the
 ### `/rt` (control panel)
 
 - `/rt` answers with a `🎛 Open control panel` button. It works in the main chat and in a topic. `//rt` in a topic sends `/rt` to the agent.
-- The panel has three tabs, `Agents`, `Topics`, and `New agent`. It remembers the last one on the phone.
+- The panel has four tabs, `Agents`, `Topics`, `Board`, and `New agent`. It remembers the last one on the phone.
 - `Agents` lists the agents in Rex panes, the ones that wait for you first, like `/agents`. Each agent is one short row: its state, its name, and how long it has been in that state. Tap a row to see its details and actions; `Expand all` opens every row. The chips at the top count the agents by state (`1 waiting · 2 working · 2 idle`); tap them to show only those. The search box finds an agent by name, folder, agent, session title, or Rex session. You can group the list by state, folder, or Rex session. The list is read again every 5 seconds while the panel is open; open rows stay open.
 - The details of an agent: the agent and its folder, the session's title, where it runs in Rex (`Rex: session › tab › pane`), `💻 on the Mac`, and `topic offline`. Its actions:
-  - `↗ Open / reconnect` asks rex-tg to validate the topic before opening it. If Telegram no longer has it, rex-tg creates a replacement. An agent without a topic has `＋ Connect to Telegram`; it makes a new topic for that existing session. Both actions close the panel after opening the topic. A row also has a shortcut with the same validation.
+  - `↗ Open / reconnect` asks rex-tg to validate the topic before opening it. If Telegram confirms that it was deleted, rex-tg detaches the local link and does not recreate the topic. The linked Rex pane stays open because Rex has no atomic occupant-guarded close. An agent without a topic has `＋ Connect to Telegram`; it makes a new topic for that existing session. Both actions close the panel after opening the topic. A row also has a shortcut with the same validation.
   - `🖥 Screen`, `📂 Files`, and `📝 Changes` open the topic's live screen, its files, and its changes in the Mini App, as `/screen`, `/files`, and `/changes` do. `‹ Panel` or Telegram's back button goes back to the panel. They need a topic; Files and Changes also need `[miniapp] files` and `[miniapp] changes`.
   - `✏️ Rename` renames the topic, the Rex pane, and its tab, like `/rename`. `Auto name` names them after the session again. An agent without a topic gets its pane and tab renamed.
   - `🔌 Unlink` stops mirroring the session, like `/unlink`. The topic stays as history. The panel asks first.
 - `Topics` lists every topic that rex-tg mirrors, live or stopped, with where its agent runs in Rex: `session › tab › pane`, or `agent stopped`. Tap a topic for its actions: `↗ Open topic`, `✏️ Rename` (the topic, the pane, and the tab, as `/rename`; it needs a running agent), and `🔌 Unlink`. Filter it by live or stopped, or search it. `Clean up stopped` unlinks every topic whose agent stopped, after a confirm, as `/unlink` would in each; the topics stay in Telegram as history.
+- `Board` shows one card for each linked session, with its topic name, agent, folder, and Rex state. The columns distinguish `Idle` from `Done`; a state the Board does not recognize appears under `Unknown`. The Board refreshes with the panel and its keyboard-accessible status filter narrows the cards. Tap a card to open Annotate for that exact topic and session. If the link changed, the page refuses to open another session or create a topic, then refreshes the Board. `‹ Back to Board` restores the scroll position and focuses the original card when it is still present.
 - `New agent` starts an agent in a new Rex tab, like `/new`. Pick the agent, then a folder: one from the list of folders, or one that you find with the folder explorer. The list has the folders in `[rex] new_folders` (📌) and the folders where agents ran recently. `✕` removes a recent folder from the list, and `Clean up` removes them all, also the ones further down; pinned folders stay. A removed folder also leaves `/new`'s buttons, and comes back when an agent starts a new session there. An agent that keeps running there does not bring it back. The explorer starts in your home folder and never leaves it. Tap a part of the path at the top to go back to it, or type in the filter to narrow the folders. A `GIT` badge marks a git repository. macOS asks on the Mac before rex-tg reads Desktop, Documents, or Downloads; until you click Allow there, such a folder does not open (see [Troubleshooting](#troubleshooting)). It shows folders only, not files, and a link to a folder only when the folder is inside your home folder too. `Hidden` also shows names that start with a dot. The panel's own bar at the bottom starts the agent, such as `Start Claude Code in ~/work/app`. It does not use Telegram's main button, because on iOS Telegram's bar is see-through and the page shows through it. The panel starts an agent only in a folder inside your home folder, or in one that `/new` offers; use `/new <agent> <folder>` for any other folder. The progress and the new topic come to the main chat. The panel goes to `Agents` and shows `Starting …` until the new agent is in the list; then it opens and marks that agent.
 - While typing is paused, the panel says so. `/pause` and `/unpause` stay chat commands, so init data that leaked cannot undo a `/pause`. The panel starts no agent while typing is paused.
 - Each tap acts at most once. The page sends a random id with each action, and rex-tg keeps the ids for a day, so a request that the network repeats does nothing a second time. When rex-tg cannot say yet how an action ended (it was busy, or the action still runs), the panel says so. Tap again to ask: the page sends the same id, so the action does not run twice.
 - Signed panel reads accept owner init data up to 24 hours old; signed actions need data from the last hour. Close and reopen with `/rt` if it expires. A keyboard-key launch uses the current key and allowed tailnet login instead; it can run validated panel actions too. `/rekey` revokes the key.
-- It needs the Mini App.
+- It needs the Mini App. To open Panel and Board in a regular browser instead of Telegram's WebView, open the configured HTTPS Mini App address as `/app?k=<current keyboard key>&go=panel` while connected through Tailscale Serve. This is the existing key-authenticated Panel button route, not a separate public route: with the default `tailnet_only = true`, the request must come through Tailscale Serve and use a trusted Tailscale login, as described in [Who may open a page](#mini-app). The key is a bearer secret in the URL; do not share it, and use `/rekey` if it leaks. Panel actions remain validated and deduplicated.
 
 ### Files and photos
 
@@ -588,7 +622,7 @@ To delete the token: `security delete-generic-password -s rex-tg -a bot-token`. 
 | Rex is not running | rex-tg cannot read or type into panes. It retries every 10 seconds and never starts Rex. Start Rex. The default searches the version-managed app-support install, `/Applications/Rex.app`, and the older Rex Beta app. If `doctor` still cannot find the Rex CLI, set `[rex] cli` to its executable path. |
 | No owner is paired | Run `rex-tg pair`, then send `/start <code>` to the bot. |
 | "waiting for session" | rex-tg learns the session file at the agent's next prompt or turn end. |
-| "message thread not found" | You deleted the topic in Telegram, so rex-tg detached it without stopping the agent. Open the agent again with `/agents` to make a replacement topic. |
+| Telegram reports that a topic was deleted | rex-tg confirms deletion with a separate topic edit, detaches the local link, and does not make a replacement topic. The linked Rex pane stays open because Rex's close command has no atomic guard for the expected pane occupant (compatibility blocker). |
 | "This topic is not linked" | Use `/attach` in this topic to select an unattached Rex session, or `/agents` to open it in a new topic. |
 | "Checking whether it arrived" | Telegram did not confirm a reply. rex-tg checks the chat's message numbers. A reply that never arrived is sent again by itself. |
 | "may not have arrived" | The message may already be in the chat. Check before using `🔁 Send again` or `/resend`. A single message has no part number; a split message shows the affected part. An uncertain bot notification, such as a keyboard refresh, does not produce a resend warning. Use `/help` if you need to restore the keyboard. |

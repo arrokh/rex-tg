@@ -42,8 +42,12 @@ type (
 		gen  int
 		b    tail.Batch
 	}
-	evChanges     struct{ ch []registry.Change }
-	evSender      struct{ e sender.Event }
+	evChanges        struct{ ch []registry.Change }
+	evSender         struct{ e sender.Event }
+	evCloseTopicLink struct {
+		threadID, convID int64
+		done             chan struct{}
+	}
 	evTopicClosed struct {
 		threadID     int64
 		closeSettled bool
@@ -123,8 +127,10 @@ type (
 		answers chan startupAnswer
 	}
 	// evNewReady: the agent that /new started reported its session.
-	evNewReady  struct{ paneID, thread int64 }
-	evAlertDone struct{ threadID int64 }
+	evNewReady     struct{ paneID, thread int64 }
+	evRecreateDone struct{ threadID int64 }
+	evDestroyDone  struct{ threadID int64 }
+	evAlertDone    struct{ threadID int64 }
 	// evAlertStale: an alert's prompt is no longer on the screen.
 	evAlertStale struct{ threadID int64 }
 	evFatal      struct{ err error }
@@ -156,23 +162,29 @@ var _ rexClient = (*rex.Client)(nil)
 // daemon is the wiring. Fields marked "core" are touched only by the core
 // goroutine; the others are safe for concurrent use.
 type daemon struct {
-	lastHold      atomic.Pointer[telegram.Hold] // a long Telegram wait whose end note is due (hold.go)
-	holdMu        sync.Mutex                    // orders noteHold and checkHoldEnd
-	tabMu         sync.Mutex                    // serializes the choice of tab names (syncTab), and guards the two below
-	tabSessions   []rex.Session                 // the Rex sessions, cached for syncTab
-	tabSessionsAt time.Time
-	cfg           config.Config
-	timing        Timing // fixed waits, with defaults filled in
-	home          string
-	log           *slog.Logger
-	now           func() time.Time
-	st            *store.Store
-	tg            *telegram.Client
-	rx            rexClient
-	reg           *registry.Registry
-	snd           *sender.Sender
-	adapters      map[agents.Runtime]agents.Adapter
-	rules         registry.Rules // how a process is told to be an agent
+	lastHold          atomic.Pointer[telegram.Hold] // a long Telegram wait whose end note is due (hold.go)
+	holdMu            sync.Mutex                    // orders noteHold and checkHoldEnd
+	tabMu             sync.Mutex                    // serializes the choice of tab names (syncTab), and guards the two below
+	tabSessions       []rex.Session                 // the Rex sessions, cached for syncTab
+	tabSessionsAt     time.Time
+	topicLockMu       sync.Mutex
+	topicLocks        map[int64]*sync.Mutex
+	recreateMu        sync.Mutex // serializes durable /recreate operation records
+	paneInputLocks    sync.Map   // stable Rex block ID -> *sync.Mutex; serializes pane input with /recreate
+	topicVerifyBusy   atomic.Bool
+	topicVerifyCursor int64 // core-owned: last topic selected for periodic verification
+	cfg               config.Config
+	timing            Timing // fixed waits, with defaults filled in
+	home              string
+	log               *slog.Logger
+	now               func() time.Time
+	st                *store.Store
+	tg                *telegram.Client
+	rx                rexClient
+	reg               *registry.Registry
+	snd               *sender.Sender
+	adapters          map[agents.Runtime]agents.Adapter
+	rules             registry.Rules // how a process is told to be an agent
 	// hasProgram reports whether a program that /new can start (cux) is
 	// installed; see installed.
 	hasProgram      func(name string) bool
@@ -201,6 +213,9 @@ type daemon struct {
 	// promptChecks are the sessions whose transcript went on while their
 	// pane may be blocked, by when to read the screen (checkPromptGone).
 	promptChecks map[int64]time.Time
+	// promptReads counts screen captures in flight per blocked pane. Overlapping
+	// reads may both describe the old screen after a new prompt is visible.
+	promptReads map[int64]int
 	// blockedSince holds the blocked panes' sessions, by when they were
 	// noted blocked, and recheckAt when their screen was last asked for
 	// (tickPromptChecks).
@@ -268,6 +283,7 @@ type daemon struct {
 	mediaSlots           chan struct{}           // bounds concurrent downloads and transcriptions
 	alertBusy            map[int64]bool
 	opening              map[int64]bool      // panes whose topic is being created
+	recreating           map[int64]bool      // core-owned /recreate operations that hold the topic busy
 	terminatingTopics    sync.Map            // Telegram topics whose agent has stopped, shared with workers
 	newFlows             map[string]*newFlow // /new requests, by the token that their buttons carry
 	newSeq               int64               // numbers the /new requests
@@ -292,6 +308,7 @@ func newDaemon(cfg config.Config, home string, log *slog.Logger, now func() time
 		logins:         &miniLogins{},
 		below:          map[int64]bool{},
 		promptChecks:   map[int64]time.Time{},
+		promptReads:    map[int64]int{},
 		blockedSince:   map[int64]time.Time{},
 		recheckAt:      map[int64]time.Time{},
 		goneReads:      goneConfirm{},
@@ -329,6 +346,7 @@ func newDaemon(cfg config.Config, home string, log *slog.Logger, now func() time
 		mediaSlots:     make(chan struct{}, maxMediaWorkers),
 		alertBusy:      map[int64]bool{},
 		opening:        map[int64]bool{},
+		recreating:     map[int64]bool{},
 		newFlows:       map[string]*newFlow{},
 	}
 	d.logins.d = d
@@ -440,6 +458,11 @@ func (d *daemon) handle(ev any) {
 		d.onChanges(e.ch)
 	case evSender:
 		d.onSenderEvent(e.e)
+	case evCloseTopicLink:
+		d.closeThreadForConversation(e.threadID, e.convID)
+		if e.done != nil {
+			close(e.done)
+		}
 	case evPrepared:
 		d.onPrepared(e)
 	case evTyped:
@@ -537,6 +560,13 @@ func (d *daemon) handle(ev any) {
 		}
 	case evNewReady:
 		d.openNewTopic(e.paneID, e.thread)
+	case evRecreateDone:
+		delete(d.recreating, e.threadID)
+		delete(d.busy, e.threadID)
+		d.dirty[e.threadID] = true
+	case evDestroyDone:
+		delete(d.busy, e.threadID)
+		d.dirty[e.threadID] = true
 	case evAlertDone:
 		d.alertDone(e.threadID)
 	case evAlertStale:
@@ -608,8 +638,7 @@ func (d *daemon) tick() {
 func (d *daemon) onSenderEvent(e sender.Event) {
 	switch e.Kind {
 	case sender.ThreadGone:
-		d.log.Warn("topic is gone; closing it", "thread", e.ThreadID)
-		d.closeThread(e.ThreadID)
+		d.spawn(func() { d.resolveThreadGone(e.ThreadID) })
 	case sender.Blocked:
 		d.log.Error("the bot is blocked by the user; stopping")
 		d.fatal = errors.New("daemon: the bot was blocked by the user (403)")
@@ -641,6 +670,30 @@ func (d *daemon) closeThread(threadID int64) {
 	if err != nil {
 		return
 	}
+	d.finishCloseThread(th)
+}
+
+// closeThreadForConversation closes only the still-current topic/conversation
+// pair. A takeover that races with a Telegram or Rex request must stay linked.
+func (d *daemon) closeThreadForConversation(threadID, convID int64) {
+	th, _, ok, err := d.st.CurrentTopicConversation(d.ctx, threadID, convID)
+	if err != nil || !ok {
+		return
+	}
+	changed, err := d.st.SetThreadStatusIfConversation(d.ctx, threadID, convID, store.ThreadClosed)
+	if err != nil {
+		d.log.Warn("close topic", "thread", threadID, "err", err)
+		return
+	}
+	if changed {
+		d.terminatingTopics.Delete(threadID)
+		th.Status = store.ThreadClosed
+		d.finishCloseThread(th)
+	}
+}
+
+func (d *daemon) finishCloseThread(th store.Thread) {
+	threadID := th.ID
 	if dl := d.delivering[threadID]; dl != nil && dl.cancel != nil {
 		dl.cancel()
 	}

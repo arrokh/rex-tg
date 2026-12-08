@@ -129,8 +129,9 @@ type Registry struct {
 	rx  RexAPI
 	opt Options
 
-	mu    sync.Mutex
-	panes map[int64]*paneMem
+	mu              sync.Mutex
+	panes           map[int64]*paneMem
+	recreateTargets map[int64]RecreateResumeTarget
 }
 
 // New returns a Registry.
@@ -216,4 +217,39 @@ func (r *Registry) startOf(pid int, fallback time.Time) time.Time {
 func (r *Registry) adapter(rt agents.Runtime) (agents.Adapter, bool) {
 	a, ok := r.opt.Adapters[rt]
 	return a, ok && a != nil
+}
+
+// RecreateResumeTarget fences hook adoption during a managed resume. An
+// empty Block means Rex has not yet identified the replacement pane.
+type RecreateResumeTarget struct {
+	Host, Session, Block, OldBlock    string
+	OldPID                            int
+	ThreadID, ChatID, MessageThreadID int64
+	PID                               int                        // pinned direct child for managed Claude and Codex
+	Executable                        string                     // exact executable path for that child
+	Verify                            func(context.Context) bool // rechecks managed physical proof before adoption
+}
+
+// VerifiedCodexStatus carries identity printed by one checked native /status
+// command; the registry still rechecks the fenced topic and physical process.
+type VerifiedCodexStatus struct {
+	ConversationID int64
+	NativeID       string
+	Transcript     string
+	CWD            string
+}
+
+func (r *Registry) RequireRecreateResumeTarget(convID int64, target RecreateResumeTarget) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.recreateTargets == nil {
+		r.recreateTargets = make(map[int64]RecreateResumeTarget)
+	}
+	r.recreateTargets[convID] = target
+}
+
+func (r *Registry) ClearRecreateResumeTarget(convID int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.recreateTargets, convID)
 }

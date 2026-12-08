@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -176,8 +177,75 @@ var latestVersion = migrations[len(migrations)-1].version
 
 func TestFreshDatabaseIsTheLatestVersion(t *testing.T) {
 	s := newStore(t)
-	if v := must(s.version(ctx)); v != latestVersion || v != 7 {
+	if v := must(s.version(ctx)); v != latestVersion || v != 8 {
 		t.Fatalf("version = %d", v)
+	}
+}
+
+func TestMigrateV7ToV8PreservesPaneRowsAndLinks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	s, err := open(path, migrations[:7])
+	noErr(t, err)
+
+	thread1, conversation1 := topic(t, s, 71)
+	thread2, conversation2 := topic(t, s, 72)
+	pane1 := must(s.UpsertPane(ctx, "host", "block:one", "session:one", "first", t0))
+	pane2 := must(s.UpsertPane(ctx, "host", "block:two", "session:two", "second", t0))
+	noErr(t, s.SetPaneOccupant(ctx, pane1.ID, conversation1.ID, 101, "claude", SourceHook))
+	noErr(t, s.SetPaneOccupant(ctx, pane2.ID, conversation2.ID, 202, "codex", SourceScan))
+	// Exercise both pane-to-conversation foreign keys in the preserved row.
+	_, err = s.db.ExecContext(ctx, `UPDATE pane SET last_conversation_id=? WHERE id=?`, conversation2.ID, pane1.ID)
+	noErr(t, err)
+	wantPanes := must(s.Panes(ctx))
+	if len(wantPanes) != 2 {
+		t.Fatalf("v7 fixture panes = %+v, want 2 rows", wantPanes)
+	}
+	noErr(t, s.Close())
+
+	s, err = Open(path)
+	noErr(t, err)
+	defer s.Close()
+	if version := must(s.version(ctx)); version != 8 {
+		t.Fatalf("schema version = %d, want 8", version)
+	}
+
+	gotPanes := must(s.Panes(ctx))
+	if !reflect.DeepEqual(gotPanes, wantPanes) {
+		t.Fatalf("pane rows after migration = %+v, want unchanged rows %+v", gotPanes, wantPanes)
+	}
+
+	for _, want := range []struct {
+		conversation Conversation
+		thread       Thread
+	}{{conversation1, thread1}, {conversation2, thread2}} {
+		gotConversation := must(s.Conversation(ctx, want.conversation.ID))
+		gotThread := must(s.Thread(ctx, want.thread.ID))
+		if gotConversation.ID != want.conversation.ID || gotConversation.ThreadID != want.thread.ID ||
+			gotThread.ID != want.thread.ID || gotThread.CurrentConversationID != want.conversation.ID {
+			t.Fatalf("conversation/topic links after migration = conversation %+v, thread %+v", gotConversation, gotThread)
+		}
+	}
+
+	var paneForeignKeys int
+	noErr(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_foreign_key_list('pane')
+		WHERE "table"='conversation' AND ("from"='conversation_id' OR "from"='last_conversation_id')`).Scan(&paneForeignKeys))
+	if paneForeignKeys != 2 {
+		t.Fatalf("pane conversation foreign keys = %d, want 2", paneForeignKeys)
+	}
+	var indexUnique, indexPartial int
+	noErr(t, s.db.QueryRowContext(ctx, `SELECT "unique", partial FROM pragma_index_list('pane') WHERE name='pane_conversation'`).Scan(&indexUnique, &indexPartial))
+	if indexUnique != 1 || indexPartial != 1 {
+		t.Fatalf("pane_conversation index unique=%d partial=%d, want 1, 1", indexUnique, indexPartial)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE pane SET last_conversation_id=999999 WHERE id=?`, pane1.ID); err == nil {
+		t.Fatal("pane foreign key accepted a missing conversation")
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE pane SET conversation_id=? WHERE id=?`, conversation1.ID, pane2.ID); err == nil {
+		t.Fatal("pane_conversation accepted a duplicate active conversation")
+	}
+	noErr(t, s.SetPaneOccupant(ctx, pane1.ID, conversation1.ID, 101, "claude", SourceVerifiedStatus))
+	if source := must(s.Pane(ctx, pane1.ID)).Source; source != SourceVerifiedStatus {
+		t.Fatalf("verified status source = %q", source)
 	}
 }
 

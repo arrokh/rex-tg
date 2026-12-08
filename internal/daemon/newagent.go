@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"unicode"
 
 	"rex-tg/internal/agents"
+	"rex-tg/internal/agents/claude"
+	"rex-tg/internal/agents/codex"
 	"rex-tg/internal/format"
 	"rex-tg/internal/inbound"
 	"rex-tg/internal/registry"
@@ -126,7 +129,9 @@ func (d *daemon) newAgents() []newAgent {
 		{key: "pi", rt: agents.Pi, command: d.cfg.Input(agents.Pi).Launch},
 		{key: "claude", rt: agents.Claude, command: d.cfg.Input(agents.Claude).Launch},
 	}
-	if d.hasProgram("cux") {
+	if len(d.cfg.Agents.CuxLaunch) != 0 {
+		list = append(list, newAgent{key: "cux", rt: agents.Claude, command: d.cfg.Agents.CuxLaunch})
+	} else if d.hasProgram("cux") {
 		list = append(list, newAgent{key: "cux", rt: agents.Claude, command: []string{"cux"}})
 	}
 	return append(list, newAgent{key: "codex", rt: agents.Codex, command: d.cfg.Input(agents.Codex).Launch})
@@ -685,6 +690,36 @@ func (d *daemon) launchWith(token string, msg, chat, thread int64, a newAgent, d
 // errNoRex: Rex did not list its sessions, so nothing was started.
 var errNoRex = errors.New("rex sessions not listed")
 
+type keepOpenProvenance struct {
+	Version  int            `json:"version"`
+	Instance string         `json:"instance"`
+	Host     string         `json:"host"`
+	Session  string         `json:"session"`
+	Block    string         `json:"block"`
+	Runtime  agents.Runtime `json:"runtime"`
+	Launcher string         `json:"launcher"`
+	Window   string         `json:"window,omitempty"`
+	PID      int            `json:"pid,omitempty"`
+}
+
+func keepOpenProvenanceKey(host, session, block string) string {
+	return "keep_open:" + host + ":" + session + ":" + block
+}
+
+func (d *daemon) rememberKeepOpen(st rex.Started, rt agents.Runtime, command []string, before rex.Whoami) error {
+	who, err := d.rx.Whoami(d.ctx)
+	if err != nil || who.InstanceID == "" || who.HostID == "" || st.SessionID == "" || st.BlockID == "" ||
+		who.InstanceID != before.InstanceID || who.HostID != before.HostID {
+		return errors.New("cannot prove Rex keep-open launch identity")
+	}
+	p := keepOpenProvenance{Version: 1, Instance: who.InstanceID, Host: who.HostID, Session: st.SessionID, Block: st.BlockID, Runtime: rt, Launcher: launcherFingerprint(command)}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return d.st.Set(d.ctx, keepOpenProvenanceKey(p.Host, p.Session, p.Block), string(data))
+}
+
 // startTab opens a tab that runs the agent, in the Rex session for /new
 // (rex.new_session), or in a new session of that name (worker). in says
 // where, as HTML. A mutex and state-folder lock serialize its session lookup
@@ -693,7 +728,36 @@ func (d *daemon) startTab(a newAgent, dir string) (st rex.Started, in string, er
 	d.newMu.Lock()
 	defer d.newMu.Unlock()
 	label := strings.TrimSpace(d.cfg.Rex.NewSession)
-	tab := rex.Tab{Label: tabLabel(dir, a.key), CWD: dir, Command: a.command}
+	tab := rex.Tab{Label: tabLabel(dir, a.key), CWD: dir, Command: a.command, KeepOpen: a.rt == agents.Pi}
+	managed := len(a.command) != 0 && (a.key == "claude" && a.command[0] == claude.ManagedDirect ||
+		a.key == "cux" && len(d.cfg.Agents.CuxLaunch) != 0)
+	if a.key == "cux" && managed && a.command[0] != claude.ManagedCux {
+		return st, "", errors.New("agents.cux_launch must use the managed-cux selector")
+	}
+	managedCodex := a.key == "codex" && len(a.command) != 0 && a.command[0] == codex.ManagedDirect
+	var launch claude.ManagedLaunch
+	var codexLaunch codex.ManagedLaunch
+	if managed {
+		launch, err = claude.ResolveManagedLaunch(d.home, a.command)
+		if err != nil {
+			return st, "", err
+		}
+		tab.CWD, err = filepath.EvalSymlinks(dir)
+		if err != nil {
+			return st, "", errors.New("cannot resolve the managed Claude working directory")
+		}
+		tab.Command, tab.Direct, tab.KeepOpen = launch.Argv(""), true, true
+	} else if managedCodex {
+		codexLaunch, err = codex.ResolveManagedLaunch(d.home, a.command)
+		if err != nil {
+			return st, "", err
+		}
+		tab.CWD, err = filepath.EvalSymlinks(dir)
+		if err != nil {
+			return st, "", errors.New("cannot resolve the managed Codex working directory")
+		}
+		tab.Command, tab.Direct, tab.KeepOpen = codexLaunch.Argv(), true, true
+	}
 	in = "the tab <b>" + esc(tab.Label) + "</b> of the new Rex session <b>" + esc(label) + "</b>"
 	err = WithNewSessionLock(d.ctx, d.cfg.State.Dir, func() error {
 		sessions, err := d.rx.Sessions(d.ctx)
@@ -701,18 +765,41 @@ func (d *daemon) startTab(a newAgent, dir string) (st rex.Started, in string, er
 			d.log.Warn("new: list sessions", "err", err)
 			return errNoRex
 		}
+		var before rex.Whoami
+		if tab.KeepOpen {
+			before, err = d.rx.Whoami(d.ctx)
+			if err != nil || before.InstanceID == "" || before.HostID == "" || ((managed || managedCodex) && !localClaudeRex(before)) {
+				return errors.New("cannot verify Rex identity before keep-open launch")
+			}
+		}
 		if s, ok := d.ownSession(sessions); ok {
 			// Found by its ID when an agent renamed it; the name check names it
 			// back (keepSessionName).
 			in = "a new tab <b>" + esc(tab.Label) + "</b> of the Rex session <b>" + esc(label) + "</b>"
 			st, err = d.rx.NewWindow(d.ctx, s.ID, tab)
+		} else {
+			st, err = d.rx.NewSession(d.ctx, label, tab)
+			if err == nil {
+				d.keepSessionID(st.SessionID)
+			}
+		}
+		if err != nil {
 			return err
 		}
-		st, err = d.rx.NewSession(d.ctx, label, tab)
-		if err == nil {
-			d.keepSessionID(st.SessionID)
+		if managed {
+			if err := d.rememberManagedClaude(d.ctx, st, launch, before, tab.CWD, 0); err != nil {
+				d.log.Warn("new: managed Claude launched without recreate proof", "err", err)
+			}
+		} else if managedCodex {
+			if err := d.rememberManagedCodex(d.ctx, st, codexLaunch, before, tab.CWD, 0); err != nil {
+				d.log.Warn("new: managed Codex launched without launch proof", "err", err)
+			}
+		} else if tab.KeepOpen {
+			if err := d.rememberKeepOpen(st, a.rt, a.command, before); err != nil {
+				d.log.Warn("new: keep-open provenance", "err", err)
+			}
 		}
-		return err
+		return nil
 	})
 	return st, in, err
 }
@@ -880,7 +967,14 @@ func (d *daemon) onStartupAnswer(chat int64, st rex.Started, rt agents.Runtime, 
 	label := esc(q.labels[a.index])
 	keep := false // keep the buttons, so you can tap again
 	var note string
-	switch err := d.answerStartup(d.ctx, st, rt, q.pid, q.id, a.index); {
+	unlock, err := d.beginPaneInput(d.ctx, st.SessionID, st.BlockID)
+	if err == nil {
+		err = d.answerStartup(d.ctx, st, rt, q.pid, q.id, a.index)
+		unlock()
+	}
+	switch {
+	case errors.Is(err, errClaudeRecreateDraft):
+		note, keep = "⛔ Not sent: "+format.Escape(err.Error())+".", true
 	case err == nil:
 		q.answered = true
 		note = "✅ Answered: " + label

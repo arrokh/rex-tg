@@ -143,6 +143,15 @@ func (c *controlPanel) rexNames(ctx context.Context) (labels, tabs map[string]st
 	return labels, tabs
 }
 
+func controlRexState(state string) string {
+	switch state {
+	case "idle", "working", "done", "blocked", "error":
+		return state
+	default:
+		return "unknown"
+	}
+}
+
 // State reads what the panel shows.
 func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) {
 	d := c.d
@@ -179,17 +188,18 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 			cwd, title = v.Conversation.CWD, v.Conversation.Title
 		}
 		a := miniapp.ControlAgent{
-			Pane:    v.Pane.ID,
-			Label:   paneName(v.Pane.Label),
-			Agent:   runtimeName(v.Runtime),
-			Emoji:   emoji,
-			State:   state,
-			Folder:  d.tildePath(cwd),
-			Title:   format.Truncate(format.Redact(title), 100),
-			Session: labels[v.Pane.Session],
-			Tab:     tabs[v.Pane.Session+"/"+v.Pane.Block],
-			Block:   v.Pane.Block,
-			Ready:   v.Conversation != nil,
+			Pane:     v.Pane.ID,
+			Label:    paneName(v.Pane.Label),
+			Agent:    runtimeName(v.Runtime),
+			Emoji:    emoji,
+			State:    state,
+			RexState: controlRexState(v.Pane.State),
+			Folder:   d.tildePath(cwd),
+			Title:    format.Truncate(format.Redact(title), 100),
+			Session:  labels[v.Pane.Session],
+			Tab:      tabs[v.Pane.Session+"/"+v.Pane.Block],
+			Block:    v.Pane.Block,
+			Ready:    v.Conversation != nil,
 		}
 		if v.Conversation != nil {
 			a.Since = agoText(now, v.Pane.StateAt)
@@ -206,7 +216,7 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 			a.Name = format.Redact(strings.TrimPrefix(th.Name, offlineMark))
 			a.Mac = mac[th.ID]
 			a.Topic = &miniapp.ControlTopic{
-				Thread: th.ID, Name: a.Name, Status: status,
+				Thread: th.ID, Conv: th.CurrentConversationID, Name: a.Name, Status: status,
 				Link: d.topicLink(th.MessageThreadID), Custom: custom,
 			}
 		}

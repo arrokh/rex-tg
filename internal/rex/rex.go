@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // DefaultTimeout is the time limit of one non-streaming call.
@@ -70,6 +72,11 @@ type Whoami struct {
 	RexVersion   string    `json:"rex_version"`
 	APIRevision  int       `json:"api_revision"`
 	SessionCount int       `json:"session_count"`
+	Principal    struct {
+		Kind      string `json:"kind"`
+		Transport string `json:"transport"`
+		UID       *int   `json:"uid"`
+	} `json:"principal"`
 }
 
 // Session is one Rex session.
@@ -89,6 +96,25 @@ type Block struct {
 	WindowID    string `json:"window_id"`
 	Owner       string `json:"owner"`
 }
+
+// BlockSessionStatus is the result of looking up a block's owning session.
+type BlockSessionStatus string
+
+const (
+	BlockSessionResolved  BlockSessionStatus = "resolved"
+	BlockSessionNotFound  BlockSessionStatus = "not_found"
+	BlockSessionAmbiguous BlockSessionStatus = "ambiguous"
+)
+
+// BlockSessionResolution is the result of resolving one exact block ID.
+type BlockSessionResolution struct {
+	Status    BlockSessionStatus
+	SessionID string
+}
+
+// ErrBlockSessionResolverUnsupported means the connected Rex server does not
+// expose target.resolve. Callers may use an exact legacy enumeration instead.
+var ErrBlockSessionResolverUnsupported = errors.New("rex target.resolve is not supported")
 
 // ProcInfo describes one process.
 type ProcInfo struct {
@@ -256,6 +282,92 @@ func (c *Client) Blocks(ctx context.Context, session string) ([]Block, error) {
 	return r.Blocks, nil
 }
 
+// ResolveBlockSession runs the supported target.resolve API for one exact
+// block ID. Older servers without that method return
+// ErrBlockSessionResolverUnsupported; other API errors must not be treated as
+// evidence that the block is absent.
+func (c *Client) ResolveBlockSession(ctx context.Context, block string) (BlockSessionResolution, error) {
+	if !fullBlockID(block) {
+		return BlockSessionResolution{Status: BlockSessionNotFound}, nil
+	}
+	const method = "target.resolve"
+	body, err := json.Marshal(struct {
+		Kinds   []string `json:"kinds"`
+		Queries []string `json:"queries"`
+	}{Kinds: []string{"session"}, Queries: []string{block}})
+	if err != nil {
+		return BlockSessionResolution{}, fmt.Errorf("rex api call %s: %w", method, err)
+	}
+	out, err := c.run(ctx, "api call "+method, body, "api", "call", method, "-")
+	if err != nil {
+		if targetResolveUnsupported(err) {
+			return BlockSessionResolution{}, fmt.Errorf("%w: %v", ErrBlockSessionResolverUnsupported, err)
+		}
+		return BlockSessionResolution{}, err
+	}
+	var response struct {
+		Results []struct {
+			Query  string `json:"query"`
+			Status string `json:"status"`
+			Target *struct {
+				Kind      string `json:"kind"`
+				SessionID string `json:"session_id"`
+			} `json:"target"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(out, &response); err != nil {
+		return BlockSessionResolution{}, &Error{Command: "api call " + method, Err: fmt.Errorf("parse output: %w", err)}
+	}
+	if len(response.Results) != 1 || response.Results[0].Query != block {
+		return BlockSessionResolution{}, &Error{Command: "api call " + method, Err: errors.New("answer does not match the query")}
+	}
+	result := response.Results[0]
+	switch BlockSessionStatus(result.Status) {
+	case BlockSessionNotFound, BlockSessionAmbiguous:
+		if result.Target != nil {
+			return BlockSessionResolution{}, &Error{Command: "api call " + method, Err: errors.New("unresolved answer names a target")}
+		}
+		return BlockSessionResolution{Status: BlockSessionStatus(result.Status)}, nil
+	case BlockSessionResolved:
+		if result.Target == nil || result.Target.Kind != "session" || !validResolvedSessionID(result.Target.SessionID) {
+			return BlockSessionResolution{}, &Error{Command: "api call " + method, Err: errors.New("answer does not name one session")}
+		}
+		return BlockSessionResolution{Status: BlockSessionResolved, SessionID: result.Target.SessionID}, nil
+	default:
+		return BlockSessionResolution{}, &Error{Command: "api call " + method, Err: fmt.Errorf("unknown resolution status %q", result.Status)}
+	}
+}
+
+func fullBlockID(id string) bool {
+	if !strings.HasPrefix(id, "block:") || len(id) == len("block:") || !utf8.ValidString(id) {
+		return false
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func validResolvedSessionID(id string) bool {
+	if id == "" || !utf8.ValidString(id) {
+		return false
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func targetResolveUnsupported(err error) bool {
+	var re *Error
+	return errors.As(err, &re) && re.Command == "api call target.resolve" &&
+		strings.Contains(re.Stderr, `no handler for method "target.resolve" (status=404 code=method_not_found)`)
+}
+
 // Window is one tab of a Rex session.
 type Window struct {
 	ID    string `json:"window_id"`
@@ -272,6 +384,12 @@ func (c *Client) Windows(ctx context.Context, session string) ([]Window, error) 
 		return nil, err
 	}
 	return r.Windows, nil
+}
+
+// DirectExecutable reports whether Rex's direct child is the foreground executable.
+func (p Process) DirectExecutable(pid int, path string) bool {
+	return pid > 0 && path != "" && p.LastExit == nil && p.Foreground.PID == pid && p.Foreground.Path == path &&
+		p.Child != nil && p.Child.PID == pid && p.Child.Path == path
 }
 
 // Process calls the block method `process`.
@@ -334,9 +452,11 @@ func (c *Client) Paste(ctx context.Context, session, block, text string) error {
 // Tab is what NewSession and NewWindow start: a tab with one pane that runs
 // Command in the folder CWD.
 type Tab struct {
-	Label   string   // the tab's name
-	CWD     string   // an absolute folder
-	Command []string // the program and its arguments, one word each
+	Label    string   // the tab's name
+	CWD      string   // an absolute folder
+	Command  []string // the program and its arguments, one word each
+	KeepOpen bool     // retain the pane after its program exits
+	Direct   bool     // start the absolute command without a shell
 }
 
 // Started names the pane that NewSession or NewWindow made, and its tab.
@@ -348,9 +468,9 @@ type Started struct {
 
 // NewSession makes a session whose first tab runs tab.Command. It runs
 // `rex new --cwd=DIR --window=TAB --interactive --json LABEL -- COMMAND...`.
-// The command runs through the login shell with its interactive startup
-// files (~/.zshrc), as when you type it in a terminal, so the PATH and the
-// shell functions from there apply. The new tab does not take the focus of
+// Normally the command runs through the interactive login shell with its
+// startup files (~/.zshrc). A Direct tab instead uses --shell=none and an
+// absolute command. The new tab does not take the focus of
 // a Rex app.
 //
 // Like every create call, it is never tried again: when it fails, the
@@ -362,7 +482,12 @@ func (c *Client) NewSession(ctx context.Context, label string, tab Tab) (Started
 	if badName(label) {
 		return Started{}, &Error{Command: "new", Err: fmt.Errorf("invalid session name %q", label)}
 	}
-	args := append([]string{"new", "--cwd=" + tab.CWD, "--window=" + tab.Label, "--interactive", "--json", label, "--"}, tab.Command...)
+	args := []string{"new", "--cwd=" + tab.CWD, "--window=" + tab.Label, tab.shellFlag(), "--json"}
+	if tab.KeepOpen {
+		args = append(args, "--keep-open")
+	}
+	args = append(args, label, "--")
+	args = append(args, tab.Command...)
 	var r struct {
 		SessionID string `json:"session_id"`
 		Windows   []struct {
@@ -390,7 +515,12 @@ func (c *Client) NewWindow(ctx context.Context, session string, tab Tab) (Starte
 	if session == "" {
 		return Started{}, &Error{Command: "window new", Err: errors.New("no session")}
 	}
-	args := append([]string{"window", "new", "--session=" + session, "--cwd=" + tab.CWD, "--interactive", "--focus=false", "--json", tab.Label, "--"}, tab.Command...)
+	args := []string{"window", "new", "--session=" + session, "--cwd=" + tab.CWD, tab.shellFlag(), "--focus=false", "--json"}
+	if tab.KeepOpen {
+		args = append(args, "--keep-open")
+	}
+	args = append(args, tab.Label, "--")
+	args = append(args, tab.Command...)
 	var r struct {
 		WindowID string   `json:"window_id"`
 		BlockIDs []string `json:"block_ids"`
@@ -447,6 +577,13 @@ func (c *Client) RenameSession(ctx context.Context, session, label string) error
 // that starts with "-" is read as an option.
 func badName(s string) bool { return s == "" || strings.HasPrefix(s, "-") }
 
+func (tab Tab) shellFlag() string {
+	if tab.Direct {
+		return "--shell=none"
+	}
+	return "--interactive"
+}
+
 // checkTab rejects a tab that rex would start wrongly. A relative folder
 // would depend on where rex runs.
 func checkTab(cmd string, tab Tab) error {
@@ -457,6 +594,8 @@ func checkTab(cmd string, tab Tab) error {
 		return &Error{Command: cmd, Err: fmt.Errorf("folder %q is not absolute", tab.CWD)}
 	case len(tab.Command) == 0 || tab.Command[0] == "":
 		return &Error{Command: cmd, Err: errors.New("no command")}
+	case tab.Direct && !strings.HasPrefix(tab.Command[0], "/"):
+		return &Error{Command: cmd, Err: errors.New("direct command is not absolute")}
 	}
 	return nil
 }

@@ -66,13 +66,23 @@ func Inspect(p Paths) (Report, error) {
 		return Report{}, err
 	}
 	return Report{
-		Claude:      p.inspectHooks(p.ClaudeSettings, "claude", claudeEvents),
+		Claude:      InspectClaude(p),
 		Codex:       p.inspectHooks(p.CodexHooks, "codex", codexEvents),
 		Pi:          inspectFile(p.PiExtension, p.piSource()),
 		ClaudeSkill: inspectFile(p.ClaudeSkill, extensions.RexTgSkill),
 		SharedSkill: inspectFile(p.SharedSkill, extensions.RexTgSkill),
 		Launchd:     inspectFile(p.LaunchAgent, p.plist()),
 	}, nil
+}
+
+// InspectClaude checks the hook installation without reading other agents' files.
+func InspectClaude(p Paths) HookReport {
+	return p.inspectHooks(p.ClaudeSettings, "claude", claudeEvents)
+}
+
+// InspectCodex checks the hook installation at the configured Codex home.
+func InspectCodex(p Paths) HookReport {
+	return p.inspectHooks(p.CodexHooks, "codex", codexEvents)
 }
 
 func inspectFile(path string, want []byte) FileReport {

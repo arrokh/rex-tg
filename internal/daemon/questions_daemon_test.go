@@ -1,6 +1,9 @@
 package daemon_test
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +75,117 @@ func (e *env) alertWith(thread int64, sub string) (id int64, text string, button
 // page, all from Telegram: a box button ticks and keeps the alert, "Next ➡"
 // moves the cursor to Next and presses Enter, and each next screen gets its
 // own alert. An answered alert shrinks to its question and the answer.
+func TestClaudeQuestionFollowUpSurvivesStaleScreenReads(t *testing.T) {
+	e := newEnv(t)
+	e.seedOwner()
+	e.setProcess("cux", "cux", 5151)
+	dir := filepath.Join(e.home, ".claude", "projects", "-work-proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "questionnaire.jsonl")
+	transcript := strings.Join([]string{
+		fmt.Sprintf(`{"type":"user","uuid":"u-start","sessionId":"synthetic","cwd":%q,"timestamp":%q,"message":{"role":"user","content":%q}}`, paneCWD, now(), "synthetic request"),
+		fmt.Sprintf(`{"type":"assistant","uuid":"a-ready","sessionId":"synthetic","cwd":%q,"timestamp":%q,"message":{"id":"m-ready","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"synthetic ready"}]}}`, paneCWD, now()),
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(transcript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opt := e.options()
+	opt.Timing.PromptRecheck = 10 * time.Second // only transcript output starts these reads
+	e.startWith(opt)
+	e.spool("claude", "SessionStart", map[string]any{
+		"hook_event_name": "SessionStart", "source": "startup", "session_id": "synthetic", "transcript_path": path, "cwd": paneCWD,
+	})
+	thread := e.openTopic()
+	e.waitText(thread, "synthetic ready")
+
+	const qNext = `────────────────────────────────────────
+←  ☒ Colors  ☒ Size  ☐ Tone  →
+
+│ Which tone should the report use?
+
+❯ 1. Warm
+  2. Cool
+
+────────────────────────────────────────
+  3. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel`
+
+	e.setScreen(qSingle)
+	e.setStatus("blocked", "question")
+	first := e.waitText(thread, "Which size?")
+	e.pressButton(first, buttonData(first, "1 Small"))
+	e.waitFor("the Telegram answer key", func() bool { return len(e.keys()) == 1 })
+	e.waitFor("the selected Telegram answer label", func() bool {
+		got, ok := e.message(first.ID)
+		return ok && strings.Contains(got.Text, "✅ 1 Small")
+	})
+	e.setScreen(qNext)
+	second := e.waitText(thread, "Which tone should the report use?")
+	if !strings.Contains(first.Text, "Which size?") {
+		t.Fatalf("first alert was not the questionnaire: %q", first.Text)
+	}
+
+	// Two transcript-driven captures overlap while the screen is between
+	// questions. Their no-prompt results arrive after the next question is
+	// back on screen; neither observation is a local answer.
+	baseline := captureCalls(e)
+	e.setScreen("")
+	releaseFirst := e.fake.OnHold([]string{"capture"}, "")
+	defer releaseFirst()
+	appendClaudeToolCall(t, path, "a-background-1")
+	e.waitFor("the first held screen read", func() bool { return captureCalls(e) >= baseline+1 })
+	releaseSecond := e.fake.OnHold([]string{"capture"}, "")
+	defer releaseSecond()
+	appendClaudeToolCall(t, path, "a-background-2")
+	e.waitFor("the overlapping held screen read", func() bool { return captureCalls(e) >= baseline+2 })
+	e.setScreen(qNext) // visibly pending again before the stale reads return
+	releaseSecond()
+	releaseFirst()
+	e.never("a stale screen read closing the pending Claude question as Mac-answered", time.Second, func() bool {
+		return e.hasText(thread, "✔ Answered on the Mac")
+	})
+	if got, ok := e.message(second.ID); !ok || !strings.Contains(got.Text, "Which tone") || got.Markup == nil {
+		t.Fatalf("the next question did not remain open: %+v", got)
+	}
+
+	// A real local completion still closes the pending alert with the Mac label.
+	e.setScreen("Claude Code is working\n")
+	e.setStatus("idle", "")
+	e.waitText(thread, "✔ Answered on the Mac")
+}
+
+func captureCalls(e *env) int {
+	n := 0
+	for _, c := range e.fake.Calls() {
+		for _, arg := range c.Args {
+			if arg == "capture" {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+func appendClaudeToolCall(t *testing.T, path, id string) {
+	t.Helper()
+	line := fmt.Sprintf(`{"type":"assistant","uuid":%q,"sessionId":"synthetic","cwd":%q,"timestamp":%q,"message":{"id":%q,"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":%q,"name":"Bash","input":{"command":"echo background output"}}]}}`, id, paneCWD, now(), "m-"+id, "tool-"+id) + "\n"
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(line); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQuestionsWithTicksFromTelegram(t *testing.T) {
 	e, _, thread := piTopic(t, "pi-ask")
 	e.setScreen(qTicks)

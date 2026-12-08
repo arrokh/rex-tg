@@ -474,6 +474,46 @@ func (s *Store) ThreadByConversation(ctx context.Context, convID int64) (Thread,
 		(SELECT thread_id FROM conversation WHERE id=?)`, convID, convID)
 }
 
+// CurrentTopicConversation reads a topic and its exact current conversation
+// from one SQLite snapshot. Open live or offline topics are accepted; stale,
+// closed, missing, or incorrectly owned bindings return ok=false.
+func (s *Store) CurrentTopicConversation(ctx context.Context, threadID, convID int64) (Thread, Conversation, bool, error) {
+	if threadID <= 0 || convID <= 0 {
+		return Thread{}, Conversation{}, false, nil
+	}
+	var th Thread
+	var conv Conversation
+	var ok bool
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		t, err := getThread(ctx, tx, threadID)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if (t.Status != ThreadLive && t.Status != ThreadOffline) || t.CurrentConversationID != convID {
+			return nil
+		}
+		c, err := getConv(ctx, tx, convID)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if c.ThreadID != threadID {
+			return nil
+		}
+		th, conv, ok = t, c, true
+		return nil
+	})
+	if err != nil {
+		return Thread{}, Conversation{}, false, fmt.Errorf("store: current topic conversation: %w", err)
+	}
+	return th, conv, ok, nil
+}
+
 // ThreadLinkByConversation returns an open topic referenced by the conversation,
 // even when the conversation is historical there. Session resume uses this to
 // avoid taking over a topic that still belongs to a running session.
@@ -542,6 +582,24 @@ func (s *Store) SetThreadStatusIf(ctx context.Context, id int64, expected, statu
 	n, err := res.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("store: set thread status rows: %w", err)
+	}
+	return n != 0, nil
+}
+
+// SetThreadStatusIfConversation closes only the open topic that still belongs
+// to convID. It protects delayed destructive lifecycle work from takeovers.
+func (s *Store) SetThreadStatusIfConversation(ctx context.Context, id, convID int64, status string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE thread SET status=?1,
+		closed_at = CASE WHEN ?1='closed' THEN COALESCE(closed_at, ?2) ELSE NULL END
+		WHERE id=?3 AND current_conversation_id=?4 AND status IN ('live','offline')
+		AND EXISTS (SELECT 1 FROM conversation c WHERE c.id=?4 AND c.thread_id=thread.id)`,
+		status, s.now().UnixMilli(), id, convID)
+	if err != nil {
+		return false, fmt.Errorf("store: set thread status for conversation: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: set thread status for conversation rows: %w", err)
 	}
 	return n != 0, nil
 }

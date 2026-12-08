@@ -3,9 +3,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 
+	"rex-tg/internal/agents/claude"
+	"rex-tg/internal/agents/codex"
 	"rex-tg/internal/install"
 )
 
@@ -13,6 +16,14 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == claude.ManagedExec {
+		fmt.Fprintln(os.Stderr, claude.ExecManaged(os.Args[2:], os.Getenv))
+		os.Exit(1)
+	}
+	if len(os.Args) > 1 && os.Args[1] == codex.ManagedExec {
+		fmt.Fprintln(os.Stderr, codex.ExecManaged(os.Args[2:], os.Getenv))
+		os.Exit(1)
+	}
 	os.Exit(run(context.Background(), os.Args[1:], realEnv()))
 }
 

@@ -9,9 +9,18 @@ import (
 	"strings"
 	"testing"
 
+	"rex-tg/internal/config"
 	"rex-tg/internal/rex/rextest"
 	"rex-tg/internal/store"
 )
+
+func TestNewCommandRefusesManagedDirectCodex(t *testing.T) {
+	cfg := config.Default("/home/user")
+	cfg.Agents.Codex.Launch = []string{"managed-direct", "/home/user/codex-profile", "/opt/codex/bin/codex"}
+	if _, err := newCommand("codex", cfg, "/home/user"); err == nil || !strings.Contains(err.Error(), "Telegram /new codex") {
+		t.Fatalf("managed Codex CLI launch error = %v", err)
+	}
+}
 
 func TestNewCommandStartsEachAgentInTheCurrentFolder(t *testing.T) {
 	for _, tc := range []struct {

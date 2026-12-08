@@ -154,6 +154,41 @@ func TestPaneUniqueness(t *testing.T) {
 	}
 }
 
+func TestCurrentTopicConversation(t *testing.T) {
+	s := newStore(t)
+	first, second := conv(t, s, "first"), conv(t, s, "second")
+	th, err := s.LinkTopic(ctx, 1, 10, first.ID, "name", t0)
+	noErr(t, err)
+
+	gotThread, gotConv, ok, err := s.CurrentTopicConversation(ctx, th.ID, first.ID)
+	noErr(t, err)
+	if !ok || gotThread.CurrentConversationID != first.ID || gotConv.ID != first.ID || gotConv.ThreadID != th.ID {
+		t.Fatalf("current binding: %+v %+v ok=%v", gotThread, gotConv, ok)
+	}
+	if _, _, ok, err := s.CurrentTopicConversation(ctx, th.ID, 0); err != nil || ok {
+		t.Fatalf("zero conversation accepted: ok=%v err=%v", ok, err)
+	}
+	if _, _, ok, err := s.CurrentTopicConversation(ctx, 999, first.ID); err != nil || ok {
+		t.Fatalf("missing topic accepted: ok=%v err=%v", ok, err)
+	}
+
+	noErr(t, s.SetThreadStatus(ctx, th.ID, ThreadOffline))
+	if _, _, ok, err := s.CurrentTopicConversation(ctx, th.ID, first.ID); err != nil || !ok {
+		t.Fatalf("offline binding rejected: ok=%v err=%v", ok, err)
+	}
+	noErr(t, s.TakeOver(ctx, th.ID, second.ID))
+	if _, _, ok, err := s.CurrentTopicConversation(ctx, th.ID, first.ID); err != nil || ok {
+		t.Fatalf("historical conversation accepted: ok=%v err=%v", ok, err)
+	}
+	if _, _, ok, err := s.CurrentTopicConversation(ctx, th.ID, second.ID); err != nil || !ok {
+		t.Fatalf("replacement binding rejected: ok=%v err=%v", ok, err)
+	}
+	noErr(t, s.SetThreadStatus(ctx, th.ID, ThreadClosed))
+	if _, _, ok, err := s.CurrentTopicConversation(ctx, th.ID, second.ID); err != nil || ok {
+		t.Fatalf("closed binding accepted: ok=%v err=%v", ok, err)
+	}
+}
+
 func TestLinkTopicAndInvariants(t *testing.T) {
 	s := newStore(t)
 	a := conv(t, s, "a")
@@ -303,6 +338,29 @@ func TestSetThreadStatusIfDoesNotReopenClosedTopic(t *testing.T) {
 	}
 	if got := must(s.Thread(ctx, th.ID)); got.Status != ThreadClosed || !got.ClosedAt.Equal(closed.ClosedAt) {
 		t.Fatalf("closed topic changed: %+v", got)
+	}
+}
+
+func TestSetThreadStatusIfConversationDoesNotCloseTakeover(t *testing.T) {
+	s := newStore(t)
+	th, old := topic(t, s, 17)
+	current := conv(t, s, "current")
+	noErr(t, s.TakeOver(ctx, th.ID, current.ID))
+
+	changed, err := s.SetThreadStatusIfConversation(ctx, th.ID, old.ID, ThreadClosed)
+	noErr(t, err)
+	if changed {
+		t.Fatal("stale conversation closed the taken-over topic")
+	}
+	got := must(s.Thread(ctx, th.ID))
+	if got.Status != ThreadLive || got.CurrentConversationID != current.ID {
+		t.Fatalf("takeover changed: %+v", got)
+	}
+
+	changed, err = s.SetThreadStatusIfConversation(ctx, th.ID, current.ID, ThreadClosed)
+	noErr(t, err)
+	if !changed || must(s.Thread(ctx, th.ID)).Status != ThreadClosed {
+		t.Fatal("current conversation did not close its topic")
 	}
 }
 
