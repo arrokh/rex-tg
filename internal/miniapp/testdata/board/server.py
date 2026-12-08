@@ -13,6 +13,8 @@ class FixtureServer(ThreadingHTTPServer):
     def __init__(self, address):
         super().__init__(address, Handler)
         self.phase = "initial"
+        self.status_changed = False
+        self.fail_refresh = False
         self.launch_requests = []
 
 
@@ -43,6 +45,17 @@ class Handler(BaseHTTPRequestHandler):
             self.server.phase = "moved"
             self.send_json({"phase": self.server.phase})
             return
+        if path == "/test/state/status":
+            self.server.status_changed = True
+            self.send_json({"changed": True})
+            return
+        if path == "/test/state/refresh":
+            self.server.fail_refresh = query.get("fail") == ["1"]
+            self.send_json({"fail": self.server.fail_refresh})
+            return
+        if path == "/test/telegram.js":
+            self.send_bytes(b"window.Telegram = {WebApp: {initData: '', ready() {}, expand() {}, openLink(url) { window.fixtureOpenedLink = url; }}};", "text/javascript")
+            return
         if path == "/test/requests":
             self.send_json(self.server.launch_requests)
             return
@@ -53,7 +66,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/app":
             body = (ROOT / "app.html").read_bytes()
             telegram_script = b'<script src="https://telegram.org/js/telegram-web-app.js"></script>'
-            body = body.replace(telegram_script, b"")
+            mock = b'<script src="/test/telegram.js"></script>' if query.get("mock_tg") == ["1"] else b""
+            body = body.replace(telegram_script, mock)
             csp = "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'"
             self.send_bytes(body, "text/html; charset=utf-8", headers={"Content-Security-Policy": csp, "Cache-Control": "no-store"})
             return
@@ -74,8 +88,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Synthetic page not found."}, 404)
             return
         if path == "/api/control":
+            if self.server.fail_refresh:
+                self.send_json({"error": "Synthetic refresh failure."}, 503)
+                return
             filename = "control-state-moved.json" if self.server.phase == "moved" else "control-state.json"
-            self.send_bytes((FIXTURES / filename).read_bytes(), "application/json; charset=utf-8")
+            state = json.loads((FIXTURES / filename).read_bytes())
+            if self.server.status_changed:
+                state["at"] = "10:10:10"
+                state["agents"][0]["rexState"] = "done"
+            self.send_json(state)
             return
         if path == "/api/launch":
             thread = query.get("t", [""])[0]

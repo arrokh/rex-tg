@@ -57,7 +57,7 @@
       sessionStorage.removeItem("rex-tg.key");
       sessionStorage.removeItem("rex-tg.panel.board-return");
     } catch (e) { /* a clean browser profile starts empty */ }
-    frame.src = "/app?p=fixture-control&k=" + encodeURIComponent("fixture-" + "key");
+    frame.src = "/app?p=fixture-control&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key") + "#fixture-fragment";
     await waitFor(function () {
       return appDocument() && appDocument().getElementById("title") && appDocument().getElementById("title").textContent === "Synthetic Panel";
     }, "the synthetic Panel page");
@@ -68,6 +68,22 @@
     report(!!boardTab, "Panel exposes the Board tab");
     boardTab.click();
     await waitFor(function () { return doc.querySelector(".board-filter-item input") && boardCards().length === 10; }, "the Board and filter SDK");
+
+    var openBrowser = doc.querySelector(".board-heading button");
+    report(!openBrowser.hidden && openBrowser.textContent === "Open in browser", "keyed Telegram Board offers Open in browser");
+    openBrowser.click();
+    var browserURL = new URL(frame.contentWindow.fixtureOpenedLink);
+    report(browserURL.origin === location.origin && browserURL.searchParams.get("p") === "fixture-control" &&
+      browserURL.searchParams.get("k") === "fixture-" + "key" &&
+      browserURL.searchParams.get("tab") === "board" && !browserURL.hash && !browserURL.searchParams.has("mock_tg"),
+      "the external browser gets the same Board and key, not the Telegram fragment");
+    localStorage.setItem("rex-tg.panel.tab", "agents");
+    frame.src = browserURL.href;
+    await waitFor(function () {
+      return appDocument() !== doc && boardCards().length === 10;
+    }, "external browser opens directly on the Board");
+    doc = appDocument();
+    report(doc.querySelector(".board-heading button").hidden, "the external Board does not offer to open another browser");
 
     var cards = boardCards();
     var statuses = cards.map(function (card) { return card.getAttribute("data-board-status"); });
@@ -82,6 +98,7 @@
     var grid = doc.querySelector(".board-grid");
     var columns = doc.defaultView.getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length;
     report(doc.defaultView.getComputedStyle(grid).display === "grid", "Board cards use the responsive grid layout");
+    report(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth, "the Board fits without horizontal scrolling");
     if (doc.defaultView.innerWidth <= 640) {
       report(columns === 1, "phone-width Board layout uses one column");
     } else {
@@ -115,21 +132,50 @@
     filter("all");
     await waitFor(function () { return boardCards().length === 10; }, "all Board cards after clearing the filter");
 
+    await fetch("/test/state/status");
+    await waitFor(function () {
+      var moved = doc.querySelector('[data-board-thread="9101"][data-board-status="done"]');
+      return moved && moved.closest(".board-column").querySelector(".board-column-title").textContent === "Done";
+    }, "scheduled refresh moves a card from Working to Done");
+    report(appDocument() === doc, "status refresh moves a card without reloading the Board");
+
+    await fetch("/test/state/refresh?fail=1");
     var staleCard = doc.querySelector('[data-board-thread="9107"][data-board-conv="507"]');
     report(!!staleCard, "fixture contains a card with a stale session binding");
     staleCard.click();
+    var retry = await waitFor(function () {
+      var update = doc.querySelector(".board-update");
+      var tryAgain = update && update.querySelector("button");
+      return tryAgain && !tryAgain.hidden && update.textContent.indexOf("Showing older data") >= 0 &&
+        update.textContent.indexOf("10:10:10") >= 0 && tryAgain;
+    }, "failed refresh leaves a recoverable older-data message");
+    report(currentQuery().get("p") === "fixture-control" && staleCard.isConnected &&
+      staleCard.getAttribute("aria-disabled") === "true" &&
+      !doc.body.textContent.includes("Board refreshed."), "failed refresh neither claims success nor opens the stale card");
+    var attempted = await fetch("/test/requests").then(function (r) { return r.json(); });
+    staleCard.click();
+    var afterRepeat = await fetch("/test/requests").then(function (r) { return r.json(); });
+    report(afterRepeat.length === attempted.length, "the refused stale card cannot launch again");
+    await fetch("/test/state/refresh?fail=0");
+    retry.focus();
+    retry.click();
     await waitFor(function () {
       var notice = doc.querySelector(".board-message");
       return notice && notice.textContent.indexOf("session link changed") >= 0 &&
+        doc.querySelector(".board-update").textContent.includes("Board refreshed.") &&
         doc.querySelector('[data-board-thread="9107"][data-board-conv="607"]') &&
         !doc.querySelector('[data-board-thread="9107"][data-board-conv="507"]');
     }, "stale-card refusal and refreshed current session");
     report(currentQuery().get("p") === "fixture-control", "a stale card does not navigate to Annotate");
+    report(doc.activeElement.classList.contains("board-title"), "focus returns to the Board heading after Retry succeeds");
     var requests = await fetch("/test/requests").then(function (response) { return response.json(); });
     report(requests.some(function (request) {
       return request.go === "annotate" && request.thread === "9107" && request.conv === "507";
     }), "stale-card launch sends the exact topic and conversation pair");
 
+    frame.style.height = "360px";
+    frame.contentWindow.scrollTo(0, 140);
+    var boardY = await waitFor(function () { return frame.contentWindow.scrollY >= 100 && frame.contentWindow.scrollY; }, "nonzero Board scroll");
     doc.querySelector('[data-board-thread="9107"][data-board-conv="607"]').click();
     await waitFor(function () {
       var query = currentQuery();
@@ -145,7 +191,7 @@
     await waitFor(function () {
       return appDocument().activeElement && appDocument().activeElement.id === "board-session-9107-607";
     }, "focus restored to the returned Board card");
-    report(true, "return navigation restores the current card and focus");
+    report(Math.abs(frame.contentWindow.scrollY - boardY) <= 2, "return navigation restores the original scroll and focus");
     result.dataset.result = "passed";
     result.textContent = "PASS — synthetic Board browser checks completed.";
   }

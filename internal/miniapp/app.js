@@ -1670,7 +1670,7 @@
     updateSafeArea();
 
     var state = null, asked = 0, timer = null;
-    var tab = load("rex-tg.panel.tab");
+    var tab = params.get("tab") === "board" ? "board" : load("rex-tg.panel.tab");
     if (tab !== "new" && tab !== "topics" && tab !== "board") { tab = "agents"; }
     var scrollAt = {}; // the scroll position of each tab
     var group = load("rex-tg.panel.group") || "none";
@@ -1684,7 +1684,8 @@
     var boardFilter = load("rex-tg.panel.board-filter") || "all";
     var boardFilterCleanup = null, boardFilterLoad = null;
     var boardCards = Object.create(null);
-    var boardNoticeText = "";
+    var boardNoticeText = "", boardCheckingLink = false, refreshError = "";
+    var boardRejected = Object.create(null);
 
     // --- the sticky head: paused banner, tabs, state filters ---
     var head = el("div", "ctl-head");
@@ -1774,7 +1775,27 @@
 
     // --- the Board tab: one linked session in one Rex-state column ---
     var boardHead = el("div", "board-head");
-    boardHead.appendChild(el("h2", "board-title", "Agent Board"));
+    var boardHeading = el("div", "board-heading");
+    var boardTitleHeading = el("h2", "board-title", "Agent Board");
+    boardTitleHeading.tabIndex = -1;
+    boardHeading.appendChild(boardTitleHeading);
+    var boardBrowser = button("Open in browser", "btn small");
+    boardBrowser.hidden = !tg || !keyMode;
+    boardBrowser.addEventListener("click", function () {
+      if (!tg || !keyMode) { return; }
+      // Use the same keyed Panel, without copying any Telegram URL fragment.
+      var url = new URL(location.origin);
+      url.pathname = location.pathname;
+      url.searchParams.set("p", id);
+      url.searchParams.set("tab", "board");
+      url.searchParams.set("k", key);
+      if (typeof tg.openLink === "function") {
+        try { tg.openLink(url.href); return; } catch (e) { /* use the browser fallback */ }
+      }
+      window.open(url.href, "_blank", "noopener,noreferrer");
+    });
+    boardHeading.appendChild(boardBrowser);
+    boardHead.appendChild(boardHeading);
     boardHead.appendChild(el("p", "board-subtitle", "Open Annotate for a linked session. The Board refreshes while this panel is visible."));
     var boardFilterLabel = el("h3", "board-filter-label", "Filter by status");
     var boardFilterRoot = el("div", "board-filter");
@@ -1782,6 +1803,16 @@
     boardNotice.hidden = true;
     boardNotice.setAttribute("role", "alert");
     boardNotice.setAttribute("aria-live", "assertive");
+    var boardUpdate = el("div", "board-update");
+    var boardUpdateText = el("span", "board-update-text", "Loading Board…");
+    boardUpdateText.setAttribute("role", "status");
+    var boardRetry = button("Try again", "btn small");
+    boardRetry.hidden = true;
+    boardRetry.addEventListener("click", function () {
+      if (boardRetry.getAttribute("aria-disabled") !== "true") { refresh(true); }
+    });
+    boardUpdate.appendChild(boardUpdateText);
+    boardUpdate.appendChild(boardRetry);
     var boardGrid = el("div", "board-grid");
     var boardEmpty = el("div", "empty");
     boardEmpty.hidden = true;
@@ -1790,6 +1821,7 @@
     boardView.appendChild(boardFilterLabel);
     boardView.appendChild(boardFilterRoot);
     boardView.appendChild(boardNotice);
+    boardView.appendChild(boardUpdate);
     boardView.appendChild(boardGrid);
     boardView.appendChild(boardEmpty);
     boardView.appendChild(boardFoot);
@@ -1909,6 +1941,7 @@
       card.setAttribute("data-board-thread", pair.thread);
       card.setAttribute("data-board-conv", pair.conv);
       card.setAttribute("data-board-status", status);
+      if (boardRejected[pair.key]) { card.setAttribute("aria-disabled", "true"); }
       card.setAttribute("aria-label", "Annotate " + titleText + "; " + (agent.agent || "agent unavailable") + "; " + (agent.folder || "folder unavailable") + "; " + boardStatusText(agent));
       card.appendChild(el("span", "board-card-name", titleText));
       if (agent.title && agent.title !== titleText) { card.appendChild(el("span", "board-card-title", agent.title)); }
@@ -1934,6 +1967,7 @@
         if (boardFilter === "all" || boardFilter === status) { groups[status].push({ agent: agent, pair: pair }); }
       });
       Object.keys(boardCards).forEach(function (key) { if (!seen[key]) { delete boardCards[key]; } });
+      Object.keys(boardRejected).forEach(function (key) { if (!seen[key]) { delete boardRejected[key]; } });
       boardGrid.textContent = "";
       var visible = 0;
       boardGroupOrder.forEach(function (key) {
@@ -1971,6 +2005,7 @@
     function boardReturnURL() {
       var query = new URLSearchParams();
       if (id) { query.set("p", id); }
+      query.set("tab", "board");
       if (params.get("from") === "kb") { query.set("from", "kb"); }
       return location.pathname + "?" + query.toString() + location.hash;
     }
@@ -1993,13 +2028,13 @@
         var target = pair && boardCards[pair.key] && boardCards[pair.key].el;
         if (target && boardGrid.contains(target)) {
           target.removeAttribute("aria-busy");
-          target.removeAttribute("aria-disabled");
+          if (!boardRejected[pair.key]) { target.removeAttribute("aria-disabled"); }
           try { target.focus({ preventScroll: true }); } catch (e3) { /* focus is best-effort */ }
         }
       });
     }
     function launchBoardCard(agent, pair, card) {
-      if (card.getAttribute("aria-busy") === "true") { return; }
+      if (boardRejected[pair.key] || card.getAttribute("aria-busy") === "true") { return; }
       card.setAttribute("aria-busy", "true");
       card.setAttribute("aria-disabled", "true");
       api("api/launch?go=annotate&t=" + encodeURIComponent(pair.thread) + "&conv=" + encodeURIComponent(pair.conv))
@@ -2013,8 +2048,11 @@
           card.removeAttribute("aria-busy");
           card.removeAttribute("aria-disabled");
           if (e && e.status === 409) {
-            setBoardNotice("This card is out of date. Its session link changed, so Annotate was not opened. The Board has refreshed; choose the current session card.");
-            refresh();
+            boardRejected[pair.key] = true;
+            card.setAttribute("aria-disabled", "true");
+            boardCheckingLink = true;
+            setBoardNotice("This card is out of date. Its session link changed, so Annotate was not opened.");
+            refresh(true);
             return;
           }
           setBoardNotice("Annotate could not be opened. Refresh the Board and try again.");
@@ -2038,6 +2076,7 @@
       agentsView.hidden = t !== "agents";
       topicsView.hidden = t !== "topics";
       boardView.hidden = t !== "board";
+      errBar.hidden = t === "board" || !refreshError;
       newView.hidden = t !== "new";
       chipsRow.hidden = t !== "agents" || !state || !state.agents.length;
       tabBtns.forEach(function (p) {
@@ -2921,22 +2960,41 @@
       newPanel.update();
     }
 
-    function refresh() {
+    function boardRefreshStatus(message, failed, loading) {
+      var hideRetry = !failed && (!loading || boardRetry.hidden);
+      // Do not drop keyboard focus when a successful refresh removes Retry.
+      if (hideRetry && document.activeElement === boardRetry) { boardTitleHeading.focus({ preventScroll: true }); }
+      boardUpdateText.textContent = message;
+      boardUpdate.hidden = !message;
+      boardUpdate.classList.toggle("failed", failed);
+      boardRetry.hidden = hideRetry;
+      if (loading) { boardRetry.setAttribute("aria-disabled", "true"); }
+      else { boardRetry.removeAttribute("aria-disabled"); }
+    }
+
+    function refresh(manual) {
       clearTimeout(timer);
       var mine = ++asked;
-      return api("api/control?id=" + encodeURIComponent(id))
+      if (manual === true) { boardRefreshStatus("Refreshing Board…", false, true); }
+      return api("api/control?id=" + encodeURIComponent(id), undefined, 12000)
         .then(function (s) {
           if (mine !== asked) { return; }
           state = s;
           state.agents = s.agents || [];
+          refreshError = "";
           errBar.hidden = true;
           render();
+          boardRefreshStatus(boardCheckingLink ? "Board refreshed. Choose an available session card." : "", false, false);
+          boardCheckingLink = false;
           restoreBoardReturn();
         })
         .catch(function (e) {
           if (mine !== asked) { return; }
-          errBar.textContent = (e.message || "Could not read the agents.") + " Trying again soon.";
-          errBar.hidden = false;
+          refreshError = (e.message || "Could not read the agents.") + " Trying again soon.";
+          errBar.textContent = refreshError;
+          errBar.hidden = tab === "board";
+          var last = state && state.at ? " Last successful update: " + state.at + "." : "";
+          boardRefreshStatus(state ? "Could not refresh. Showing older data." + last : "Could not load the Board.", true, false);
         })
         .then(function () { if (mine === asked) { schedule(); } });
     }
