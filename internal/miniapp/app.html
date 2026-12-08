@@ -283,6 +283,11 @@
   .schips[hidden], .view-agents[hidden], .view-new[hidden], .view-board[hidden] { display: none; }
   /* The Board extends the Panel's compact, theme-aware card language. */
   .board-head { margin: 8px 2px 14px; }
+  .board-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+  .board-heading .btn[hidden], .board-update[hidden], .board-update .btn[hidden] { display: none; }
+  .board-update .btn[aria-disabled="true"] { opacity: 0.5; cursor: progress; }
+  .board-update { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; margin-bottom: 12px; font-size: 0.875rem; }
+  .board-update.failed { padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--hint) 30%, transparent); border-radius: 10px; }
   .board-title { margin: 0; font-size: 1.5rem; line-height: 1.2; font-weight: 700; }
   .board-subtitle { margin: 5px 0 0; color: var(--hint); font-size: 0.875rem; }
   .board-filter-label { display: block; margin: 16px 4px 8px; font-size: 0.8125rem; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 600; color: var(--sect-head); }
@@ -316,7 +321,8 @@
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hint) 18%, transparent); touch-action: manipulation; -webkit-tap-highlight-color: transparent;
   }
   .board-card:active { opacity: 0.62; }
-  .board-card[aria-busy="true"] { opacity: 0.6; cursor: progress; }
+  .board-card[aria-disabled="true"] { opacity: 0.65; cursor: default; }
+  .board-card[aria-busy="true"] { cursor: progress; }
   .board-card-name { min-width: 0; font-size: 0.9375rem; line-height: 1.3; font-weight: 650; overflow-wrap: anywhere; }
   .board-card-title { min-width: 0; color: var(--hint); font-size: 0.8125rem; line-height: 1.35; overflow-wrap: anywhere; }
   .board-card-meta { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; margin-top: 2px; }
