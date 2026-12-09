@@ -27,7 +27,7 @@ Core chat serves one owner in a private bot chat. It needs no webhook, public in
 
 ## Feature preview
 
-In the optional [Mini App](docs/reference.md#mini-app), you can check agent status, choose an agent and folder, inspect the Rex pane, browse files, review Git diffs, and annotate replies. The control panel's Board groups linked sessions by Rex status and opens Annotate for the selected session. This 23-second loop uses sample data.
+Use `rex-tg open` on your Mac to open the loopback-only Agent Board in your browser. It groups linked sessions by Rex status, opens Annotate for an exact session, and can send a prompt through the same page-bound safety checks. The optional [Mini App](docs/reference.md#mini-app) remains available on your phone through Telegram and Tailscale. In the Mini App, you can also inspect the Rex pane, browse files, review Git diffs, and annotate replies. This 23-second loop uses sample data.
 
 ![The rex-tg Mini App showing agent status, agent and folder selection, a terminal screen, a source file, a Git diff, and an annotated reply](docs/media/rex-tg-features.gif)
 

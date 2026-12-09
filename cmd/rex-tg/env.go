@@ -54,6 +54,10 @@ type Env struct {
 	RunDaemon func(ctx context.Context, opt daemon.Options) error
 	// PairingCode is daemon.NewPairingCode.
 	PairingCode func(ctx context.Context, st *store.Store, now time.Time) (string, error)
+	// OpenBrowser opens the local Board URL in the default browser.
+	OpenBrowser func(ctx context.Context, url string) error
+	// StartDaemon starts or wakes the local daemon.
+	StartDaemon func(ctx context.Context, configPath string) error
 }
 
 func (e Env) withDefaults() Env {
@@ -104,6 +108,16 @@ func (e Env) withDefaults() Env {
 	}
 	if e.PairingCode == nil {
 		e.PairingCode = daemon.NewPairingCode
+	}
+	if e.OpenBrowser == nil {
+		e.OpenBrowser = func(ctx context.Context, url string) error {
+			return exec.CommandContext(ctx, "open", url).Run()
+		}
+	}
+	if e.StartDaemon == nil {
+		e.StartDaemon = func(ctx context.Context, configPath string) error {
+			return startLocalDaemon(ctx, e, configPath)
+		}
 	}
 	return e
 }
@@ -170,6 +184,7 @@ const usageText = `rex-tg mirrors coding agents in Rex panes into Telegram topic
 Usage: rex-tg <command> [flags]
 
 Commands:
+  open                    open the local Board in the default browser
   login [--token-stdin]   store the bot token in the Keychain, check it, and pair
   pair                    print a new pairing code for /start
   new [--config F] <pi|cux|claude|codex> [agent args...]
@@ -197,6 +212,8 @@ func run(ctx context.Context, args []string, env Env) int {
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
+	case "open":
+		return openCmd(ctx, rest, env)
 	case "hook":
 		return hookCmd(ctx, rest, env)
 	case "login":

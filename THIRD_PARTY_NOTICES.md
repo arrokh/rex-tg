@@ -8,11 +8,11 @@ The root [MIT License](LICENSE) covers rex-tg's original code and documentation.
 | --- | --- | --- | --- |
 | xterm.js (`@xterm/xterm`) | 5.5.0 | `internal/miniapp/third_party/xterm-5.5.0.js` and `.css` | MIT; full copyright and permission notice in [LICENSE-xterm](internal/miniapp/third_party/LICENSE-xterm) |
 | Mermaid | 12.0.0 | `internal/miniapp/third_party/mermaid-12.0.0.min.js.gz` | MIT; full copyright and permission notice in [LICENSE-mermaid](internal/miniapp/third_party/LICENSE-mermaid) |
-| Zag vanilla radio group (Board status filter) | 1.49.0 | `internal/miniapp/third_party/board-filter-1.49.0.js.gz` | MIT; full notices for Zag and its bundled dependencies in [`board-filter-sdk/licenses`](internal/miniapp/third_party/board-filter-sdk/licenses/) |
+| UI SDK (`@ui-sdk/web`, `@ui-sdk/core`) | 0.1.0-beta.24 | `internal/miniapp/third_party/ui-sdk-0.1.0-beta.24.js.gz` and `.css` | Apache-2.0; full notice in [LICENSE-APACHE-2.0](internal/miniapp/third_party/ui-sdk/LICENSE-APACHE-2.0) |
 
-These assets are embedded in the binary and served by the Mini App. Keep the full notice with copies and redistributions. [Vendoring provenance and integrity](internal/miniapp/third_party/README.md) records the upstream package and update process. The original notice is retained unchanged.
+These assets are embedded in the binary and served by the Mini App. Keep the full notice with copies and redistributions. [Vendoring provenance and integrity](internal/miniapp/third_party/README.md) records the upstream package and update process. UI SDK's exact package versions, integrity values, license, and rebuild steps are in [its bundle README](internal/miniapp/third_party/ui-sdk/README.md).
 
-The Mini App also loads Telegram's Web App JavaScript SDK from Telegram's origin at runtime; that remote resource is not relicensed by this project.
+Telegram-launched Mini App pages load Telegram's Web App JavaScript SDK from Telegram's origin at runtime; that remote resource is not relicensed by this project. The local Board does not load that script.
 
 ## Go dependencies
 

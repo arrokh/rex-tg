@@ -1,0 +1,15 @@
+{
+  "name": "rex-tg-ui-sdk-build",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/board-ui.js --bundle --minify --format=iife --target=es2018 --legal-comments=none --outfile=../ui-sdk-0.1.0-beta.24.js && gzip -n -9 -c ../ui-sdk-0.1.0-beta.24.js > ../ui-sdk-0.1.0-beta.24.js.gz"
+  },
+  "dependencies": {
+    "@ui-sdk/core": "0.1.0-beta.24",
+    "@ui-sdk/web": "0.1.0-beta.24"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

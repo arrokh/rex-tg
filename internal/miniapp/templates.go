@@ -229,6 +229,7 @@ func (s *Server) templateSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keyed := s.keyed(r)
+	local := s.localSessionOK(r)
 	if keyed && !s.keyCanSendBoundMessage(r) {
 		http.Error(w, `{"error":"Sending to the agent requires your verified Tailscale login."}`, http.StatusForbidden)
 		return
@@ -245,7 +246,7 @@ func (s *Server) templateSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"Sending templates is off."}`, http.StatusNotFound)
 		return
 	}
-	if !keyed {
+	if !keyed && !local {
 		if _, err := CheckInitData(r.Header.Get("X-Telegram-Init-Data"), s.secret, s.now(), ActMaxAge); err != nil {
 			http.Error(w, `{"error":"This page was opened more than an hour ago. Close it and open Templates again."}`, http.StatusForbidden)
 			return

@@ -87,7 +87,7 @@ func (d *daemon) annotateCommand(chat, topic int64) {
 // Launch returns the page that a keyboard button opens (any goroutine). It
 // sends nothing to the chat.
 func (d *daemon) LaunchAnnotateExact(ctx context.Context, thread, conv int64) (miniapp.LaunchResult, error) {
-	if !d.miniAppReady() {
+	if !d.miniAppServerReady() {
 		return miniapp.LaunchResult{Error: "The Mini App is not ready."}, nil
 	}
 	th, session, ok, err := d.st.CurrentTopicConversation(ctx, thread, conv)
@@ -113,7 +113,7 @@ func (d *daemon) annotatePage(th store.Thread, conv store.Conversation) miniapp.
 
 func (d *daemon) Launch(ctx context.Context, view string, thread int64) miniapp.LaunchResult {
 	fail := func(s string) miniapp.LaunchResult { return miniapp.LaunchResult{Error: s} }
-	if !d.miniAppReady() {
+	if !d.miniAppServerReady() {
 		return fail("The Mini App is not ready.")
 	}
 	switch view {

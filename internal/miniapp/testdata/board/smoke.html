@@ -45,9 +45,9 @@
   function boardCards() { return Array.prototype.slice.call(appDocument().querySelectorAll(".board-card")); }
   function currentQuery() { return new URL(frame.contentWindow.location.href).searchParams; }
   function filter(value) {
-    var input = appDocument().querySelector('.board-filter-item input[value="' + value + '"]');
-    if (!input) { throw new Error("Missing Board filter " + value); }
-    input.click();
+    var radio = appDocument().querySelector('.board-filter-item ui-radio[value="' + value + '"]');
+    if (!radio) { throw new Error("Missing Board filter " + value); }
+    radio.click();
   }
 
   async function run() {
@@ -67,7 +67,7 @@
     });
     report(!!boardTab, "Panel exposes the Board tab");
     boardTab.click();
-    await waitFor(function () { return doc.querySelector(".board-filter-item input") && boardCards().length === 10; }, "the Board and filter SDK");
+    await waitFor(function () { return doc.querySelector(".board-filter-item ui-radio") && boardCards().length === 10; }, "the Board and UI SDK filter");
 
     var openBrowser = doc.querySelector(".board-heading button");
     report(!openBrowser.hidden && openBrowser.textContent === "Open in browser", "keyed Telegram Board offers Open in browser");
@@ -105,18 +105,18 @@
       report(columns > 1, "desktop-width Board layout uses multiple columns");
     }
     var filterRoot = doc.querySelector(".board-filter");
-    report(filterRoot.getAttribute("role") === "radiogroup" && filterRoot.getAttribute("aria-label") === "Filter by status", "status filter has an accessible radio-group name");
-    var allFilter = doc.querySelector('.board-filter-item input[value="all"]');
+    report(filterRoot.getAttribute("role") === "radiogroup" && !!filterRoot.getAttribute("aria-labelledby"), "status filter has an accessible radio-group name");
+    var allFilter = doc.querySelector('.board-filter-item ui-radio[value="all"]');
     allFilter.focus();
     allFilter.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     await waitFor(function () {
-      var workingInput = doc.querySelector('.board-filter-item input[value="working"]');
-      return workingInput.checked && doc.activeElement === workingInput;
+      var workingRadio = doc.querySelector('.board-filter-item ui-radio[value="working"]');
+      return workingRadio.hasAttribute("data-checked") && doc.activeElement === workingRadio;
     }, "keyboard status-filter navigation");
     report(true, "ArrowRight moves the filter and keeps keyboard focus");
-    var workingItem = doc.querySelector('.board-filter-item input[value="working"]').closest(".board-filter-item");
+    var workingItem = doc.querySelector('.board-filter-item ui-radio[value="working"]').closest(".board-filter-item");
     var focusStyle = doc.defaultView.getComputedStyle(workingItem);
-    report(workingItem.hasAttribute("data-focus-visible") && focusStyle.outlineStyle !== "none" && parseFloat(focusStyle.outlineWidth) > 0, "keyboard focus receives a visible filter outline");
+    report(focusStyle.outlineStyle !== "none" && parseFloat(focusStyle.outlineWidth) > 0, "keyboard focus receives a visible filter outline");
 
     var expectedCounts = { working: 4, blocked: 1, idle: 1, done: 1, error: 1, unknown: 1, empty: 1 };
     for (var value of Object.keys(expectedCounts)) {
@@ -132,6 +132,23 @@
     filter("all");
     await waitFor(function () { return boardCards().length === 10; }, "all Board cards after clearing the filter");
 
+    var promptCard = doc.querySelector('[data-board-thread="9101"][data-board-conv="501"]');
+    promptCard.querySelector(".board-card-actions button:last-child").click();
+    await waitFor(function () { return doc.querySelector(".board-prompt-content[data-open]"); }, "the prompt dialog");
+    var prompt = doc.querySelector(".board-prompt-text");
+    prompt.value = "Check the cache retry test.";
+    prompt.dispatchEvent(new Event("input", { bubbles: true }));
+    doc.querySelector(".board-prompt-actions button[type=submit]").click();
+    await waitFor(function () {
+      var notice = doc.querySelector(".board-message");
+      return notice && notice.textContent.indexOf("Prompt sent to pi") >= 0 &&
+        !doc.querySelector(".board-prompt-content[data-open]");
+    }, "page-bound Board prompt send");
+    var promptRequests = await fetch("/test/prompts").then(function (r) { return r.json(); });
+    report(promptRequests.length === 1 && promptRequests[0].page === "fixture-annotate-501" &&
+      /^[0-9a-f]{32}$/.test(promptRequests[0].act) && promptRequests[0].text === "Check the cache retry test.",
+      "Board prompt uses a durable ID and the exact Annotate session");
+
     await fetch("/test/state/status");
     await waitFor(function () {
       var moved = doc.querySelector('[data-board-thread="9101"][data-board-status="done"]');
@@ -142,7 +159,7 @@
     await fetch("/test/state/refresh?fail=1");
     var staleCard = doc.querySelector('[data-board-thread="9107"][data-board-conv="507"]');
     report(!!staleCard, "fixture contains a card with a stale session binding");
-    staleCard.click();
+    staleCard.querySelector(".board-card-actions button").click();
     var retry = await waitFor(function () {
       var update = doc.querySelector(".board-update");
       var tryAgain = update && update.querySelector("button");
@@ -150,10 +167,10 @@
         update.textContent.indexOf("10:10:10") >= 0 && tryAgain;
     }, "failed refresh leaves a recoverable older-data message");
     report(currentQuery().get("p") === "fixture-control" && staleCard.isConnected &&
-      staleCard.getAttribute("aria-disabled") === "true" &&
+      Array.prototype.every.call(staleCard.querySelectorAll("button"), function (b) { return b.disabled; }) &&
       !doc.body.textContent.includes("Board refreshed."), "failed refresh neither claims success nor opens the stale card");
     var attempted = await fetch("/test/requests").then(function (r) { return r.json(); });
-    staleCard.click();
+    staleCard.querySelector(".board-card-actions button").click();
     var afterRepeat = await fetch("/test/requests").then(function (r) { return r.json(); });
     report(afterRepeat.length === attempted.length, "the refused stale card cannot launch again");
     await fetch("/test/state/refresh?fail=0");
@@ -176,7 +193,7 @@
     frame.style.height = "360px";
     frame.contentWindow.scrollTo(0, 140);
     var boardY = await waitFor(function () { return frame.contentWindow.scrollY >= 100 && frame.contentWindow.scrollY; }, "nonzero Board scroll");
-    doc.querySelector('[data-board-thread="9107"][data-board-conv="607"]').click();
+    doc.querySelector('[data-board-thread="9107"][data-board-conv="607"] .board-card-actions button').click();
     await waitFor(function () {
       var query = currentQuery();
       return query.get("p") === "fixture-annotate-607" && query.get("from") === "board" &&
@@ -192,6 +209,59 @@
       return appDocument().activeElement && appDocument().activeElement.id === "board-session-9107-607";
     }, "focus restored to the returned Board card");
     report(Math.abs(frame.contentWindow.scrollY - boardY) <= 2, "return navigation restores the original scroll and focus");
+
+    var promptCount = (await fetch("/test/prompts").then(function (r) { return r.json(); })).length;
+    var secondFrame = document.createElement("iframe");
+    secondFrame.title = "Second synthetic Board tab";
+    secondFrame.style.position = "fixed";
+    secondFrame.style.left = "-10000px";
+    secondFrame.style.width = "390px";
+    secondFrame.style.height = "844px";
+    document.body.appendChild(secondFrame);
+    secondFrame.src = "/app?p=fixture-control&tab=board&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
+    await waitFor(function () {
+      var secondDoc = secondFrame.contentDocument;
+      return secondDoc && secondDoc.querySelectorAll(".board-card").length === 10;
+    }, "the second same-origin Board tab");
+    var firstDoc = appDocument(), secondDoc = secondFrame.contentDocument;
+    var pairSelector = '.board-card[data-board-thread="9102"][data-board-conv="502"]';
+    firstDoc.querySelector(pairSelector + ' button[aria-label^="Send a prompt"]').click();
+    secondDoc.querySelector(pairSelector + ' button[aria-label^="Send a prompt"]').click();
+    firstDoc.querySelector("#board-prompt-text").value = "Synthetic concurrent prompt";
+    firstDoc.querySelector("#board-prompt-text").dispatchEvent(new firstDoc.defaultView.Event("input", { bubbles: true }));
+    secondDoc.querySelector("#board-prompt-text").value = "Synthetic concurrent prompt";
+    secondDoc.querySelector("#board-prompt-text").dispatchEvent(new secondDoc.defaultView.Event("input", { bubbles: true }));
+    await fetch("/test/slow-next-prompt");
+    firstDoc.querySelector(".board-prompt-form").dispatchEvent(new firstDoc.defaultView.Event("submit", { bubbles: true, cancelable: true }));
+    secondDoc.querySelector(".board-prompt-form").dispatchEvent(new secondDoc.defaultView.Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise(function (resolve) { setTimeout(resolve, 750); });
+    var concurrentPrompts = await fetch("/test/prompts").then(function (r) { return r.json(); });
+    report(concurrentPrompts.length === promptCount + 1 &&
+      concurrentPrompts[promptCount].text === "Synthetic concurrent prompt",
+      "simultaneous Board tabs submit one prompt request");
+    report([firstDoc, secondDoc].some(function (tab) {
+      return tab.querySelector(".board-prompt-status").textContent.indexOf("Another Board tab") >= 0;
+    }), "the other Board tab explains that a send is already in progress");
+    secondFrame.remove();
+
+    var previousDoc = appDocument();
+    var localTicket = "a".repeat(64);
+    frame.src = "/app?p=fixture-control&tab=board&local=1#rex-tg-local=" + localTicket;
+    await waitFor(function () {
+      return appDocument() !== previousDoc && appDocument().getElementById("title") &&
+        appDocument().getElementById("title").textContent === "Synthetic Panel" && boardCards().length === 10;
+    }, "the local Board session");
+    doc = appDocument();
+    var localQuery = currentQuery();
+    report(localQuery.get("local") === "1" && !localQuery.has("k") && !frame.contentWindow.location.hash,
+      "local Board clears the one-time ticket and uses no keyboard key in its URL");
+    report(!doc.querySelector('script[src*="telegram.org"]'), "local Board does not load Telegram's remote script");
+    report(doc.querySelector(".board-heading button").hidden, "local Board does not offer the keyed Open in browser action");
+    var localRedeems = await fetch("/test/local-redeems").then(function (r) { return r.json(); });
+    report(localRedeems.length === 1 && localRedeems[0] === localTicket, "local Board redeems the ticket in a POST body");
+    var localReads = await fetch("/test/local-session-reads").then(function (r) { return r.json(); });
+    report(localReads.length > 0 && localReads.every(function (cookie) { return cookie.indexOf("rex-tg-local=fixture-" + "session") >= 0; }),
+      "local Board data reads use the redeemed same-origin session cookie");
     result.dataset.result = "passed";
     result.textContent = "PASS — synthetic Board browser checks completed.";
   }

@@ -160,7 +160,7 @@ func Run(ctx context.Context, opt Options) error {
 	d.kb = kb
 	tg.OnHold(d.noteHold) // a long Telegram wait outlives a restart (hold.go)
 	defer tg.OnHold(nil)
-	if d.miniAppOn() && opt.Token != "" {
+	if d.miniAppServerOn() && opt.Token != "" {
 		d.miniSecret = miniapp.Secret(opt.Token) // the key that checks Telegram's signature, not the token
 	}
 	if opt.HasProgram != nil {
