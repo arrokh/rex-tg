@@ -429,7 +429,10 @@ func (s *Server) controlState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st.At = s.now().Format("15:04:05")
-	_ = json.NewEncoder(w).Encode(st)
+	_ = json.NewEncoder(w).Encode(struct {
+		ControlState
+		CanSendPrompts bool `json:"can_send_prompts"`
+	}{ControlState: st, CanSendPrompts: s.annot != nil && s.canSendBoundMessage(r)})
 }
 
 // folderKey is the key of a folder explorer read in Server.reads.
@@ -474,7 +477,7 @@ func (s *Server) controlDo(w http.ResponseWriter, r *http.Request) {
 	if !s.controlAllowed(w, r) {
 		return
 	}
-	if !s.keyed(r) {
+	if !s.keyed(r) && !s.localSessionOK(r) {
 		if _, err := CheckInitData(r.Header.Get("X-Telegram-Init-Data"), s.secret, s.now(), ActMaxAge); err != nil {
 			http.Error(w, `{"error":"This panel was opened more than an hour ago. Close it and open it again with /rt."}`, http.StatusForbidden)
 			return

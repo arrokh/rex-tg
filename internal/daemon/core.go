@@ -425,7 +425,7 @@ func (d *daemon) run(parent context.Context) error {
 	d.spawn(func() { d.rexEventLoop(ctx) })
 	d.spawn(func() { d.spoolLoop(ctx) })
 	d.spawn(func() { d.pollLoop(ctx) })
-	if d.miniAppOn() && len(d.miniSecret) > 0 {
+	if d.miniAppServerOn() && len(d.miniSecret) > 0 {
 		d.spawn(func() { d.serveMiniApp(ctx) })
 	}
 	if d.cfg.Display.Stream {

@@ -57,6 +57,27 @@ func (d *daemon) miniAppOn() bool {
 	return strings.TrimSpace(d.cfg.MiniApp.URL) != "" && d.cfg.MiniAppProblem() == ""
 }
 
+// miniAppServerOn also runs the loopback Board when Telegram's Mini App URL
+// is unset. Without that URL, the server must stay on a loopback address.
+func (d *daemon) miniAppServerOn() bool {
+	if strings.TrimSpace(d.cfg.MiniApp.URL) != "" {
+		return d.miniAppOn()
+	}
+	host, portText, err := net.SplitHostPort(d.cfg.MiniApp.Listen)
+	if err != nil {
+		return false
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // miniBase is the Mini App's address for page buttons, or "" when the Mini
 // App is off (no url, or settings that are not safe): then no button leads
 // to a server that does not run.
@@ -67,8 +88,11 @@ func miniBase(cfg config.Config) string {
 	return strings.TrimSpace(cfg.MiniApp.URL)
 }
 
-// miniAppReady tells whether the Mini App's server listens: only then do
-// answers send their readers to it.
+// miniAppServerReady tells whether the local or Telegram Mini App server listens.
+func (d *daemon) miniAppServerReady() bool { return d.miniAppServerOn() && d.miniUp.Load() }
+
+// miniAppReady tells whether the Telegram Mini App is configured and listening.
+// Only then do answers send their readers to it.
 func (d *daemon) miniAppReady() bool { return d.miniAppOn() && d.miniUp.Load() }
 
 // miniAppURL is the address of a page in the Mini App.

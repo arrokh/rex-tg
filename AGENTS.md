@@ -16,6 +16,10 @@ Guidance for coding agents (Claude Code, Codex, pi, and others) that work in thi
 - `make e2e` runs the end-to-end tests against a real Rex server. They use isolated sockets and scratch sessions.
 - `make install` builds and installs `~/.local/bin/rex-tg`.
 
+## Mini App UI
+- Before any Mini App UI change, follow `.agents/skills/ui-sdk/SKILL.md` and read the pinned web docs at `internal/miniapp/third_party/ui-sdk/node_modules/@ui-sdk/web/docs/llms.txt` (run `npm ci` in that directory first if needed).
+- Rebuild the locally served UI SDK bundle with `npm run build` in `internal/miniapp/third_party/ui-sdk`.
+
 ## Test routine
 
 - While you work, run the tests of the package you change, for example `go test ./internal/daemon/` (about 10 seconds). `make core` runs one daemon test per core flow in a few seconds. Its list of tests is in the `Makefile`.

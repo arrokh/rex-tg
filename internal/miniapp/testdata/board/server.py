@@ -1,12 +1,14 @@
 """Loopback-only synthetic HTTP server for Mini App Board browser checks."""
 
 import json
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).resolve().parent
+FIXTURE_SESSION = "fixture-" + "session"
 
 
 class FixtureServer(ThreadingHTTPServer):
@@ -16,6 +18,10 @@ class FixtureServer(ThreadingHTTPServer):
         self.status_changed = False
         self.fail_refresh = False
         self.launch_requests = []
+        self.prompt_requests = []
+        self.slow_next_prompt = False
+        self.local_redeems = []
+        self.local_session_reads = []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -34,8 +40,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_json(self, payload, status=200):
-        self.send_bytes(json.dumps(payload).encode(), "application/json; charset=utf-8", status)
+    def send_json(self, payload, status=200, headers=None):
+        self.send_bytes(json.dumps(payload).encode(), "application/json; charset=utf-8", status, headers)
 
     def do_GET(self):
         request = urlsplit(self.path)
@@ -59,6 +65,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/test/requests":
             self.send_json(self.server.launch_requests)
             return
+        if path == "/test/prompts":
+            self.send_json(self.server.prompt_requests)
+            return
+        if path == "/test/slow-next-prompt":
+            self.server.slow_next_prompt = True
+            self.send_json({"slow": True})
+            return
+        if path == "/test/local-redeems":
+            self.send_json(self.server.local_redeems)
+            return
+        if path == "/test/local-session-reads":
+            self.send_json(self.server.local_session_reads)
+            return
         if path == "/test/smoke":
             body = (FIXTURES / "smoke.html").read_bytes()
             self.send_bytes(body, "text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
@@ -66,16 +85,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/app":
             body = (ROOT / "app.html").read_bytes()
             telegram_script = b'<script src="https://telegram.org/js/telegram-web-app.js"></script>'
+            local = query.get("local") == ["1"]
             mock = b'<script src="/test/telegram.js"></script>' if query.get("mock_tg") == ["1"] else b""
-            body = body.replace(telegram_script, mock)
-            csp = "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'"
+            body = body.replace(telegram_script, b"" if local else mock)
+            script_source = "'self'" if local else "'self' https://telegram.org"
+            csp = "default-src 'none'; script-src " + script_source + "; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'"
             self.send_bytes(body, "text/html; charset=utf-8", headers={"Content-Security-Policy": csp, "Cache-Control": "no-store"})
             return
         if path == "/app.js":
             self.send_bytes((ROOT / "app.js").read_bytes(), "text/javascript; charset=utf-8")
             return
-        if path == "/board-filter-1.49.0.js":
-            self.send_bytes((ROOT / "third_party/board-filter-1.49.0.js.gz").read_bytes(), "text/javascript; charset=utf-8", headers={"Content-Encoding": "gzip", "Cache-Control": "public, max-age=604800, immutable"})
+        if path == "/ui-sdk-0.1.0-beta.24.js":
+            self.send_bytes((ROOT / "third_party/ui-sdk-0.1.0-beta.24.js.gz").read_bytes(), "text/javascript; charset=utf-8", headers={"Content-Encoding": "gzip", "Cache-Control": "public, max-age=604800, immutable"})
+            return
+        if path == "/ui-sdk-0.1.0-beta.24.css":
+            self.send_bytes((ROOT / "third_party/ui-sdk-0.1.0-beta.24.css").read_bytes(), "text/css; charset=utf-8", headers={"Cache-Control": "public, max-age=604800, immutable"})
             return
         if path == "/api/page":
             page_id = query.get("id", [""])[0]
@@ -88,11 +112,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Synthetic page not found."}, 404)
             return
         if path == "/api/control":
+            if self.headers.get("Cookie"):
+                self.server.local_session_reads.append(self.headers["Cookie"])
             if self.server.fail_refresh:
                 self.send_json({"error": "Synthetic refresh failure."}, 503)
                 return
             filename = "control-state-moved.json" if self.server.phase == "moved" else "control-state.json"
             state = json.loads((FIXTURES / filename).read_bytes())
+            state["can_send_prompts"] = True
             if self.server.status_changed:
                 state["at"] = "10:10:10"
                 state["agents"][0]["rexState"] = "done"
@@ -121,6 +148,30 @@ class Handler(BaseHTTPRequestHandler):
                 "items": [{"id": 1, "at": "Jan 2 10:00", "html": "<p>Synthetic answer for session " + conv + "</p>", "bookmarkable": False, "bookmarked": False}],
                 "more": False
             })
+            return
+        self.send_json({"error": "Synthetic route not found."}, 404)
+
+    def do_POST(self):
+        request = urlsplit(self.path)
+        query = parse_qs(request.query)
+        if request.path == "/api/local/redeem":
+            size = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(size))
+            self.server.local_redeems.append(payload.get("ticket", ""))
+            self.send_json({"ok": True}, headers={"Set-Cookie": "rex-tg-local=" + FIXTURE_SESSION + "; Path=/; HttpOnly; SameSite=Strict"})
+            return
+        if request.path == "/api/annotate/send":
+            size = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(size))
+            self.server.prompt_requests.append({
+                "page": query.get("id", [""])[0],
+                "act": payload.get("act", ""),
+                "text": payload.get("text", ""),
+            })
+            if self.server.slow_next_prompt:
+                self.server.slow_next_prompt = False
+                time.sleep(0.5)
+            self.send_json({"ok": True, "message": "Prompt queued."})
             return
         self.send_json({"error": "Synthetic route not found."}, 404)
 

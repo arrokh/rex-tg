@@ -86,6 +86,31 @@
   if (tg && tg.onEvent) { tg.onEvent("themeChanged", function () { setTheme(root.getAttribute("data-theme")); }); }
   setTheme(load("rex-tg.theme"));
   var params = new URLSearchParams(location.search);
+  var localBrowserMode = params.get("local") === "1";
+  var localTicket = "";
+  var localAuthPromise = Promise.resolve({ ok: true });
+  if (localBrowserMode) {
+    var ticketMatch = /^#rex-tg-local=([0-9a-f]{64})$/.exec(location.hash);
+    if (ticketMatch) {
+      localTicket = ticketMatch[1];
+      try { history.replaceState(history.state, "", location.pathname + location.search); } catch (e) { /* the ticket expires and can be replaced with rex-tg open */ }
+      localAuthPromise = fetch("/api/local/redeem", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticket: localTicket })
+      }).then(function (r) {
+        return r.json().catch(function () { return null; }).then(function (body) {
+          if (!r.ok || !body || body.ok !== true) {
+            var error = new Error((body && body.error) || "Could not verify local Board access.");
+            error.status = r.status;
+            throw error;
+          }
+          return { ok: true };
+        });
+      }).catch(function (error) { return { error: error }; });
+    }
+  }
   var id = params.get("p") || "";
   var externalBookmarksMode = params.get("from") === "external-bookmarks";
   var externalAnswerMode = params.get("from") === "external-answer";
@@ -95,18 +120,18 @@
   if (externalAnswerMode) { document.body.classList.add("external-answer"); }
   var canOpenExternalHTML = false, canOpenExternalVideo = false, canOpenExternalPDF = false, canOpenExternalBookmarks = false, canOpenExternalAnswer = false;
   var goView = params.get("go") || "";
-  var initData = externalMode ? "" : (tg ? tg.initData : "");
+  var initData = externalMode || localBrowserMode ? "" : (tg ? tg.initData : "");
   // The keyboard's buttons open this page with a key (k): it authorizes reads
   // and validated control-panel actions, and is kept for pages that follow.
   // External pages use only the verified Tailscale identity instead.
-  var key = externalMode ? "" : (params.get("k") || "");
+  var key = externalMode || localBrowserMode ? "" : (params.get("k") || "");
   if (key) {
     try { sessionStorage.setItem("rex-tg.key", key); } catch (e) { /* the key stays in the links */ }
-  } else if (!externalMode) {
+  } else if (!externalMode && !localBrowserMode) {
     try { key = sessionStorage.getItem("rex-tg.key") || ""; } catch (e) { key = ""; }
   }
-  var keyMode = !externalMode && !initData && !!key;
-  if (!initData && !key && !externalMode) {
+  var keyMode = !externalMode && !localBrowserMode && !initData && !!key;
+  if (!initData && !key && !externalMode && !localBrowserMode) {
     page.textContent = "Open this page from its button in Telegram.";
     return;
   }
@@ -118,7 +143,8 @@
     ["p", "from", "go", "t"].forEach(function (n) {
       if (q[n] !== undefined && q[n] !== "") { s.push(n + "=" + encodeURIComponent(q[n])); }
     });
-    return "app?" + s.join("&") + location.hash;
+    if (localBrowserMode) { s.push("local=1"); }
+    return "app?" + s.join("&") + (localBrowserMode ? "" : location.hash);
   }
   function updateBookmarkURL(bookmarkID) {
     var url = new URL(window.location.href);
@@ -137,7 +163,7 @@
     else if (externalAnnotateMode) { headers = { "X-Rex-External-Annotate": "1" }; }
     else if (keyMode) { headers = { "X-Rex-Key": key }; }
     else { headers = { "X-Telegram-Init-Data": initData }; }
-    var opt = { headers: headers };
+    var opt = { headers: headers, credentials: "same-origin" };
     var timer = null;
     if (body !== undefined) {
       opt.method = "POST";
@@ -149,13 +175,21 @@
       timer = setTimeout(function () { ac.abort(); }, wait);
     }
     // The timer runs until the body is read, and stops on every path.
-    return fetch(path, opt).then(function (r) {
+    var request = localBrowserMode
+      ? localAuthPromise.then(function (auth) {
+        if (auth.error) { throw auth.error; }
+        return fetch(path, opt);
+      })
+      : fetch(path, opt);
+    return request.then(function (r) {
       return r.json().catch(function (e) {
         if (e && e.name === "AbortError") { throw e; }
         return null;
       }).then(function (body) {
         if (!r.ok || !body) {
-          var err = new Error((body && body.error) || ("HTTP " + r.status));
+          var err = new Error(localBrowserMode && r.status === 403
+            ? "Local Board access expired. Run rex-tg open again."
+            : (body && body.error) || ("HTTP " + r.status));
           err.status = r.status;
           throw err;
         }
@@ -1682,7 +1716,6 @@
     var cards = {}; // by pane: { sig, el }
     var sheet = null, newPanel = null;
     var boardFilter = load("rex-tg.panel.board-filter") || "all";
-    var boardFilterCleanup = null, boardFilterLoad = null;
     var boardCards = Object.create(null);
     var boardNoticeText = "", boardCheckingLink = false, refreshError = "";
     var boardRejected = Object.create(null);
@@ -2102,9 +2135,12 @@
     });
     boardHeading.appendChild(boardBrowser);
     boardHead.appendChild(boardHeading);
-    boardHead.appendChild(el("p", "board-subtitle", "Open Annotate for a linked session. The Board refreshes while this panel is visible."));
-    var boardFilterLabel = el("h3", "board-filter-label", "Filter by status");
-    var boardFilterRoot = el("div", "board-filter");
+    boardHead.appendChild(el("p", "board-subtitle", "Inspect a linked session or send a prompt to that exact conversation. Live state refreshes every five seconds."));
+    var boardFilterField = el("ui-field", "board-filter-field");
+    var boardFilterLabel = el("ui-field-label", "board-filter-label", "Filter by status");
+    var boardFilterRoot = el("ui-radio-group", "board-filter");
+    boardFilterField.appendChild(boardFilterLabel);
+    boardFilterField.appendChild(boardFilterRoot);
     var boardNotice = el("div", "board-message", "");
     boardNotice.hidden = true;
     boardNotice.setAttribute("role", "alert");
@@ -2124,13 +2160,59 @@
     boardEmpty.hidden = true;
     var boardFoot = el("div", "foot", "");
     boardView.appendChild(boardHead);
-    boardView.appendChild(boardFilterLabel);
-    boardView.appendChild(boardFilterRoot);
+    boardView.appendChild(boardFilterField);
     boardView.appendChild(boardNotice);
     boardView.appendChild(boardUpdate);
     boardView.appendChild(boardGrid);
     boardView.appendChild(boardEmpty);
     boardView.appendChild(boardFoot);
+
+    var boardPromptDialog = el("ui-dialog", "board-prompt-dialog");
+    boardPromptDialog.setAttribute("presentation", "auto");
+    var boardPromptBackdrop = el("ui-dialog-backdrop", "board-prompt-backdrop");
+    boardPromptBackdrop.hidden = true;
+    var boardPromptContent = el("ui-dialog-content", "board-prompt-content");
+    boardPromptContent.setAttribute("initial-focus", "#board-prompt-text");
+    boardPromptContent.hidden = true;
+    boardPromptContent.appendChild(el("ui-dialog-title", "board-prompt-title", "Send a prompt"));
+    boardPromptContent.appendChild(el("ui-dialog-description", "board-prompt-description", "This message goes to the exact topic and conversation linked to this session."));
+    var boardPromptTarget = el("p", "board-prompt-target", "");
+    boardPromptContent.appendChild(boardPromptTarget);
+    var boardPromptForm = el("form", "board-prompt-form");
+    var boardPromptField = el("ui-field", "board-prompt-field");
+    boardPromptField.appendChild(el("ui-field-label", "", "Prompt"));
+    var boardPromptControl = el("ui-textarea", "board-prompt-control");
+    boardPromptControl.setAttribute("auto-resize", "");
+    boardPromptControl.setAttribute("submit-shortcut", "mod+enter");
+    var boardPromptText = el("textarea", "board-prompt-text");
+    boardPromptText.id = "board-prompt-text";
+    boardPromptText.rows = 6;
+    boardPromptText.maxLength = 16000;
+    boardPromptText.placeholder = "What should the agent do?";
+    boardPromptText.setAttribute("autocapitalize", "sentences");
+    boardPromptControl.appendChild(boardPromptText);
+    boardPromptField.appendChild(boardPromptControl);
+    boardPromptField.appendChild(el("ui-field-description", "", "Up to 16,000 bytes. Press Command+Enter or Control+Enter to send."));
+    boardPromptForm.appendChild(boardPromptField);
+    var boardPromptStatus = el("p", "board-prompt-status", "");
+    boardPromptStatus.setAttribute("role", "status");
+    boardPromptStatus.setAttribute("aria-live", "polite");
+    boardPromptForm.appendChild(boardPromptStatus);
+    var boardPromptActions = el("div", "board-prompt-actions");
+    var boardPromptSend = button("Send prompt", "btn primary");
+    boardPromptSend.type = "submit";
+    var boardPromptClose = el("ui-dialog-close", "board-prompt-close");
+    var boardPromptCancel = button("Cancel", "btn");
+    boardPromptCancel.type = "button";
+    boardPromptClose.appendChild(boardPromptCancel);
+    boardPromptActions.appendChild(boardPromptClose);
+    boardPromptActions.appendChild(boardPromptSend);
+    boardPromptForm.appendChild(boardPromptActions);
+    boardPromptContent.appendChild(boardPromptForm);
+    boardPromptDialog.appendChild(boardPromptBackdrop);
+    boardPromptDialog.appendChild(boardPromptContent);
+    boardView.appendChild(boardPromptDialog);
+
     var boardFilterOptions = [
       { value: "all", label: "All" },
       { value: "working", label: "Working" },
@@ -2142,53 +2224,36 @@
       { value: "empty", label: "No state" }
     ];
     if (!boardFilterOptions.some(function (option) { return option.value === boardFilter; })) { boardFilter = "all"; }
+    boardFilterRoot.setAttribute("default-value", boardFilter);
+    boardFilterRoot.setAttribute("name", "board-status");
+    boardFilterOptions.forEach(function (option) {
+      var label = el("label", "board-filter-item");
+      var radio = el("ui-radio", "");
+      radio.setAttribute("value", option.value);
+      radio.appendChild(el("ui-radio-indicator", ""));
+      label.appendChild(radio);
+      label.appendChild(document.createTextNode(option.label));
+      boardFilterRoot.appendChild(label);
+    });
+    if (boardFilterRoot.api && boardFilterRoot.api.setValue) { boardFilterRoot.api.setValue(boardFilter); }
+    boardFilterRoot.addEventListener("valuechange", function (event) {
+      var value = event.detail.value;
+      if (boardFilterOptions.some(function (option) { return option.value === value; })) {
+        boardFilter = value;
+        save("rex-tg.panel.board-filter", value === "all" ? null : value);
+        drawBoard();
+      }
+    });
     var boardGroupOrder = ["working", "blocked", "idle", "done", "error", "unknown", "empty"];
     var boardGroupLabel = {
       working: "Working", blocked: "Blocked", idle: "Idle", done: "Done", error: "Error",
       unknown: "Unknown", empty: "State unavailable"
     };
     var boardStateValues = ["working", "blocked", "idle", "done", "error"];
-    var boardFilterPath = "board-filter-1.49.0.js";
     function setBoardNotice(message) {
       boardNoticeText = message || "";
       boardNotice.textContent = boardNoticeText;
       boardNotice.hidden = !boardNoticeText;
-    }
-    function mountBoardFilter() {
-      if (boardFilterCleanup || !window.RexBoardFilter) { return; }
-      if (boardNoticeText === "The status filter could not be loaded. Reopen the Board to try again.") { setBoardNotice(""); }
-      boardFilterCleanup = window.RexBoardFilter.mount(boardFilterRoot, boardFilterLabel, {
-        id: "rex-board-status-filter",
-        value: boardFilter,
-        items: boardFilterOptions,
-        onChange: function (value) {
-          if (boardFilterOptions.some(function (option) { return option.value === value; })) {
-            boardFilter = value;
-            save("rex-tg.panel.board-filter", value === "all" ? null : value);
-            drawBoard();
-          }
-        }
-      });
-    }
-    function loadBoardFilter() {
-      if (window.RexBoardFilter) { mountBoardFilter(); return; }
-      if (boardFilterLoad) { return; }
-      boardFilterLoad = new Promise(function (resolve, reject) {
-        var script = document.createElement("script");
-        script.src = boardFilterPath;
-        script.async = true;
-        script.onload = function () {
-          if (window.RexBoardFilter && typeof window.RexBoardFilter.mount === "function") { resolve(); }
-          else { reject(new Error("filter SDK unavailable")); }
-        };
-        script.onerror = function () { reject(new Error("filter SDK unavailable")); };
-        document.head.appendChild(script);
-      }).then(function () {
-        mountBoardFilter();
-      }).catch(function () {
-        boardFilterLoad = null;
-        setBoardNotice("The status filter could not be loaded. Reopen the Board to try again.");
-      });
     }
     function exactBoardID(value) {
       if (typeof value === "string") { return /^[1-9][0-9]*$/.test(value) ? value : ""; }
@@ -2238,17 +2303,18 @@
       if (old && old.el.getAttribute("aria-busy") === "true") {
         if (!pendingBoardReturn()) { return old.el; }
         old.el.removeAttribute("aria-busy");
-        old.el.removeAttribute("aria-disabled");
+        Array.prototype.forEach.call(old.el.querySelectorAll("button"), function (b) { b.disabled = !!boardRejected[pair.key]; });
       }
       if (old && old.signature === signature) { return old.el; }
-      var card = button("", "board-card board-tone-" + status);
+      var card = el("div", "board-card board-tone-" + status);
       card.id = "board-session-" + pair.thread + "-" + pair.conv;
+      card.tabIndex = -1;
+      card.setAttribute("role", "group");
       card.setAttribute("data-board-pair", pair.key);
       card.setAttribute("data-board-thread", pair.thread);
       card.setAttribute("data-board-conv", pair.conv);
       card.setAttribute("data-board-status", status);
-      if (boardRejected[pair.key]) { card.setAttribute("aria-disabled", "true"); }
-      card.setAttribute("aria-label", "Annotate " + titleText + "; " + (agent.agent || "agent unavailable") + "; " + (agent.folder || "folder unavailable") + "; " + boardStatusText(agent));
+      card.setAttribute("aria-label", titleText + "; " + (agent.agent || "agent unavailable") + "; " + (agent.folder || "folder unavailable") + "; " + boardStatusText(agent));
       card.appendChild(el("span", "board-card-name", titleText));
       if (agent.title && agent.title !== titleText) { card.appendChild(el("span", "board-card-title", agent.title)); }
       var meta = el("span", "board-card-meta");
@@ -2256,7 +2322,21 @@
       card.appendChild(meta);
       card.appendChild(el("span", "board-card-folder", agent.folder || "Folder unavailable"));
       card.appendChild(el("span", "board-card-state", boardStatusText(agent)));
-      card.addEventListener("click", function () { launchBoardCard(agent, pair, card); });
+      var actions = el("div", "board-card-actions");
+      var annotate = button("Annotate", "btn small");
+      annotate.type = "button";
+      annotate.setAttribute("data-board-pair", pair.key);
+      annotate.disabled = !!boardRejected[pair.key];
+      annotate.addEventListener("click", function () { launchBoardCard(agent, pair, card); });
+      var prompt = button("Prompt", "btn small primary");
+      prompt.type = "button";
+      prompt.setAttribute("data-board-pair", pair.key);
+      prompt.setAttribute("aria-label", "Send a prompt to " + titleText);
+      prompt.disabled = !!boardRejected[pair.key];
+      prompt.addEventListener("click", function () { openBoardPrompt(agent, pair); });
+      actions.appendChild(annotate);
+      actions.appendChild(prompt);
+      card.appendChild(actions);
       boardCards[pair.key] = { signature: signature, el: card };
       return card;
     }
@@ -2313,7 +2393,8 @@
       if (id) { query.set("p", id); }
       query.set("tab", "board");
       if (params.get("from") === "kb") { query.set("from", "kb"); }
-      return location.pathname + "?" + query.toString() + location.hash;
+      if (localBrowserMode) { query.set("local", "1"); }
+      return location.pathname + "?" + query.toString() + (localBrowserMode ? "" : location.hash);
     }
     function saveBoardReturn(pair) {
       try {
@@ -2342,7 +2423,7 @@
     function launchBoardCard(agent, pair, card) {
       if (boardRejected[pair.key] || card.getAttribute("aria-busy") === "true") { return; }
       card.setAttribute("aria-busy", "true");
-      card.setAttribute("aria-disabled", "true");
+      Array.prototype.forEach.call(card.querySelectorAll("button"), function (b) { b.disabled = true; });
       api("api/launch?go=annotate&t=" + encodeURIComponent(pair.thread) + "&conv=" + encodeURIComponent(pair.conv))
         .then(function (result) {
           if (!result.page) { throw new Error("No Annotate page was returned."); }
@@ -2352,10 +2433,10 @@
         })
         .catch(function (e) {
           card.removeAttribute("aria-busy");
-          card.removeAttribute("aria-disabled");
+          Array.prototype.forEach.call(card.querySelectorAll("button"), function (b) { b.disabled = !!boardRejected[pair.key]; });
           if (e && e.status === 409) {
             boardRejected[pair.key] = true;
-            card.setAttribute("aria-disabled", "true");
+            Array.prototype.forEach.call(card.querySelectorAll("button"), function (b) { b.disabled = true; });
             boardCheckingLink = true;
             setBoardNotice("This card is out of date. Its session link changed, so Annotate was not opened.");
             refresh(true);
@@ -2364,6 +2445,222 @@
           setBoardNotice("Annotate could not be opened. Refresh the Board and try again.");
         });
     }
+
+    var boardPromptPair = null, boardPromptAgent = null, boardPromptBusy = false, boardPromptStatusText = "";
+    var boardPromptPendingTTL = 10 * 60 * 1000;
+    function boardPromptPendingKey(pair) {
+      return "rex-tg.board.pending." + pair.thread + "." + pair.conv;
+    }
+    function readBoardPromptPending(pair) {
+      try {
+        var pending = JSON.parse(load(boardPromptPendingKey(pair)) || "null");
+        if (pending && /^[0-9a-f]{32}$/.test(pending.act || "") && typeof pending.text === "string" && isFinite(pending.at)) {
+          return pending;
+        }
+      } catch (e) { /* no usable pending send */ }
+      return null;
+    }
+    function writeBoardPromptPending(pair, pending) {
+      try {
+        if (pending) { localStorage.setItem(boardPromptPendingKey(pair), JSON.stringify(pending)); }
+        else { localStorage.removeItem(boardPromptPendingKey(pair)); }
+        return true;
+      } catch (e) { return false; }
+    }
+    function boardPromptPermissionText() {
+      if (keyMode) { return "Sending from a browser needs your verified Tailscale login. Turn on Tailscale, or use the Board inside Telegram."; }
+      if (localBrowserMode) { return "Local Board access expired. Run rex-tg open again."; }
+      return "Open the Board from Telegram to send a prompt.";
+    }
+    function syncBoardPrompt() {
+      var text = boardPromptText.value;
+      var tooLong = utf8Length(text) > 16000;
+      var allowed = !!(state && state.can_send_prompts === true);
+      boardPromptSend.disabled = boardPromptBusy || !allowed || !text.trim() || tooLong;
+      boardPromptSend.textContent = boardPromptBusy ? "Sending…" : "Send prompt";
+      boardPromptSend.setAttribute("aria-busy", boardPromptBusy ? "true" : "false");
+      if (boardPromptBusy) {
+        boardPromptDialog.setAttribute("dismissible", "false");
+      } else {
+        boardPromptDialog.removeAttribute("dismissible");
+      }
+      var message = boardPromptStatusText;
+      if (!message && tooLong) { message = "This prompt is over 16,000 bytes. Shorten it before sending."; }
+      if (!message && !allowed) { message = boardPromptPermissionText(); }
+      boardPromptStatus.textContent = message;
+    }
+    function openBoardPrompt(agent, pair) {
+      if (boardRejected[pair.key]) { return; }
+      boardPromptPair = pair;
+      boardPromptAgent = agent;
+      var pending = readBoardPromptPending(pair);
+      var target = (agent.agent || "Agent") + " · " + boardTitle(agent) + " · session " + pair.conv + " · " + (agent.folder || "folder unavailable");
+      boardPromptTarget.textContent = target;
+      boardPromptText.value = pending ? pending.text : "";
+      boardPromptStatusText = pending
+        ? "A prompt with a saved send ID may still arrive. Retrying the same text checks that action; a different or older prompt asks before sending again."
+        : "";
+      syncBoardPrompt();
+      boardPromptDialog.open = true;
+    }
+    // localStorage preserves an uncertain send, but it cannot claim one atomically across tabs.
+    // Hold a same-origin Web Lock through the outcome; without one, sending fails closed.
+    function withBoardPromptLock(pair, action) {
+      var locks = window.navigator && window.navigator.locks;
+      if (!locks || typeof locks.request !== "function") {
+        boardPromptStatusText = "This browser can't safely coordinate prompts across Board tabs. Update it before sending.";
+        syncBoardPrompt();
+        return;
+      }
+      return locks.request("rex-tg-board-prompt:" + pair.key, { ifAvailable: true }, function (lock) {
+        if (!lock) {
+          boardPromptStatusText = "Another Board tab may be sending a prompt to this session. Check the topic before trying again.";
+          syncBoardPrompt();
+          return;
+        }
+        return action();
+      }).catch(function () {
+        boardPromptStatusText = "Could not safely coordinate prompt sending. Check the topic before trying again.";
+        syncBoardPrompt();
+      });
+    }
+    function sendBoardPrompt(pair, text, confirmedNew) {
+      if (!pair || !boardPromptPair || boardPromptPair.key !== pair.key || boardPromptText.value !== text) {
+        boardPromptStatusText = "The prompt changed before it could be sent. Check the text and try again.";
+        syncBoardPrompt();
+        return;
+      }
+      return withBoardPromptLock(pair, function () {
+        var previous = readBoardPromptPending(pair);
+        if (previous) {
+          if (previous.text === text && Date.now() - previous.at < boardPromptPendingTTL) {
+            return startBoardPromptSend(previous, pair, text);
+          }
+          if (!confirmedNew) {
+            boardPromptStatusText = "An earlier prompt may still arrive. Check the topic before trying again.";
+            syncBoardPrompt();
+            return;
+          }
+        }
+        return startBoardPromptSend(null, pair, text);
+      });
+    }
+    function submitBoardPrompt() {
+      if (boardPromptBusy || !boardPromptPair || !boardPromptAgent) { return; }
+      var text = boardPromptText.value, pair = boardPromptPair;
+      if (!text.trim()) { return; }
+      if (utf8Length(text) > 16000) {
+        boardPromptStatusText = "This prompt is over 16,000 bytes. Shorten it before sending.";
+        syncBoardPrompt();
+        return;
+      }
+      if (!state || state.can_send_prompts !== true) {
+        boardPromptStatusText = boardPromptPermissionText();
+        syncBoardPrompt();
+        return;
+      }
+      var previous = readBoardPromptPending(pair);
+      if (previous && !(previous.text === text && Date.now() - previous.at < boardPromptPendingTTL)) {
+        confirmAsk({
+          title: Date.now() - previous.at < boardPromptPendingTTL ? "Send another prompt?" : "Check before sending again",
+          message: "The earlier prompt may still reach this agent. Check the topic first, then confirm if you want to send this prompt as a second message.",
+          ok: "Send again"
+        }, function () { sendBoardPrompt(pair, text, true); });
+        return;
+      }
+      sendBoardPrompt(pair, text, false);
+    }
+    function startBoardPromptSend(reuse, pair, text) {
+      if (boardPromptBusy || !pair || !boardPromptPair || boardPromptPair.key !== pair.key || boardPromptText.value !== text) { return; }
+      var pending;
+      try { pending = reuse || { act: act(), text: text, at: Date.now() }; }
+      catch (e) {
+        boardPromptStatusText = "Could not create a safe send ID. The prompt was not sent.";
+        syncBoardPrompt();
+        return;
+      }
+      if (pending.text !== text) {
+        boardPromptStatusText = "The saved prompt differs. Check the text and try again.";
+        syncBoardPrompt();
+        return;
+      }
+      if (!writeBoardPromptPending(pair, pending)) {
+        boardPromptStatusText = "Could not save a safe send ID on this device. The prompt was not sent.";
+        syncBoardPrompt();
+        return;
+      }
+      boardPromptBusy = true;
+      boardPromptStatusText = "Checking the exact linked session…";
+      syncBoardPrompt();
+      var tries = 0, sendStarted = false;
+      function attempt(pageID) {
+        return api("api/annotate/send?id=" + encodeURIComponent(pageID), { act: pending.act, text: pending.text })
+          .then(function (result) {
+            if (result.pending && tries < 4) {
+              tries++;
+              return new Promise(function (resolve) { setTimeout(resolve, 1500); }).then(function () { return attempt(pageID); });
+            }
+            return result;
+          })
+          .catch(function (error) {
+            var message = error.message || "The prompt was not sent.";
+            if (!error.status || error.status >= 500) {
+              if (tries < 4) {
+                tries++;
+                return new Promise(function (resolve) { setTimeout(resolve, 1500); }).then(function () { return attempt(pageID); });
+              }
+              return { ok: false, pending: true, message: message + " The prompt may still arrive." };
+            }
+            return tries > 0
+              ? { ok: false, pending: true, message: message + " An earlier attempt may have queued it; retry the same send ID or check the topic." }
+              : { ok: false, pending: false, message: message };
+          });
+      }
+      return api("api/launch?go=annotate&t=" + encodeURIComponent(pair.thread) + "&conv=" + encodeURIComponent(pair.conv))
+        .then(function (result) {
+          if (!result.page) { throw new Error("No Annotate page was returned."); }
+          sendStarted = true;
+          boardPromptStatusText = "Sending to the exact linked session…";
+          syncBoardPrompt();
+          return attempt(result.page);
+        })
+        .then(function (result) {
+          boardPromptBusy = false;
+          if (result.pending) {
+            boardPromptStatusText = result.message || "The prompt may still arrive. The same send ID is saved; check the topic before sending again.";
+            syncBoardPrompt();
+            return;
+          }
+          if (result.ok) {
+            writeBoardPromptPending(pair, null);
+            boardPromptText.value = "";
+            boardPromptStatusText = "";
+            boardPromptDialog.open = false;
+            setBoardNotice("Prompt sent to " + (boardPromptAgent.agent || "the linked agent") + ".");
+            syncBoardPrompt();
+            return;
+          }
+          writeBoardPromptPending(pair, null);
+          boardPromptStatusText = result.message || "The prompt was not sent.";
+          syncBoardPrompt();
+        })
+        .catch(function (error) {
+          boardPromptBusy = false;
+          if (!sendStarted) { writeBoardPromptPending(pair, null); }
+          boardPromptStatusText = sendStarted
+            ? (error.message || "The prompt may still arrive. Check the topic before trying again.")
+            : (error.message || "Annotate could not be opened. No prompt was sent.");
+          syncBoardPrompt();
+        });
+    }
+    boardPromptText.addEventListener("input", function () {
+      boardPromptStatusText = "";
+      syncBoardPrompt();
+    });
+    boardPromptForm.addEventListener("submit", function (event) {
+      event.preventDefault();
+      submitBoardPrompt();
+    });
 
     function syncExpandAll() {
       var shown = visible();
@@ -2392,7 +2689,6 @@
         p[0].tabIndex = p[1] === t ? 0 : -1;
       });
       if (t === "new" && newPanel) { newPanel.shown(); }
-      if (t === "board") { loadBoardFilter(); }
       if (t === "automations") { drawAutomations(); }
       document.body.classList.toggle("on-new", t === "new");
       syncBack();
@@ -2408,7 +2704,7 @@
       setTab(n[1]);
       n[0].focus();
     });
-    window.addEventListener("pageshow", function (e) { if (e.persisted) { refresh(); } });
+    window.addEventListener("pageshow", function (e) { if (e.persisted) { boardRetryDelay = 5000; refresh(true); } });
 
     // Back closes a sheet, goes up a folder, or returns to the Agents tab.
     function syncBack() {
@@ -3281,10 +3577,14 @@
       else { boardRetry.removeAttribute("aria-disabled"); }
     }
 
+    var boardRetryDelay = 5000;
     function refresh(manual) {
       clearTimeout(timer);
       var mine = ++asked;
-      if (manual === true) { boardRefreshStatus("Refreshing Board…", false, true); }
+      if (manual === true) {
+        boardRetryDelay = 5000;
+        boardRefreshStatus("Refreshing Board…", false, true);
+      }
       return api("api/control?id=" + encodeURIComponent(id), undefined, 12000)
         .then(function (s) {
           if (mine !== asked) { return; }
@@ -3293,6 +3593,7 @@
           state.topics = s.topics || [];
           state.automations = s.automations || [];
           refreshError = "";
+          boardRetryDelay = 5000;
           errBar.hidden = true;
           render();
           boardRefreshStatus(boardCheckingLink ? "Board refreshed. Choose an available session card." : "", false, false);
@@ -3301,21 +3602,26 @@
         })
         .catch(function (e) {
           if (mine !== asked) { return; }
-          refreshError = (e.message || "Could not read the agents.") + " Trying again soon.";
+          boardRetryDelay = Math.min(boardRetryDelay * 2, 30000);
+          var retryIn = Math.ceil(boardRetryDelay / 1000);
+          refreshError = (e.message || "Could not read the agents.") + " Trying again in " + retryIn + " seconds.";
           errBar.textContent = refreshError;
           errBar.hidden = tab === "board";
           var last = state && state.at ? " Last successful update: " + state.at + "." : "";
-          boardRefreshStatus(state ? "Could not refresh. Showing older data." + last : "Could not load the Board.", true, false);
+          boardRefreshStatus((state ? "Could not refresh. Showing older data." : "Could not load the Board.") + " Retrying in " + retryIn + " seconds." + last, true, false);
         })
         .then(function () { if (mine === asked) { schedule(); } });
     }
     function schedule() {
       clearTimeout(timer);
-      timer = setTimeout(function () {
-        if (document.hidden) { schedule(); } else { refresh(); }
-      }, 5000);
+      if (document.hidden) { return; }
+      timer = setTimeout(function () { refresh(); }, boardRetryDelay);
     }
-    document.addEventListener("visibilitychange", function () { if (!document.hidden) { refresh(); } });
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) { clearTimeout(timer); }
+      else { boardRetryDelay = 5000; refresh(true); }
+    });
+    window.addEventListener("online", function () { boardRetryDelay = 5000; refresh(true); });
     setTab(tab);
     refresh();
   }

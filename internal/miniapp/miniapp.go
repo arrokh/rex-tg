@@ -32,6 +32,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -89,28 +90,31 @@ const MaxAge = 24 * time.Hour
 
 // Server serves the Mini App.
 type Server struct {
-	secret    []byte       // HMAC key from the bot token
-	owner     func() int64 // the paired owner's user id (0: none)
-	load      func(id string) (Page, bool)
-	screen    func(Page) Screen    // nil: no live screen
-	files     func() bool          // whether the file browser is on (nil: off)
-	changes   func() bool          // whether the changes view is on (nil: off)
-	turn      func(Page) TurnRange // the last turn of a changes page's topic (nil: none)
-	redact    func(string) string  // cleans a file's text before it is shown
-	control   Control              // the control panel (nil: off)
-	home      string               // where the control panel's folder explorer starts
-	launch    Launcher             // the keyboard buttons' pages (nil: off)
-	keyOK     func(string) bool    // checks the keyboard's key (nil: no key works)
-	annot     Annotations          // the Annotate page (nil: off)
-	config    Configurator         // topic/session settings (nil: off)
-	templates TemplateRepository   // shared message templates (nil: off)
-	bookmarks Bookmarks            // global saved messages (nil: off)
-	tailnet   bool                 // refuse a request that did not come from the tailnet
-	logins    Logins               // allowed Tailscale logins (nil: no identity checks)
-	reads     reads                // folder and file reads that may wait for macOS (slowread.go)
-	wait      time.Duration        // how long a request waits for such a read
-	now       func() time.Time
-	log       *slog.Logger
+	secret        []byte       // HMAC key from the bot token
+	owner         func() int64 // the paired owner's user id (0: none)
+	load          func(id string) (Page, bool)
+	screen        func(Page) Screen    // nil: no live screen
+	files         func() bool          // whether the file browser is on (nil: off)
+	changes       func() bool          // whether the changes view is on (nil: off)
+	turn          func(Page) TurnRange // the last turn of a changes page's topic (nil: none)
+	redact        func(string) string  // cleans a file's text before it is shown
+	control       Control              // the control panel (nil: off)
+	home          string               // where the control panel's folder explorer starts
+	launch        Launcher             // the keyboard buttons' pages (nil: off)
+	keyOK         func(string) bool    // checks the keyboard's key (nil: no key works)
+	annot         Annotations          // the Annotate page (nil: off)
+	config        Configurator         // topic/session settings (nil: off)
+	templates     TemplateRepository   // shared message templates (nil: off)
+	bookmarks     Bookmarks            // global saved messages (nil: off)
+	tailnet       bool                 // refuse a request that did not come from the tailnet
+	logins        Logins               // allowed Tailscale logins (nil: no identity checks)
+	reads         reads                // folder and file reads that may wait for macOS (slowread.go)
+	wait          time.Duration        // how long a request waits for such a read
+	now           func() time.Time
+	log           *slog.Logger
+	localMu       sync.Mutex
+	localTickets  map[string]time.Time
+	localSessions map[string]time.Time
 	// refusedAt is when a refusal was last logged: the address is public,
 	// so refusals are logged at most once a minute.
 	refusedAt atomic.Int64
@@ -126,7 +130,10 @@ func New(botToken string, owner func() int64, load func(string) (Page, bool), lo
 // NewWithSecret makes a server from the key that Secret derives, so the
 // caller need not keep the token.
 func NewWithSecret(secret []byte, owner func() int64, load func(string) (Page, bool), log *slog.Logger) *Server {
-	return &Server{secret: secret, owner: owner, load: load, wait: slowRead, now: time.Now, log: log}
+	return &Server{
+		secret: secret, owner: owner, load: load, wait: slowRead, now: time.Now, log: log,
+		localTickets: make(map[string]time.Time), localSessions: make(map[string]time.Time),
+	}
 }
 
 // WithScreen turns on the live screen: read returns the screen of a screen
@@ -284,8 +291,10 @@ var (
 	xtermCSS []byte
 	//go:embed third_party/mermaid-12.0.0.min.js.gz
 	mermaidJS []byte
-	//go:embed third_party/board-filter-1.49.0.js.gz
-	boardFilterJS []byte
+	//go:embed third_party/ui-sdk-0.1.0-beta.24.js.gz
+	uiSDKJS []byte
+	//go:embed third_party/ui-sdk-0.1.0-beta.24.css
+	uiSDKCSS []byte
 )
 
 // Handler serves /app (the page shell), /app.js, the terminal and diagram libraries,
@@ -294,7 +303,8 @@ var (
 // /external/answer?id=… (owner-authenticated Whole answer page),
 // /external/file?id=…&path=… (owner-authenticated HTML, video, or PDF),
 // /api/changes?id=…&base=…[&path=…][&new=1], /api/bookmarks?id=…&topic=…&before=…,
-// GET and POST /api/bookmark?id=…&bookmark=…, and the control panel's /api/control?id=…,
+// GET and POST /api/bookmark?id=…&bookmark=…, local browser bootstrap at
+// /api/local/open and /api/local/redeem, and the control panel's /api/control?id=…,
 // /api/control/folders?id=…&path=…[&hidden=1], POST /api/control/do?id=…,
 // /api/templates?id=…, /api/templates/send?id=…, and
 // POST /api/annotate/bookmark?id=…
@@ -313,12 +323,32 @@ func (s *Server) Handler() http.Handler {
 			policy := strings.Replace(w.Header().Get("Content-Security-Policy"), " https://telegram.org", "", 1)
 			w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
 			shell = bytes.Replace(appHTML, []byte(telegramWebAppScript), nil, 1)
+		} else if r.URL.Query().Get("local") == "1" {
+			if !s.localShellRequest(r) {
+				http.Error(w, "Open the local Board with rex-tg open.", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("X-Frame-Options", "DENY")
+			policy := strings.Replace(w.Header().Get("Content-Security-Policy"), " https://telegram.org", "", 1)
+			w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
+			shell = bytes.Replace(appHTML, []byte(telegramWebAppScript), nil, 1)
 		}
 		_, _ = w.Write(shell)
 	})
 	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) {
 		s.headers(w, "text/javascript; charset=utf-8")
 		_, _ = w.Write(appJS)
+	})
+	mux.HandleFunc("GET /ui-sdk-0.1.0-beta.24.js", func(w http.ResponseWriter, r *http.Request) {
+		s.headers(w, "text/javascript; charset=utf-8")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+		_, _ = w.Write(uiSDKJS)
+	})
+	mux.HandleFunc("GET /ui-sdk-0.1.0-beta.24.css", func(w http.ResponseWriter, r *http.Request) {
+		s.headers(w, "text/css; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+		_, _ = w.Write(uiSDKCSS)
 	})
 	// The terminal library: versioned names, so they can be kept long.
 	mux.HandleFunc("GET /xterm-5.5.0.js", func(w http.ResponseWriter, r *http.Request) {
@@ -337,12 +367,8 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
 		_, _ = w.Write(mermaidJS)
 	})
-	mux.HandleFunc("GET /board-filter-1.49.0.js", func(w http.ResponseWriter, r *http.Request) {
-		s.headers(w, "text/javascript; charset=utf-8")
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
-		_, _ = w.Write(boardFilterJS)
-	})
+	mux.HandleFunc("POST /api/local/open", s.localOpen)
+	mux.HandleFunc("POST /api/local/redeem", s.localRedeem)
 	mux.HandleFunc("GET /api/page", s.page)
 	mux.HandleFunc("GET /api/screen", s.liveScreen)
 	mux.HandleFunc("GET /api/files", s.fileView)
@@ -370,6 +396,10 @@ func (s *Server) Handler() http.Handler {
 		return mux
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.localShellRequest(r) || (isLocalBootstrapPath(r.URL.Path) && localRequest(r)) || s.localSessionOK(r) {
+			mux.ServeHTTP(w, r)
+			return
+		}
 		if !fromTailnet(r) {
 			s.noteRefusal("not from the tailnet")
 			if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -418,6 +448,9 @@ func (s *Server) allowed(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, `{"error":"External pages open only on your own Tailscale account."}`, http.StatusForbidden)
 		return false
 	}
+	if s.localSessionOK(r) {
+		return true
+	}
 	if r.Header.Get("X-Telegram-Init-Data") == "" && r.Header.Get("X-Rex-Key") != "" {
 		if !s.keyed(r) {
 			s.noteRefusal("wrong key")
@@ -461,6 +494,9 @@ func (s *Server) keyCanSendBoundMessage(r *http.Request) bool {
 func (s *Server) canSendBoundMessage(r *http.Request) bool {
 	if r.Header.Get(externalBookmarksHeader) == "1" {
 		return s.externalBookmarksRequestOK(r)
+	}
+	if s.localSessionOK(r) {
+		return true
 	}
 	if s.keyed(r) {
 		return s.keyCanSendBoundMessage(r)

@@ -471,7 +471,7 @@ while_busy = "steer"                    # A message sent while the agent works: 
 max_upload_mb = 20                      # Largest photo or file to download from Telegram.
 
 [miniapp]
-url = ""                                # The Mini App's public https:// address (see Mini App). Empty turns it off.
+url = ""                                # The Telegram Mini App's public https:// address. Empty disables it; rex-tg open still serves the loopback Board.
 listen = "127.0.0.1:8770"               # Its local address.
 answer_preview = 3000                   # Long-answer preview threshold; split-prone answers use a page too. At least 2000.
 files = true                            # /files opens a read-only browser of the agent's folder in the Mini App.
@@ -494,6 +494,14 @@ Unknown prompt layouts have no answer buttons by default, even if an older confi
 
 The Mini App shows what does not fit a chat message. Its pages open from buttons, and only for you:
 
+#### Open the Board on this Mac
+
+Run `rex-tg open` in a Mac terminal. It starts or wakes the daemon if needed, then opens the existing Agent Board in your default browser. Pair the bot first and keep at least one Rex agent linked to a Telegram topic. This works even when the Telegram Mini App's `url` is empty; `[miniapp] listen` must be a fixed loopback address such as `127.0.0.1:8770`.
+
+The browser gets a one-use ticket that expires after two minutes. The page removes it from the address bar and exchanges it for an eight-hour, HttpOnly, SameSite=Strict session cookie. Board reads and actions require that cookie and a direct loopback connection. The local page does not load Telegram's Web App script or use the keyboard key. The loopback listener is still reachable by other software running as your Mac user; it is not a security boundary against local processes.
+
+The Board shows linked sessions and Rex status, opens Annotate for the exact topic/session, and can send a prompt to that session. Prompts use the normal delivery checks and durable action IDs. A same-origin browser lock prevents two Board tabs from sending at once; browsers without Web Locks fail closed. An uncertain result keeps the same ID for a safe check or retry. Phone access still uses the Telegram Mini App below. The existing **Open in browser** action remains available when you open the keyed Board from Telegram.
+
 - `📄 Whole answer`: an answer longer than `[miniapp] answer_preview` (3000 characters by default) shows a 200-character teaser in the chat so the button stays near the top. The whole answer, with its tables, code, and Mermaid diagrams, is in the Mini App, where you can add notes to it and send them to the agent ([Annotate](#annotate)). When your owner Tailscale login is known or listed in `tailnet_users`, the **Open in browser** button above the answer opens it read-only in an external browser. Such an answer is not sent as one chat message. An answer that would split into multiple chat messages also opens as a Whole answer page, even when it is shorter than this setting.
 - `📝 2 files · +40 −12`: what the turn changed in the agent's git repository, file by file. rex-tg takes a snapshot of the working files (tracked and new, not ignored) when a turn starts and when it ends with its answer. The snapshots use a copy of git's index, so your own index stays as it is. They write objects into the repository, which git cleans up later. Other agents that work in the same repository at the same time show up in it too. Secrets are removed from the diff. A folder that is not a git repository gets no button. Set `[display] show_changes = false` to turn it off. A repository with more than 300 new files that are not ignored, or more than 20 MB of them, gets no button: the snapshot would be slow.
 - `🖥 Live screen`, under a `/screen` picture: the pane's screen with its colors, drawn as a terminal (xterm.js), read again every 2 seconds while the page is open, and not while it is hidden. It fills the phone's height and keeps the bottom line in view; scroll up to read back, and `↓` goes to the bottom again. `Pause` stops the refresh while you read. `Fit width` is on by default. It scales the terminal to the phone and prevents sideways scrolling. Turn it off to pan, or tap `A+` to zoom and turn it off. Secrets are removed, as on every screen; a line that held one shows without colors. The page only shows the screen; it types nothing. A topic has one live screen page, so all its buttons open the same page.
@@ -510,14 +518,14 @@ A table on a page scrolls sideways in its own box, and the page stays still. A c
 
 Every page has a bar at the top. `A−` and `A+` make the text smaller or bigger, and the percentage between them sets it back to 100%. ☀/🌙 switches between light and dark; tapping back to Telegram's own scheme follows Telegram again. The page keeps your choices on the phone. Fixed footers and sheets respect Telegram's safe area, including the home-indicator area. Annotate's Review bar and bottom sheets leave extra room when Telegram reports no inset.
 
-The Mini App needs an HTTPS address that reaches this Mac. rex-tg answers only inside your tailnet, so the phone must run Tailscale too. It is off until `url` is set. With Tailscale:
+The Telegram Mini App needs an HTTPS address that reaches this Mac. rex-tg answers only inside your tailnet, so the phone must run Tailscale too. The Telegram Mini App is off until `url` is set; the local Board remains available through `rex-tg open` on a loopback listener. With Tailscale:
 
 1. Serve rex-tg's port to your tailnet: `tailscale serve --bg --https=8443 http://127.0.0.1:8770`. `--bg` keeps it running after the command ends. HTTPS certificates must be on for your tailnet (admin console). `tailscale serve status` shows its address, marked `(tailnet only)`. Do not use `tailscale funnel`: it makes the address public, and rex-tg refuses those requests.
 2. Put the address in the config. Its port must be the port of `serve`, and the target of `serve` must be the `listen` address:
 
 ```toml
 [miniapp]
-url = "https://<your-mac>.<tailnet>.ts.net:8443"   # https:// only. Empty turns the Mini App off.
+url = "https://<your-mac>.<tailnet>.ts.net:8443"   # https:// only. Empty disables the Telegram Mini App.
 listen = "127.0.0.1:8770"                           # the local target of tailscale serve; keep it on 127.0.0.1
 tailnet_only = true                                 # answer only requests from your tailnet
 # tailnet_users = ["you@example.com"]             # who may use the buttons' key; empty: rex-tg learns your login
@@ -532,6 +540,7 @@ File and folder reads share a limit of eight outstanding reads. A read waiting f
 
 Who may open a page:
 
+- **Local Board.** `rex-tg open` calls the bootstrap route over loopback. The one-use ticket is in the URL fragment (not sent in the HTTP request); the page clears it before exchanging it for an eight-hour HttpOnly session cookie. Local Board data and actions require the cookie and a direct loopback request; write requests must also have the same origin. Local software running as your Mac user is in the trust boundary.
 - **Only your tailnet.** With `tailnet_only = true` (the default), rex-tg answers a request only when `tailscale serve` brought it from a device of your tailnet. Tailscale marks such a request with the `Tailscale-User-Login` header, which it sets itself and removes when a client sends it. A request through Funnel has no such header and is refused, the page shell too. A tagged device has no user, so it cannot open the Mini App.
 - **Only you.** A page request carries the Mini App's init data, which Telegram signs for the account that opened it. rex-tg checks the signature with a key made from the bot token. It refuses a signature that is more than 24 hours old, or one that is not the owner's.
 - **Or the buttons' key, from your own Tailscale account.** A page opened from a button under the message box has no init data; it carries the buttons' key instead ([Buttons](#buttons-under-the-message-box)). The key works only from your own Tailscale logins, so in a shared tailnet another person's device cannot use it. rex-tg learns your login from a page that you open from a chat button (Telegram signs those), and, before it knows any, from the key's first use. `/rekey` forgets the learned logins. To name them yourself, set `tailnet_users = ["you@example.com"]` (the login that `tailscale status` shows, in any case); then only those work. In a tailnet that you share with other people, set `tailnet_users` before you turn on the Mini App or upgrade to 0.4.1: until rex-tg knows a login, the first device that uses the key is trusted. The key can read everything the pages show: the agents and topics, the live screens, the agents' folders and files, the changes, the answers, and the folders of your home folder in the folder explorer. It can also authorize validated control-panel actions; each action is claimed once, and `/rekey` revokes the key. It cannot pause or unpause typing. Annotate sends are allowed only from the page-bound topic/session and require your verified Tailscale login. Telegram sees the key, because it is in the buttons' addresses. Run `/rekey` if you think the key leaked.
@@ -542,11 +551,11 @@ Who may open a page:
 
 `rex-tg doctor` checks the Mini App from end to end: the config, that `tailscale serve` sends the address to rex-tg and that Funnel is off for it, and a live request to the page. It only reads Tailscale's setup; it never changes it.
 
-To turn the Mini App off, set `url = ""`, restart rex-tg, and run `tailscale serve --https=8443 off`.
+To turn the Telegram Mini App off, set `url = ""`, restart rex-tg, and run `tailscale serve --https=8443 off`. The daemon keeps the loopback-only Board available while it runs; use `rex-tg open` to open it.
 
 Upgrading from a setup with `tailscale funnel`: since the buttons carry a key, rex-tg refuses Funnel requests by default. Move the port to `serve`: `tailscale funnel --https=8443 off`, then `tailscale serve --bg --https=8443 http://127.0.0.1:8770`. The address stays the same. Turn on Tailscale on the phone. At the start, the log says `mini app: answers only requests from your tailnet`. Disabling `tailnet_only` removes the tailnet restriction. Anyone who obtains a current keyboard key can then read pages and run validated control-panel actions from outside the tailnet. Do not use that setting as a public-sharing feature.
 
-Answers are kept for 30 days, changes for 14, live screens, file browsers, changes views and the control panel for 7 days after the last `/screen`, `/files`, `/changes` or `/rt` that sent their button, and at most 500 pages in all. While the Mini App's server is not running, answers come whole in the chat.
+Answers are kept for 30 days, changes for 14, live screens, file browsers, changes views and the control panel for 7 days after the last `/screen`, `/files`, `/changes` or `/rt` that sent their button, and at most 500 pages in all. When the Telegram Mini App is off, answers come whole in the chat.
 
 ### Tables and Markdown styling
 
@@ -584,6 +593,7 @@ language = ""                           # Optional language supported by Hex's s
 | Restart after changing config | `launchctl kickstart -k gui/$(id -u)/local.rex-tg` |
 | Stop the background service | `launchctl bootout gui/$(id -u)/local.rex-tg` |
 | Load the background service again | `rex-tg install` |
+| Open the local Agent Board | `rex-tg open` |
 | Check topic state | `rex-tg status` (add `--all` for closed topics) |
 | Remove the integrations | See [Uninstall](#uninstall). |
 
@@ -665,4 +675,4 @@ Some networks drop the route to Telegram for a minute or two, again and again. R
 - The database keeps message text. Housekeeping removes sent/skipped outbox rows older than 30 days, inbound/alert rows older than 30 days, and outbox rows for topics closed more than 30 days ago. Pending, failed, and unknown outbox rows of an open topic can remain longer. Upload files older than seven days are cleaned separately. None of this deletes Telegram's copies.
 - Only you can read the state folder and the spool folder.
 - Before ordinary typing, rex-tg checks the owner, live topic/session/pane binding, expected process, pause, readiness, and prompt state. `/force` bypasses readiness and prompt waiting, not owner, target, process, or pause checks.
-- rex-tg makes outgoing connections to Telegram and to Rex, and never starts a Rex server. Its one listening port is the Mini App's. It exists only when `[miniapp] url` is set (see [Mini App](#mini-app)).
+- rex-tg makes outgoing connections to Telegram and to Rex, and never starts a Rex server. Its one listening port serves the loopback-only local Board even when `[miniapp] url` is empty; configuring a safe URL also enables the Telegram Mini App (see [Mini App](#mini-app)).

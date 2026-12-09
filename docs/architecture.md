@@ -289,7 +289,7 @@ After restart, metadata without a queued text row produces a file-retry notice o
 
 ## Mini App
 
-The optional web surface is a separate inbound path, not the Telegram poller:
+The web surface is a separate inbound path, not the Telegram poller:
 
 ```mermaid
 flowchart TD
@@ -303,6 +303,8 @@ flowchart TD
     HTTP --> Auth
     Auth --> Handler
 ```
+
+The Telegram Mini App uses the Tailscale Serve path shown above. On the Mac, `rex-tg open` opens the same Board over direct loopback even when no Telegram Mini App URL is configured. The local path redeems a one-time ticket into an HttpOnly session cookie; it does not put the keyboard key in the URL. It trusts other software running as the Mac user, so loopback is not a boundary against local processes.
 
 Read handlers serve answers, redacted captures, files, changes, and panel state. Mutating control actions go through daemon logic and use durable action IDs; repeats return the recorded result rather than rerunning an uncertain action. Actions do not bypass pause or agent-start restrictions.
 
@@ -460,6 +462,7 @@ Run these in a **Mac terminal**, not in Telegram. `rex-tg help` also lists the m
 | `rex-tg install [--only pi\|claude\|codex] [--no-load]` | Install hooks, skills, the pi extension, and launchd. `--only` limits agent integration changes; the Codex/Pi skill is shared. Launchd is still processed. `--no-load` writes the job without loading it. |
 | `rex-tg uninstall [--only pi\|claude\|codex] [--force] [--keep-launchd]` | Remove integrations and owned skills. `--only` leaves launchd; the shared Codex/Pi skill stays while either integration remains. `--keep-launchd` preserves it on a full removal. `--force` permits Codex hook removals that shift other hooks' trust positions. State/token are kept. |
 | `rex-tg daemon [--config F] [--log-stderr]` | Run foreground daemon; normally launchd starts it. `--log-stderr` also copies logs to stderr. Do not run alongside the installed daemon with the same token. |
+| `rex-tg open [--config F]` | Start or wake rex-tg if needed, then open the loopback-only Agent Board in the Mac's default browser. |
 | `rex-tg hook <pi\|claude\|codex>` | Internal agent-hook entry point: reads JSON stdin, writes spool metadata, and intentionally returns silently. Not a user messaging command. |
 | `rex-tg status [--all] [--config F]` | Read local database status, topics, queues, alerts, and any active Telegram send hold. Closed-topic details need `--all`. |
 | `rex-tg doctor [--config F]` | Check token/pairing, Rex, hooks, launchd, state, and optional Mini App setup. It makes diagnostic service requests but does not type into panes. |
@@ -596,7 +599,7 @@ These are selected shipped defaults, not the full configuration schema. [All def
 | Local upload cleanup | Older than 7 days; no aggregate storage quota. |
 | Sent-message retention | 30 days, with state-specific cleanup; this does not delete Telegram's copy. |
 | Prompt reminder | Starts after 10 minutes by default. |
-| Mini App | Off until URL set; tailnet-only on; whole-answer threshold 3,000 characters. |
+| Mini App | Telegram access is off until URL set; local Board stays loopback-only; tailnet-only on; whole-answer threshold 3,000 characters. |
 | Directory work | Inspect at most 4,096 raw names plus truncation probe; file list at most 2,000 entries, folder explorer at most 1,000 folders. Large directories can omit entries and say so. |
 | Outstanding filesystem reads | 8 distinct Mini App reads; timed-out reads keep slots until completion. |
 | Preview sizes | Text 512 KB, image 4 MB, individual diff 1 MB. |

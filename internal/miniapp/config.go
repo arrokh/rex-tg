@@ -76,6 +76,7 @@ func (s *Server) configDo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keyed := s.keyed(r)
+	local := s.localSessionOK(r)
 	if keyed && !s.keyCanSendBoundMessage(r) {
 		http.Error(w, `{"error":"Changing settings requires your verified Tailscale login."}`, http.StatusForbidden)
 		return
@@ -88,7 +89,7 @@ func (s *Server) configDo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"Config is off."}`, http.StatusNotFound)
 		return
 	}
-	if !keyed {
+	if !keyed && !local {
 		if _, err := CheckInitData(r.Header.Get("X-Telegram-Init-Data"), s.secret, s.now(), ActMaxAge); err != nil {
 			http.Error(w, `{"error":"This page was opened more than an hour ago. Close it and open it again."}`, http.StatusForbidden)
 			return
