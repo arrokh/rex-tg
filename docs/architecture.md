@@ -78,7 +78,7 @@ flowchart TD
     Sender -->|record state| Store
 ```
 
-The sender also executes transient commands, edits, reactions, and progress operations. Not every bot notice is a durable outbox row. The core's command/worker paths decide whether to enqueue a durable message or request a transient sender call.
+The sender also executes commands, edits, and progress operations. Reactions are replaceable: the latest desired emoji is stored in kv, retried after a Telegram hold, and recovered after restart for up to seven days. Not every bot notice is a durable outbox row. The core's command/worker paths decide whether to enqueue a durable message or request a transient sender call.
 
 | Component | Responsibility |
 | --- | --- |
@@ -86,8 +86,8 @@ The sender also executes transient commands, edits, reactions, and progress oper
 | Registry | Reconciles panes, process identities, conversations, state signals, takeovers, and resumes. |
 | Tailers + adapters | Follow complete JSONL lines and normalize runtime-specific records. |
 | Turn tracker | Reduce events into progress, posts, tool state, and turn boundaries. |
-| Store | SQLite transactions, dedupe keys, cursors, queue states, snapshots, and small persistent settings. |
-| Sender | Pick ready work, enforce budgets/holds, claim parts, send/edit, classify outcomes, and recover unknown parts. |
+| Store | SQLite transactions, dedupe keys, cursors, queue states, snapshots, durable automation state, pending reactions, and small persistent settings. |
+| Sender | Pick ready work, enforce budgets/holds, claim parts, send/edit, classify outcomes, and recover unknown parts and pending reactions. |
 | Mini App server | Optional authenticated HTTP pages and actions; delegates mutations to daemon logic. |
 | Install + hooks | Write integrations safely; hook processes spool small reports without owning the daemon's live maps. |
 
@@ -349,7 +349,7 @@ flowchart TD
     Conv -->|occupant| Pane
 ```
 
-SQLite tables also hold outbox items/parts, inbound updates, transcript cursors, progress, alerts, bookmarks, and seen message numbers. Bookmark snapshots have no foreign key to a topic or outbox row and are not removed by ordinary message retention. Key-value entries hold tracker snapshots, pause, schedules, action claims, pages, and other bounded/retained state. A pane is not the conversation identity: session takeover/resume changes that association.
+SQLite tables also hold outbox items/parts, inbound updates, transcript cursors, progress, alerts, bookmarks, automation definitions/runs/observations, and seen message numbers. Bookmark snapshots have no foreign key to a topic or outbox row and are not removed by ordinary message retention. Key-value entries hold tracker snapshots, pause, legacy schedules, pending latest reactions, action claims, pages, and other bounded/retained state. A pane is not the conversation identity: session takeover/resume changes that association.
 
 | Location | Contents |
 | --- | --- |
@@ -374,6 +374,7 @@ Paths can be relocated with configuration. State and spool permissions restrict 
 | Hooks and live stream | [`extensions/pi/rex-tg.ts`](../extensions/pi/rex-tg.ts), [`hook.go`](../cmd/rex-tg/hook.go) |
 | Output pipeline | [`transcripts.go`](../internal/daemon/transcripts.go), [`internal/tail`](../internal/tail), [`internal/agents`](../internal/agents), [`internal/turn`](../internal/turn) |
 | Persistence / delivery | [`internal/store`](../internal/store), [`internal/sender`](../internal/sender), [`internal/telegram`](../internal/telegram) |
+| Automations | [`internal/automation`](../internal/automation), [`daemon/automation.go`](../internal/daemon/automation.go), [`store/automation.go`](../internal/store/automation.go) |
 | Mini App | [`internal/miniapp`](../internal/miniapp), [`daemon/miniapp.go`](../internal/daemon/miniapp.go), [`controlpanel.go`](../internal/daemon/controlpanel.go) |
 | Format / redaction / images | [`internal/format`](../internal/format), [`internal/termimg`](../internal/termimg) |
 
@@ -399,7 +400,7 @@ For deeper behavior use [design.md](design.md); for exported APIs use [implement
 | Global pause | `/pause` blocks typing and Telegram-driven agent starts, not outgoing replies or agents already running. `/unpause` clears it. The local `rex-tg new` CLI is a separate explicit start. |
 | Input safety | Owner, chat, topic, session, pane, process, pause, and prompt checks; special Vim handling for pi and Claude Code. This is not an agent sandbox. |
 | Permission prompts | Supported permission/question layouts become buttons, including Pi's readable `Do you want to proceed?` Yes/No confirmation. Untyped screens without a recognized layout get no guessed actions and need the Mac. |
-| Scheduled requests | `/at` stores a future request; due messages use normal queue/safety checks. |
+| Automations | Panel → Automations manages owner-approved reminders, constrained Pi runs, and typed file-ready triggers. Results stay with the exact origin; limits and recovery are in the [reference guide](reference.md#automations). |
 
 #### Messages, progress, and media
 
@@ -425,7 +426,7 @@ Requires `[miniapp] url` and HTTPS via Tailscale Serve. Keep the listener on loo
 
 | Page / feature | Behavior |
 | --- | --- |
-| Control panel | Agents, Topics, Board, and New agent tabs; search, state filters, grouping, open topics, rename, unlink, and clean up stopped topics. Board groups linked sessions by Rex state, keeps Idle distinct from Done, and opens Annotate for the exact topic/session binding. |
+| Control panel | Agents, Topics, Board, New agent, and Automations tabs; search, state filters, grouping, open topics, rename, unlink, clean up stopped topics, and review/manage owner-approved automations. Board groups linked sessions by Rex state, keeps Idle distinct from Done, and opens Annotate for the exact topic/session binding. |
 | Folder explorer | Starts in your home folder; shows folders, optional hidden entries, pinned/recent folders, and repository badges. Forget one/all recent folders without deleting files. |
 | Live screen | Read-only terminal colors, refresh while visible, pause, fit width, and scroll-to-bottom controls. It sends no input. |
 | File browser | Read-only folder tree; redacted text/Markdown and supported image/video previews. HTML/video/PDF browser links require the owner's Tailscale identity; PDFs open externally as `application/pdf` with byte-range support. Path containment, ignored-file filtering, and credential-name filtering apply. |
@@ -460,7 +461,7 @@ Run these in a **Mac terminal**, not in Telegram. `rex-tg help` also lists the m
 | `rex-tg uninstall [--only pi\|claude\|codex] [--force] [--keep-launchd]` | Remove integrations and owned skills. `--only` leaves launchd; the shared Codex/Pi skill stays while either integration remains. `--keep-launchd` preserves it on a full removal. `--force` permits Codex hook removals that shift other hooks' trust positions. State/token are kept. |
 | `rex-tg daemon [--config F] [--log-stderr]` | Run foreground daemon; normally launchd starts it. `--log-stderr` also copies logs to stderr. Do not run alongside the installed daemon with the same token. |
 | `rex-tg hook <pi\|claude\|codex>` | Internal agent-hook entry point: reads JSON stdin, writes spool metadata, and intentionally returns silently. Not a user messaging command. |
-| `rex-tg status [--all] [--config F]` | Read local database status, topics, queues, and alerts. Closed-topic details need `--all`. |
+| `rex-tg status [--all] [--config F]` | Read local database status, topics, queues, alerts, and any active Telegram send hold. Closed-topic details need `--all`. |
 | `rex-tg doctor [--config F]` | Check token/pairing, Rex, hooks, launchd, state, and optional Mini App setup. It makes diagnostic service requests but does not type into panes. |
 | `rex-tg version` | Print build version. Aliases: `rex-tg --version`, `rex-tg -v`. Source builds without injected version may say `dev`. |
 | `rex-tg help` | Print usage. Aliases: `rex-tg --help`, `rex-tg -h`. |
@@ -546,9 +547,8 @@ An unlinked Threaded Mode topic acts as the main chat. These commands also work 
 | `/resend [id]` | Resend unknown parts of a reply in this topic; omit ID for newest unknown reply. `#<id>` is accepted; a notice ID can resolve to its reply. Check for an existing copy first. |
 | `/mute` | Make answers silent; alerts still notify. |
 | `/unmute` | Restore answer sound. |
-| `/at` | List this topic's schedules. |
-| `/at <HH:MM> <text>` | Schedule for the next occurrence in the Mac's local time. |
-| `/at <delay> <text>` | Schedule using a duration, e.g. `30m`, `2h`, `1h30m`. Maximum delay 30 days. |
+| `/at <time or delay> <text>` | New schedule creation is retired. Use Panel → Automations; existing `/at` schedules still run. |
+| `/at` | List existing schedules in this topic. |
 | `/at cancel <n>` | Cancel the schedule identified by the list. |
 | `/rename <name>` | Rename topic, Rex pane, and eligible tab; the response reports what succeeded. |
 | `/rename auto` | Clear manual naming and resume automatic naming. |

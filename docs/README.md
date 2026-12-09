@@ -9,7 +9,7 @@ rex-tg connects an agent in a local Rex pane to a topic in your private Telegram
 | Your task | Guide |
 | --- | --- |
 | Install, create a bot, and send your first prompt | [Quick start](quickstart.md) |
-| Find an agent, check its screen, or schedule a prompt | [Daily controls](quickstart.md#daily-use) |
+| Find an agent, check its screen, or create a reminder | [Daily controls](quickstart.md#daily-use) |
 | Look up a CLI command, bot command, or button | [Command catalog](architecture.md#feature-and-command-catalog) |
 | Understand a wait or an uncertain send | [Waiting and sending](reference.md#waiting-and-sending) |
 | Change settings or add an optional feature | [Configuration](reference.md#configuration) · [Mini App](reference.md#mini-app) · [Voice notes](reference.md#voice-notes) |

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"rex-tg/internal/config"
 	"rex-tg/internal/format"
 	"rex-tg/internal/inbound"
 	"rex-tg/internal/sender"
@@ -33,15 +32,11 @@ const (
 	// schedBase moves the ids of the queued rows into a range that real
 	// update ids (minus the update id) never reach.
 	schedBase = int64(1) << 50
-	// maxSchedules is the most schedules of one topic.
-	maxSchedules = 20
 	// schedLate: a schedule that came due while rex-tg was down is sent when
 	// it is less late than this, and dropped with a note otherwise.
 	schedLate = time.Hour
 	// schedCheck is how often the due schedules are looked for.
 	schedCheck = time.Second
-	// schedMaxDelay is the furthest time that /at accepts.
-	schedMaxDelay = 30 * 24 * time.Hour
 )
 
 // schedule is one scheduled message (kv "sched:<id>").
@@ -52,60 +47,7 @@ type schedule struct {
 	Created int64  `json:"created"`
 }
 
-// atError is a message for the user, as the error of parseAt.
-type atError string
-
-func (e atError) Error() string { return string(e) }
-
 func schedKey(id int64) string { return schedPrefix + strconv.FormatInt(id, 10) }
-
-var errAtUsage = atError("Usage: /at 09:00 &lt;text&gt; or /at 30m &lt;text&gt;. /at lists, /at cancel &lt;n&gt; removes one.")
-
-// parseAt splits the arguments of /at into the time and the text. The time
-// is an HH:MM clock time (the next one, in now's zone) or a delay such as
-// 30m, 2h, or 1h30m. The result is always after now.
-func parseAt(args string, now time.Time) (at time.Time, text string, err error) {
-	args = strings.TrimSpace(args)
-	head, rest := args, ""
-	if i := strings.IndexAny(args, " \t\r\n"); i >= 0 {
-		head, rest = args[:i], strings.TrimSpace(args[i:])
-	}
-	if head == "" || rest == "" {
-		return time.Time{}, "", errAtUsage
-	}
-	if h, m, ok := parseClock(head); ok {
-		at = time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, now.Location())
-		if !at.After(now) {
-			at = time.Date(now.Year(), now.Month(), now.Day()+1, h, m, 0, 0, now.Location())
-		}
-		return at, rest, nil
-	}
-	if last := head[len(head)-1]; last == 's' || last == 'm' || last == 'h' {
-		if dur, err := time.ParseDuration(strings.ToLower(head)); err == nil {
-			if dur <= 0 {
-				return time.Time{}, "", atError("The delay must be more than zero.")
-			}
-			if dur > schedMaxDelay {
-				return time.Time{}, "", atError("The delay is at most 30 days.")
-			}
-			return now.Add(dur), rest, nil
-		}
-	}
-	return time.Time{}, "", errAtUsage
-}
-
-func parseClock(s string) (h, m int, ok bool) {
-	a, b, found := strings.Cut(s, ":")
-	if !found || len(a) < 1 || len(a) > 2 || len(b) != 2 {
-		return 0, 0, false
-	}
-	h, err1 := strconv.Atoi(a)
-	m, err2 := strconv.Atoi(b)
-	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
-		return 0, 0, false
-	}
-	return h, m, true
-}
 
 // inText says how long it is until a time, such as "7h 12m" or "30s".
 func inText(d time.Duration) string {
@@ -213,7 +155,7 @@ func (d *daemon) atCommand(th store.Thread, args string, reply func(html string)
 	if args == "" {
 		ids := d.topicSchedules(th.ID)
 		if len(ids) == 0 {
-			reply("No scheduled messages. Use /at 09:00 &lt;text&gt; or /at 30m &lt;text&gt;.")
+			reply("No scheduled messages. New /at schedules are retired; create a reminder in Panel → Automations.")
 			return
 		}
 		var b strings.Builder
@@ -223,7 +165,7 @@ func (d *daemon) atCommand(th store.Thread, args string, reply func(html string)
 			at := time.Unix(s.At, 0).In(time.Local)
 			fmt.Fprintf(&b, "\n%d. %s (in %s): %s", i+1, whenText(at, now), inText(at.Sub(now)), schedPreview(s.Text))
 		}
-		b.WriteString("\n/at cancel &lt;n&gt; removes one.")
+		b.WriteString("\n/at cancel &lt;n&gt; removes one. New reminders are in Panel → Automations.")
 		reply(b.String())
 		return
 	}
@@ -239,35 +181,7 @@ func (d *daemon) atCommand(th store.Thread, args string, reply func(html string)
 		reply("✖ Cancelled: " + schedPreview(s.Text))
 		return
 	}
-	at, text, err := parseAt(args, now)
-	if err != nil {
-		reply(err.Error())
-		return
-	}
-	if len([]rune(text)) > config.MaxMessageLength {
-		reply(fmt.Sprintf("The text is too long: at most %d characters.", config.MaxMessageLength))
-		return
-	}
-	if len(d.topicSchedules(th.ID)) >= maxSchedules {
-		reply(fmt.Sprintf("This topic has %d scheduled messages already. Use /at cancel &lt;n&gt; first.", maxSchedules))
-		return
-	}
-	id := d.now().UnixMilli()
-	for {
-		if _, used := d.sched[id]; !used && id < schedBase {
-			break
-		}
-		id++
-	}
-	s := schedule{Thread: th.ID, At: at.Unix(), Text: text, Created: d.now().Unix()}
-	b, _ := json.Marshal(s)
-	if err := d.st.Set(d.ctx, schedKey(id), string(b)); err != nil {
-		d.log.Warn("schedules: save", "err", err)
-		reply("Could not save the schedule. Try again.")
-		return
-	}
-	d.sched[id] = s
-	reply(fmt.Sprintf("⏰ Scheduled for %s (in %s): %s", whenText(at, now), inText(at.Sub(now)), schedPreview(text)))
+	reply("New /at schedules are retired. Existing schedules still run and can be listed or cancelled. Create new reminders in Panel → Automations.")
 }
 
 // tickSchedules queues the schedules that are due (core).

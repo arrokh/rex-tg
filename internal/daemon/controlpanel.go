@@ -229,6 +229,26 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 		st.Folders = append(st.Folders, miniapp.Folder{Path: f.path, Shown: d.tildePath(f.path), Pinned: f.pinned})
 	}
 	st.Topics = c.topics(ctx, mac, labels, tabs)
+	defs, err := d.st.AutomationDefinitions(ctx, d.ownerUser)
+	if err != nil {
+		return miniapp.ControlState{}, err
+	}
+	st.Automations = make([]miniapp.AutomationRow, 0, len(defs))
+	for _, def := range defs {
+		runs, err := d.st.AutomationRuns(ctx, d.ownerUser, def.ID, 1)
+		if err != nil {
+			return miniapp.ControlState{}, err
+		}
+		row := miniapp.AutomationRow{Definition: def}
+		if len(runs) > 0 {
+			row.LastRun = &runs[0]
+		}
+		row.UnknownRun, err = d.st.UnknownAutomationRun(ctx, d.ownerUser, def.ID)
+		if err != nil {
+			return miniapp.ControlState{}, err
+		}
+		st.Automations = append(st.Automations, row)
+	}
 	return st, nil
 }
 
@@ -263,6 +283,7 @@ func (c *controlPanel) topics(ctx context.Context, mac map[int64]bool, labels, t
 		at := th.CreatedAt
 		if conv, err := d.st.Conversation(ctx, th.CurrentConversationID); err == nil {
 			r.Agent, r.Folder = runtimeName(conv.Runtime), d.tildePath(conv.CWD)
+			r.Conv, r.Runtime = conv.ID, string(conv.Runtime)
 			if cur, ok, err := d.st.Cursor(ctx, conv.Transcript); err == nil && ok && cur.LastEventAt.After(at) {
 				at = cur.LastEventAt
 			}
@@ -398,6 +419,8 @@ func (c *controlPanel) dispatch(a miniapp.ControlAction) (miniapp.ControlResult,
 		res = c.notes(a)
 	case miniapp.OpTemplateMessage:
 		res = c.templateMessage(a)
+	case miniapp.OpAutomationSave, miniapp.OpAutomationEnable, miniapp.OpAutomationPause, miniapp.OpAutomationDelete, miniapp.OpAutomationResolve:
+		res = c.automationAction(a)
 	default:
 		res = controlFail("Unknown action.")
 	}

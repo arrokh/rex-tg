@@ -15,8 +15,9 @@ const (
 	Weekdays = "weekdays"
 	Event    = "event"
 
-	Reminder = "reminder"
-	Pi       = "pi"
+	Reminder     = "reminder"
+	Pi           = "pi"
+	PiTextPreset = "pi-text-v1"
 
 	Draft    = "draft"
 	Active   = "active"
@@ -29,6 +30,7 @@ const (
 	Failed    = "failed"
 	Unknown   = "unknown"
 	Skipped   = "skipped"
+	Resolved  = "resolved"
 
 	Grace = time.Hour
 )
@@ -63,8 +65,8 @@ func (t Trigger) Validate() error {
 			return errors.New("unknown time zone")
 		}
 	case Event:
-		if !generationID.MatchString(t.Source) {
-			return errors.New("choose a configured event source")
+		if t.Source != "file-ready" || t.Minutes < 5 || t.Minutes > 24*60 {
+			return errors.New("choose the file-ready source and a polling interval of 5 to 1440 minutes")
 		}
 	default:
 		return errors.New("choose a supported trigger")

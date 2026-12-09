@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"rex-tg/internal/store"
+	"rex-tg/internal/telegram"
 )
 
 func statusCmd(ctx context.Context, args []string, env Env) int {
@@ -86,6 +89,12 @@ func statusCmd(ctx context.Context, args []string, env Env) int {
 	fmt.Fprintf(out, "Queued inbound messages: %d\n", queuedTotal)
 	fmt.Fprintf(out, "Unknown parts: %d\n", unknownTotal)
 	fmt.Fprintf(out, "Open alerts: %d\n", alertsTotal)
+	if raw, ok, err := st.Get(ctx, "telegram_hold"); err == nil && ok {
+		var hold telegram.Hold
+		if json.Unmarshal([]byte(raw), &hold) == nil && hold.Method != "" && hold.Until.After(time.Now()) {
+			fmt.Fprintf(out, "Telegram sends held until %s (rate limit on %s).\n", hold.Until.Local().Format("2006-01-02 15:04:05 MST"), hold.Method)
+		}
+	}
 	if v, ok, err := st.Get(ctx, "paused"); err == nil && ok && v != "" && v != "0" && v != "false" {
 		fmt.Fprintln(out, "Typing is paused (/unpause in Telegram).")
 	}

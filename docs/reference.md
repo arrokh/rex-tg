@@ -127,7 +127,7 @@ Common commands and settings:
 | `/reasoning on\|off` | Shows the agent's thinking, when the agent stores it. |
 | `/resend [id]` | Sends again a reply that may not have arrived. |
 | `/mute`, `/unmute` | Answers arrive without or with sound. |
-| `/at <time or delay> <text>`, `/at`, `/at cancel <n>` | Sends text to the agent later, lists the schedules, or removes one. See [`/at`](#at). |
+| `/at <time or delay> <text>`, `/at`, `/at cancel <n>` | New schedule creation is retired; `/at` lists legacy schedules and `/at cancel <n>` removes one. See [`/at`](#at). |
 | `/rename <name>`, `/rename auto` | Renames the topic, its Rex pane, and its Rex tab. `/rename auto` names them after the session again. |
 | `/recreate` | Restarts an idle, managed Pi, Claude Code, cux, or Codex session in a new tab. It resumes the exact session and keeps the same topic and history. See [Recreate](#recreate). |
 | `/unlink` | Stops mirroring. The Telegram topic and its messages stay as history. |
@@ -243,6 +243,7 @@ Save any message by replying to it with `/bookmark` or `/b`, in the main chat or
 - When you answer a prompt, on the Mac or in Telegram, the waiting messages go in as soon as rex-tg sees the prompt gone. Claude Code and Codex send no signal for an answer, so rex-tg reads the screen: when the agent's transcript goes on, and every 3 seconds while the pane waits (every 15 seconds after the first minute). Key hints such as `Esc to cancel` at the bottom of the screen mean a prompt is still there.
 - While the agent works, rex-tg reads the screen right before it types. If a prompt is on the screen, it waits instead of typing into it.
 - Send `/queue` in a linked topic if you want to check the queue manually.
+- Reactions are hints: 👀 while typing, 👍 after the agent echoes the prompt (replacing 👀), and 👎 on refusal. Telegram's long rate-limit hold also blocks reaction writes, so the latest reaction may be delayed until the hold ends. rex-tg keeps the newest desired reaction across daemon restarts for up to seven days.
 - Messages that wait share one inline notice after the oldest has waited 3 seconds. When a newer chat message is recorded or a queued bot reply arrives, rex-tg moves the notice below it. It says what they wait for and how many wait, such as `⏳ 2 messages wait until the prompt is answered.`, then lists each queued message as a bullet with a 25-character preview (longer previews end with `…`). It has a cancel action. Send is offered only for the eligible messages at the front of the queue. The button says **Send all now** when all are eligible, or shows a smaller send action when only the first messages are eligible. `⚡ Send all now` sends your steerable messages, starting at the front of the queue and stopping at the first agent command, shell command, or prompt note: that one still waits until the agent is idle, and so does what you sent after it, so the order stays. The notice goes away when the message is typed (👀, then 👍) or refused (👎).
 - Waiting messages go in the order you sent them. Each one is its own turn.
 - `⚡ Send now` types waiting text at once. Commands and prompt notes still wait for idle. All three agents steer: the message joins the current run.
@@ -269,15 +270,11 @@ In a linked topic, open the **Config** tab inside **📁 Project** to change the
 - Buttons for the model: Claude Code has `opus`, `sonnet`, `haiku`, and `fable`. Codex has the models in `~/.codex/models_cache.json`. pi has none, because it knows hundreds of models. Set your own with `[agents.<name>.choices]` (see Configuration).
 - `//model` still sends `/model` to the agent unchanged.
 
-### `/at`
+### /at (legacy schedules)
 
-- `/at 09:00 run the tests and report` sends that text to the topic's agent at the next 09:00, by the clock of this Mac. If 09:00 has passed today, it is tomorrow's.
-- `/at 30m <text>` and `/at 2h <text>` send it after a delay. `1h30m` and `45s` work too. The longest delay is 30 days.
-- `/at` with no text lists the topic's schedules, numbered, with their times. `/at cancel <n>` removes one.
-- A topic holds at most 20 schedules. The text is at most 4000 characters.
-- When the time comes, rex-tg posts a silent note, `⏰ Sending the scheduled message: …`, and queues the text as if you had typed it in the topic. All the usual checks apply: the agent must be in front, a prompt that is open makes it wait, `input.while_busy` decides whether it steers a running turn, and you get the waiting notice. Text that starts with `/` or `!` waits until the agent is idle.
-- Schedules are kept across a restart. A schedule that came due while rex-tg was not running is sent at once, with a note, when it is less than 1 hour late. When it is later, it is not sent, and the topic says `⏰ Missed: … (rex-tg was not running at 09:00)`.
-- A schedule is removed when it is sent, cancelled, or its topic closes. A schedule is sent once, also across a restart.
+- New schedule creation is retired. /at <time or delay> <text> explains that new reminders belong in Panel → Automations and stores nothing.
+- /at with no text lists existing schedules in this topic, and /at cancel <n> removes one. This preserves access to schedules created by older versions.
+- Existing schedules continue under their original rules across restarts. When due, they queue the text like a typed message and apply the normal safety checks; they are removed when sent, cancelled, or their topic closes. A schedule is sent at most once.
 
 ### Progress and answers
 
@@ -350,7 +347,7 @@ In a linked topic, open the **Config** tab inside **📁 Project** to change the
 ### `/rt` (control panel)
 
 - `/rt` answers with a `🎛 Open control panel` button. It works in the main chat and in a topic. `//rt` in a topic sends `/rt` to the agent.
-- The panel has four tabs, `Agents`, `Topics`, `Board`, and `New agent`. It remembers the last one on the phone.
+- The panel has five tabs: `Agents`, `Topics`, `Board`, `New agent`, and `Automations`. It remembers the last one on the phone.
 - `Agents` lists the agents in Rex panes, the ones that wait for you first, like `/agents`. Each agent is one short row: its state, its name, and how long it has been in that state. Tap a row to see its details and actions; `Expand all` opens every row. The chips at the top count the agents by state (`1 waiting · 2 working · 2 idle`); tap them to show only those. The search box finds an agent by name, folder, agent, session title, or Rex session. You can group the list by state, folder, or Rex session. The list is read again every 5 seconds while the panel is open; open rows stay open.
 - The details of an agent: the agent and its folder, the session's title, where it runs in Rex (`Rex: session › tab › pane`), `💻 on the Mac`, and `topic offline`. Its actions:
   - `↗ Open / reconnect` asks rex-tg to validate the topic before opening it. If Telegram confirms that it was deleted, rex-tg detaches the local link and does not recreate the topic. The linked Rex pane stays open because Rex has no atomic occupant-guarded close. An agent without a topic has `＋ Connect to Telegram`; it makes a new topic for that existing session. Both actions close the panel after opening the topic. A row also has a shortcut with the same validation.
@@ -364,6 +361,14 @@ In a linked topic, open the **Config** tab inside **📁 Project** to change the
 - Each tap acts at most once. The page sends a random id with each action, and rex-tg keeps the ids for a day, so a request that the network repeats does nothing a second time. When rex-tg cannot say yet how an action ended (it was busy, or the action still runs), the panel says so. Tap again to ask: the page sends the same id, so the action does not run twice.
 - Signed panel reads accept owner init data up to 24 hours old; signed actions need data from the last hour. Close and reopen with `/rt` if it expires. A keyboard-key launch uses the current key and allowed tailnet login instead; it can run validated panel actions too. `/rekey` revokes the key.
 - It needs the Mini App. From the Telegram reply keyboard, open Panel → Board → **Open in browser** to land directly on the Board in a regular browser. The shortcut is available when the Panel was opened with the keyboard key. You can also open the configured HTTPS Mini App address as `/app?k=<current keyboard key>&go=panel` while connected through Tailscale Serve. This is the existing key-authenticated Panel button route, not a separate public route: with the default `tailnet_only = true`, the request must come through Tailscale Serve and use a trusted Tailscale login, as described in [Who may open a page](#mini-app). The key is a bearer secret in the URL; do not share it, and use `/rekey` if it leaks. Panel actions remain validated and deduplicated.
+
+### Automations
+
+- **Create and approve.** Open Panel → Automations to create a draft. A draft never runs until you review and approve it. Editing an enabled item pauses future triggers and returns the changed definition to review. You can pause, resume, or delete it. Deleting does not cancel a run already in progress.
+- **Triggers.** A one-time run can be scheduled up to one year ahead. Repeating intervals are 1–10,080 minutes. Weekday triggers use a clock time and an IANA time zone. Recurring items need an expiry within 90 days. A file-ready trigger is a Pi task that polls a regular JSON file no larger than 4 KiB inside your home folder every 5–1,440 minutes. It expects a record with generation and ready fields, for example {"generation":"build-42","ready":true}. Approval records the current value as the baseline, and a new ready generation triggers once.
+- **Actions.** A reminder posts its text to the originating topic and never starts an agent turn. A Pi task uses the reviewed prompt as its task input in a text-only preset; Pi's system instructions still apply. It has no tools, extensions, MCP servers, skills, project files, or saved session. It runs for at most 5 minutes and captures at most 32 KiB; rex-tg retains up to 3,500 characters of a Pi result. Reminder text is sent in full (up to 4,000 bytes). A long Pi notice shows a 500-character preview; the full stored result is in Panel → Automations. Only one automation run executes at a time. Pi uses the configured model account, so provider charges may apply.
+- **Exact origin and recovery.** Each item belongs to its original conversation and topic. Results are sent there only while that exact topic still belongs to the same session. If the link changed, the result stays in Panel → Automations; rex-tg never redirects it to a replacement topic or starts another turn. A run interrupted after it starts is marked unknown and is never retried automatically. The Panel keeps that acknowledgement available even if a later occurrence is skipped. Acknowledge the unknown outcome to allow later occurrences; this does not retry that run.
+- You can keep up to 50 non-deleted items and 200 retained definitions. Finished and deleted history is removed after 30 days. /pause pauses Pi launches but not reminders; outgoing results are still delivered.
 
 ### Files and photos
 
@@ -590,7 +595,7 @@ Restarting interrupts any in-flight work in the bridge. If a prompt may have bee
 
 ## Logs
 
-- `rex-tg status` reads only the database. It counts live, offline, and closed topics, but hides closed-topic details by default. Use `rex-tg status --all` to show them.
+- `rex-tg status` reads only the database. It counts live, offline, and closed topics, reports an active Telegram send hold and its expiry, but hides closed-topic details by default. Use `rex-tg status --all` to show them.
 - The daemon log `~/.local/state/rex-tg/logs/rex-tg.log` has one JSON object per line. It rotates at 10 MB and keeps 3 old copies.
 - launchd writes `launchd.out.log` and `launchd.err.log` to the same folder.
 - Watch the log: `tail -f ~/.local/state/rex-tg/logs/rex-tg.log`.

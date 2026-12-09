@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -322,6 +323,13 @@ func TestStatus(t *testing.T) {
 	if _, err := st.CreateAlert(ctx, store.Alert{ThreadID: th.ID, Kind: store.AlertPermission, ScreenHash: "h", State: store.AlertOpen, CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
+	hold, err := json.Marshal(telegram.Hold{Method: "editMessageText", Since: now, Until: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Set(ctx, "telegram_hold", string(hold)); err != nil {
+		t.Fatal(err)
+	}
 	id, _, err := st.Enqueue(ctx, store.OutboxItem{ThreadID: th.ID, Key: "k", Kind: "final", Parts: []store.PartContent{{Content: "SECRET-OUTBOX-TEXT", Format: store.FormatPlain}}})
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +343,7 @@ func TestStatus(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, te.stderr)
 	}
 	out := te.stdout.String()
-	for _, w := range []string{"live", "claude", "my-project", "queued=1", "Unknown parts: 1", "Open alerts: 1", "Queued inbound messages: 1"} {
+	for _, w := range []string{"live", "claude", "my-project", "queued=1", "Unknown parts: 1", "Open alerts: 1", "Queued inbound messages: 1", "Telegram sends held until", "rate limit on editMessageText"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("missing %q in\n%s", w, out)
 		}

@@ -408,6 +408,17 @@ func (s *Store) Prune(ctx context.Context, now time.Time) error {
 			`DELETE FROM inbound WHERE created_at<?1`,
 			`DELETE FROM alert WHERE created_at<?1`,
 			`DELETE FROM seen_message WHERE seen_at<?1`,
+			`DELETE FROM automation_run WHERE automation_id IN (
+				SELECT id FROM automation WHERE state IN ('finished','deleted') AND updated_at<?1
+				AND NOT EXISTS (SELECT 1 FROM automation_run r WHERE r.automation_id=automation.id AND r.state='running'))`,
+			`DELETE FROM automation_generation WHERE automation_id IN (
+				SELECT id FROM automation WHERE state IN ('finished','deleted') AND updated_at<?1
+				AND NOT EXISTS (SELECT 1 FROM automation_run r WHERE r.automation_id=automation.id AND r.state='running'))`,
+			`DELETE FROM automation_observation WHERE automation_id IN (
+				SELECT id FROM automation WHERE state IN ('finished','deleted') AND updated_at<?1
+				AND NOT EXISTS (SELECT 1 FROM automation_run r WHERE r.automation_id=automation.id AND r.state='running'))`,
+			`DELETE FROM automation WHERE state IN ('finished','deleted') AND updated_at<?1
+			AND NOT EXISTS (SELECT 1 FROM automation_run r WHERE r.automation_id=automation.id AND r.state='running')`,
 		}
 		for _, q := range stmts {
 			if _, err := tx.ExecContext(ctx, q, cut); err != nil {

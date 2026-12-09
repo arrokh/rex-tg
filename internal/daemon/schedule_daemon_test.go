@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,37 +16,52 @@ func schedKeys(e *env) []string {
 	return keys
 }
 
-func TestAtSendsAfterItIsDue(t *testing.T) {
-	e, _, thread := piTopic(t, "pi-at")
-	e.say(thread, "/at 2s hello later")
-	note := e.waitText(thread, "Scheduled for")
-	if !strings.Contains(note.Text, "hello later") {
-		t.Errorf("confirmation %q", note.Text)
-	}
-	if len(e.pastes()) != 0 {
-		t.Fatalf("typed before it was due: %v", e.pastes())
-	}
-	e.waitFor("the paste", func() bool { return len(e.pastes()) == 1 })
-	if got := e.pastes()[0]; got != "hello later" {
-		t.Errorf("pasted %q", got)
-	}
-	m := e.waitText(thread, "Sending the scheduled message")
-	if !m.Silent {
-		t.Error("the note made a sound")
-	}
-	e.never("a second paste", 2500*time.Millisecond, func() bool { return len(e.pastes()) > 1 })
-	if k := schedKeys(e); len(k) != 0 {
-		t.Errorf("schedule left: %v", k)
-	}
+// seedLegacySchedule creates a pre-Automations /at row without asking the
+// retired command to create new schedules.
+func seedLegacySchedule(e *env, topicID, id int64, text string, at time.Time) {
+	e.t.Helper()
+	e.withStore(func(st *store.Store) {
+		ctx := context.Background()
+		th, ok, err := st.ThreadByTopic(ctx, chatID, topicID)
+		if err != nil || !ok {
+			e.t.Fatalf("find topic %d: %v %v", topicID, ok, err)
+		}
+		record := struct {
+			Thread  int64  `json:"thread"`
+			At      int64  `json:"at"`
+			Text    string `json:"text"`
+			Created int64  `json:"created"`
+		}{Thread: th.ID, At: at.Unix(), Text: text, Created: time.Now().Unix()}
+		b, err := json.Marshal(record)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		if err := st.Set(ctx, "sched:"+strconv.FormatInt(id, 10), string(b)); err != nil {
+			e.t.Fatal(err)
+		}
+	})
 }
 
-func TestAtListsAndCancels(t *testing.T) {
+func TestAtCreationIsRetired(t *testing.T) {
+	e, _, thread := piTopic(t, "pi-at-retired")
+	e.say(thread, "/at 2s hello later")
+	e.waitText(thread, "New /at schedules are retired")
+	if got := schedKeys(e); len(got) != 0 {
+		t.Fatalf("new /at schedule was stored: %v", got)
+	}
+	e.never("a paste from a retired schedule", 2500*time.Millisecond, func() bool { return len(e.pastes()) != 0 })
+}
+
+func TestAtListsAndCancelsExistingLegacySchedules(t *testing.T) {
 	e, _, thread := piTopic(t, "pi-at-list")
 	e.say(thread, "/at")
 	e.waitText(thread, "No scheduled messages")
-	e.say(thread, "/at 2h second")
-	e.say(thread, "/at 30m first")
-	e.waitFor("two schedules", func() bool { return len(schedKeys(e)) == 2 })
+	e.stop()
+	now := time.Now()
+	seedLegacySchedule(e, thread, 202, "second", now.Add(2*time.Hour))
+	seedLegacySchedule(e, thread, 201, "first", now.Add(30*time.Minute))
+	e.start()
+
 	e.say(thread, "/at")
 	list := e.waitText(thread, "Scheduled messages")
 	i1, i2 := strings.Index(list.Text, "first"), strings.Index(list.Text, "second")
@@ -59,38 +75,19 @@ func TestAtListsAndCancels(t *testing.T) {
 	if k := schedKeys(e); len(k) != 1 {
 		t.Errorf("keys %v, want one", k)
 	}
-	e.never("a paste", 300*time.Millisecond, func() bool { return len(e.pastes()) > 0 })
+	e.never("a paste from future legacy schedules", 300*time.Millisecond, func() bool { return len(e.pastes()) > 0 })
 }
 
-// A schedule that came due while the daemon was down is sent when it is less
-// than an hour late, and reported as missed otherwise.
-func TestAtAfterARestart(t *testing.T) {
+// Existing legacy schedules keep running after restart, with the old late-run
+// cutoff and at-most-once queueing rules.
+func TestLegacyAtSchedulesContinueAfterRestart(t *testing.T) {
 	e, _, thread := piTopic(t, "pi-at-restart")
-	e.say(thread, "/at 1h late one")
-	e.say(thread, "/at 2h missed one")
-	e.waitFor("two schedules", func() bool { return len(schedKeys(e)) == 2 })
 	e.stop()
-	e.withStore(func(st *store.Store) {
-		ctx := context.Background()
-		keys, _ := st.KeysWithPrefix(ctx, "sched:")
-		for _, k := range keys {
-			v, _, _ := st.Get(ctx, k)
-			var s map[string]any
-			if err := json.Unmarshal([]byte(v), &s); err != nil {
-				t.Fatal(err)
-			}
-			ago := 10 * time.Minute
-			if s["text"] == "missed one" {
-				ago = 3 * time.Hour
-			}
-			s["at"] = time.Now().Add(-ago).Unix()
-			b, _ := json.Marshal(s)
-			if err := st.Set(ctx, k, string(b)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	})
+	now := time.Now()
+	seedLegacySchedule(e, thread, 301, "late one", now.Add(-10*time.Minute))
+	seedLegacySchedule(e, thread, 302, "missed one", now.Add(-3*time.Hour))
 	e.start()
+
 	e.waitFor("the late one typed", func() bool { return len(e.pastes()) == 1 })
 	if got := e.pastes()[0]; got != "late one" {
 		t.Errorf("pasted %q", got)
