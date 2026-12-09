@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rex TG Automations — design proposal</title>
+<style>
+:root{color-scheme:light dark;--paper:#f7f9fb;--surface:#fff;--ink:#17243a;--muted:#4d5d70;--line:#cbd6e1;--accent:#075f64;--wash:#e5f4f2;--warn:#734200;--warnbg:#fff2db}
+@media(prefers-color-scheme:dark){:root{--paper:#121a24;--surface:#192535;--ink:#e6edf5;--muted:#afc1d3;--line:#40546a;--accent:#83e0d7;--wash:#203b42;--warn:#ffd390;--warnbg:#392b19}}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:1rem/1.58 system-ui,sans-serif}main{max-width:72rem;margin:auto;padding:clamp(1rem,4vw,3rem)}h1,h2,h3,p{margin:0 0 .7rem}h1{font-size:clamp(2rem,6vw,3.8rem);line-height:1.03;letter-spacing:-.04em}h2{line-height:1.18;font-size:clamp(1.45rem,3.5vw,2.05rem);letter-spacing:-.025em}h3{font-size:1.08rem}p,li{max-width:75ch}a{color:var(--accent);text-underline-offset:.17em}a:focus-visible,button:focus-visible,summary:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}nav ul{display:flex;flex-wrap:wrap;gap:.4rem 1.25rem;list-style:none;padding:0;margin:1.25rem 0}section{padding:1.65rem 0;border-top:1px solid var(--line)}header>p{color:var(--muted)}.tag,.pill{display:inline-block;background:var(--wash);color:var(--accent);padding:.1rem .55rem;border-radius:.4rem;font-weight:650;font-size:.84rem}.tag{margin-bottom:.8rem}.hint,small{color:var(--muted)}.box{border:1px solid var(--line);background:var(--surface);border-radius:.8rem;padding:1rem;margin:.9rem 0}.notice{background:var(--warnbg);color:var(--warn)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1rem}.grid .box{margin:0}.flow{display:flex;flex-wrap:wrap;gap:.5rem;list-style:none;padding:0;margin:1rem 0}.flow li{padding:.45rem .75rem;background:var(--wash);color:var(--accent);border-radius:.4rem;font-weight:650}.flow li:not(:last-child)::after{content:" →";margin-left:.35rem}.row{display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:.4rem 1rem;padding:.65rem 0;border-bottom:1px solid var(--line)}.row:last-child{border-bottom:0}.row strong{display:block}label{display:block;font-weight:650;margin-bottom:.35rem}select{font:inherit;background:var(--surface);color:var(--ink);padding:.35rem .55rem;border:1px solid var(--line);border-radius:.4rem;max-width:100%}code{overflow-wrap:anywhere}dl{margin:.75rem 0}dt{font-weight:700}dd{margin:0 0 .65rem}details{margin:.6rem 0;padding:.65rem .8rem;border:1px solid var(--line);border-radius:.5rem}summary{cursor:pointer;font-weight:650}details p{margin:.5rem 0 0}.end{padding-top:1rem;color:var(--muted)}.skip{position:absolute;left:-9999px}.skip:focus{position:static}ul,ol{padding-left:1.45rem}
+@media print{nav,.skip,select,label{display:none}body{background:white;color:black}.box{break-inside:avoid}}
+</style>
+</head>
+<body>
+<a class="skip" href="#proposal">Skip to proposal</a>
+<main id="proposal">
+<header>
+<span class="tag">Proposal · no feature shipped</span>
+<h1>Automations in Rex TG</h1>
+<p>Ask an agent to set up a reminder or recurring job. Review it in <strong>Panel → Automations</strong>. Rex TG keeps the schedule, runs approved work, and returns the result to the originating conversation’s inbox.</p>
+<nav aria-label="Sections"><ul><li><a href="#workflow">Workflow</a></li><li><a href="#panel">Panel</a></li><li><a href="#architecture">Architecture</a></li><li><a href="#events">Events</a></li><li><a href="#recovery">Recovery</a></li><li><a href="#release">Build order</a></li></ul></nav>
+</header>
+
+<section id="workflow">
+<h2>1. From a request to a result</h2>
+<ol class="flow" aria-label="Automation lifecycle"><li>Ask Pi</li><li>Review draft</li><li>Enable</li><li>Trigger</li><li>Run</li><li>Return result</li></ol>
+<p>Example: <q>Every weekday at 9 AM Bangkok time, have Pi summarize changes in the approved project. Send me the result and keep it available to this Pi conversation.</q> Pi proposes the schedule and prompt. Rex TG validates the draft; <strong>only you can enable it</strong>. Closing Pi does not turn off the automation.</p>
+<div class="box">
+<label for="example">Preview a scenario</label>
+<select id="example"><option value="once">One-time reminder</option><option value="repeat">Recurring Pi task</option><option value="event">Event-based Pi task</option></select>
+<div id="example-output" aria-live="polite">
+<h3>Remind me in 20 minutes</h3><p>Rex TG sends the reminder at the saved time. Pi is recorded as the author, but no model call is needed.</p>
+</div>
+<noscript><p>Recurring: a separate Pi worker runs at the approved time. Event: a watcher detects an approved state transition, then starts the worker.</p></noscript>
+</div>
+<div class="box notice"><strong>Same agent does not mean same process.</strong> Use the same runtime for background work (Pi → Pi), with an explicitly approved runner preset. Do not type into the original pane, take over its transcript, assume the same model/account, or switch runtimes on failure.</div>
+</section>
+
+<section id="panel">
+<h2>2. Panel design</h2>
+<p>Keep the existing Telegram keyboard and Panel shell. Add <strong>Automations</strong> as a tab with keyboard navigation and no horizontal scrolling on phones. The list answers three questions: <em>What will run? When? What happened last time?</em></p>
+<div class="box" aria-label="Static example of the Automations list">
+<h3>Automations</h3><p class="hint">All · Needs review · Active · Paused · Finished</p>
+<div class="row"><div><strong>Weekday project digest</strong><small>Pi · Weekdays at 09:00 · Asia/Bangkok</small><br><small>Next: tomorrow at 09:00 · Last: succeeded</small></div><span class="pill">Active</span></div>
+<div class="row"><div><strong>Remind me to review notes</strong><small>Pi · Reminder only · Today at 16:20</small></div><span class="pill">Needs review</span></div>
+<div class="row"><div><strong>Notify when backup finishes</strong><small>Pi · Event: backup changes to Ready · Last check: 16:00</small></div><span class="pill">Paused</span></div>
+</div>
+<div class="grid">
+<div class="box"><h3>Draft review</h3><p>Show the exact schedule and time zone, next occurrences, agent and folder, prompt preview, data access, run limits, and destination. Edits to approved behavior require a new review.</p></div>
+<div class="box"><h3>Detail and history</h3><p>Show trigger, author, destination, last check, and recent runs. Actions: pause, resume, edit, and delete. Distinguish a skipped run, a failed run, and an unknown outcome.</p></div>
+<div class="box"><h3>Delete is explicit</h3><p>Stop future triggers and cancel work not yet started. If a run is active, show that it may finish; never imply that external effects were undone. Keep compact audit history for a defined retention window.</p></div>
+</div>
+</section>
+
+<section id="architecture">
+<h2>3. Architecture and ownership</h2>
+<p><strong>The owner controls an Automation; the creating conversation is its origin; Rex TG is its maintainer.</strong> The agent can propose a draft through a small local tool, not install a cron job or enable itself. The same review surface can accept a draft made manually in the Panel.</p>
+<dl>
+<dt>Automation</dt><dd>A versioned definition: owner, exact origin conversation and runtime, approved revision, trigger, action, destination, and lifecycle state.</dd>
+<dt>Trigger occurrence</dt><dd>A specific due instant or a specific source event. Identified durably before work can start.</dd>
+<dt>Run</dt><dd>One admitted occurrence: pinned revision, execution phase, timestamps, bounded summary, and result delivery state. Paused or deleted definitions do not admit new runs.</dd>
+<dt>Runner preset</dt><dd>An approved runtime, execution identity, project snapshot or folder scope, permitted data access, and budgets. Runner credentials are resolved from configured facilities, never stored in an automation definition.</dd>
+<dt>Origin inbox</dt><dd>Results keyed to the exact creating conversation, separate from any Rex pane or current topic occupant. The result is stored even if no pane exists.</dd>
+</dl>
+<div class="grid">
+<div class="box"><h3>Admission module</h3><p>One interface to propose, review, enable, pause, and delete. Reuse existing owner/Tailscale checks and action deduplication. Scope local draft requests to a known origin where possible; local metadata under the same Mac user is not proof against another process under that user. Draft submissions grant no execution rights.</p></div>
+<div class="box"><h3>Trigger module</h3><p>Keep definitions, checkpoints, and runs in SQLite. Atomically record a due occurrence and advance its cursor. Keep trigger evaluation away from the core loop’s external I/O. Do not add per-job system cron entries.</p></div>
+<div class="box"><h3>Execution and delivery</h3><p>Start with a reminder action and one isolated Pi runner. Pin the approved revision before launch. Bound time, concurrency, output, and cost. Post the result through the existing Telegram outbox only to a still-matching topic.</p></div>
+</div>
+<details open><summary>How the original Pi conversation gets its result</summary><p>The run posts a summary and run ID to the original topic <strong>only if that topic still has the exact origin conversation</strong>. It also writes the origin inbox entry. When the original Pi is open again, it can fetch its inbox through a scoped read tool, or the owner can explicitly choose <strong>Send to origin agent</strong> through the normal guarded input queue. No automatic model turn for delivery. If the topic was deleted or relinked, the result stays in Panel history; it never goes into the replacement agent. Same-conversation recreation may restore the link, but does not replay old sends.</p></details>
+<details><summary>How this differs from today’s /at</summary><p><a href="reference.md#waiting-and-sending">Current rex-tg docs</a> describe <code>/at</code>. It queues a one-time message to a topic through normal input checks. When Automations launches, stop accepting new schedules through <code>/at</code> and direct owners to Panel → Automations. Let existing entries run under their original rules, and keep their list and cancel paths until they are gone. Reuse stable IDs and queued delivery, but give Automations their own durable run records and exact-origin checks. Do not silently migrate old schedules into agent jobs.</p></details>
+</section>
+
+<section id="events">
+<h2>4. Events: monitor first, run the agent only when needed</h2>
+<p>Start with a few typed sources, such as an allowed file’s modification checkpoint, a trusted program’s local completion record, or a small read-only HTTPS resource controlled by the owner. A watcher reads a bounded observation; it does not run a model on every poll.</p>
+<div class="box"><strong>Example:</strong> an approved backup program publishes a small status record. The first read sets a baseline. The trigger fires when status changes from <code>running</code> to <code>ready</code> for a new backup ID. Five polls with the same ID should produce one run. A read error is a watcher error, not a state transition. The Board shows the last successful observation time.</div>
+<ul>
+<li><strong>Polling:</strong> persist a checkpoint; apply timeouts, backoff, and a cooldown. Preview baseline behavior, minimum interval, and maximum run rate before enabling.</li>
+<li><strong>Push later:</strong> an authenticated source with stable event IDs can replace a poller without changing the Automation or Run model. Do not put a public webhook on the owner’s Panel.</li>
+<li><strong>Agent-authored scripts later:</strong> review and pin the exact file/version. Prefer an approved probe that returns a small structured observation; do not run arbitrary shell from a Panel request. Only offer custom probes if a restricted execution environment can enforce file and network scope, deny secret access, limit time and output, and stop the full process tree. Otherwise use typed sources.</li>
+<li><strong>Trust:</strong> treat source values as data, not instructions. Do not let remote content rewrite a prompt, select a command, grant access, or decide a destination. Keep outbound reads scoped to owner-approved resources and do not fetch arbitrary URLs from event payloads.</li>
+</ul>
+</section>
+
+<section id="recovery">
+<h2>5. Reliability, limits, and stop rules</h2>
+<ul>
+<li><strong>Time:</strong> resolve “in 20 minutes” once to an absolute instant. Recurring clock schedules use an IANA time zone. Proposed DST rule: skip nonexistent times and run the first occurrence of repeated wall times. Show next occurrences before approval.</li>
+<li><strong>Sleep and downtime:</strong> no execution while the Mac or daemon is down. Proposed default: run a late one-time reminder within a grace window; skip older occurrences. For recurring jobs, do not replay missed runs in a burst. Show skipped counts.</li>
+<li><strong>Duplicates:</strong> unique key per automation and occurrence; reject overlapping runs by default. Persist launch intent before calling out. If a crash leaves the launch or delivery outcome unknown, record it and do not automatically repeat it. Retry only with evidence it never happened or through explicit review.</li>
+<li><strong>Controls:</strong> enforce the global pause for agent execution and pane input; revalidate approval and budgets before starting. One-time schedules finish. Recurring and event jobs require an explicit stop policy and expiry; offer an easy renewal in Panel. No self-renewal or job creation by a runner.</li>
+<li><strong>Privacy:</strong> default to minimal, redacted output; no copying origin transcripts into workers by default. Record separate permissions for content a model may receive. Prefer read-only runs; secrets, destructive actions, production changes, and unrestricted tools are outside the initial scope.</li>
+</ul>
+</section>
+
+<section id="release">
+<h2>6. What to build first</h2>
+<ol>
+<li><strong>Milestone 1 — Reminders.</strong> Ship the Automations tab, draft review, owner approval, one-time and recurring Telegram reminders, next-run preview, pause/delete, and durable history. No model calls, shell jobs, or event watchers.</li>
+<li><strong>Milestone 2 — Same-runtime runs.</strong> Add isolated Pi only with an approved preset and exact-origin result inbox. Prove origin-offline and topic-relinked cases. Add other agent adapters once their launch and result contracts are proven.</li>
+<li><strong>Milestone 3 — Events.</strong> Add one approved typed watcher and checkpoint-to-run flow. Consider custom probes only after the isolation and review controls exist.</li>
+</ol>
+<p><strong>Release checks:</strong> a fake clock covers restart, missed runs, DST, and duplicate ticks; fake adapters cover unknown launches, paused/deleted definitions and result delivery. A local synthetic browser checks review, retry, keyboard, and phone layout. No live accounts or paid model calls are needed to prove the scheduler.</p>
+<div class="box"><h3>Decisions to review</h3><ul><li>Start with reminders only, or include the Pi runner in the first release?</li><li>Is the original topic plus a pull-based inbox enough, or should a later opt-in allow a guarded automatic follow-up turn?</li><li>What expiry, run budget, and first event source fit everyday use?</li></ul></div>
+</section>
+<p class="end">Related: <a href="architecture.md">current architecture</a> · <a href="reference.md#rt-control-panel">current Panel</a> · <a href="implementation.md">package contracts</a>. All examples are synthetic.</p>
+</main>
+<script>
+const examples = {
+ once: ["Remind me in 20 minutes", "Rex TG sends the reminder at the saved time. Pi is recorded as the author, but no model call is needed."],
+ repeat: ["Weekdays at 09:00 in Asia/Bangkok", "Rex TG starts an isolated Pi worker with the approved prompt and preset. The summary goes to the origin inbox and the still-matching Telegram topic."],
+ event: ["When the next backup changes to Ready", "An approved watcher records a new backup ID and state transition. The same event cannot start another Pi run, even after a daemon restart."]
+};
+const picker = document.querySelector("#example");
+const preview = document.querySelector("#example-output");
+picker.addEventListener("change", () => {
+ const value = examples[picker.value];
+ preview.querySelector("h3").textContent = value[0];
+ preview.querySelector("p").textContent = value[1];
+});
+</script>
+</body>
+</html>

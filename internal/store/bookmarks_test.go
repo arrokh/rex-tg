@@ -18,7 +18,7 @@ func TestMigrateV6ToV8PreservesPartsAndAddsFullText(t *testing.T) {
 	noErr(t, err)
 	noErr(t, s.Close())
 
-	s, err = Open(path)
+	s, err = open(path, migrations[:8])
 	noErr(t, err)
 	defer s.Close()
 	if version := must(s.version(ctx)); version != 8 {

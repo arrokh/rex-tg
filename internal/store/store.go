@@ -226,6 +226,7 @@ var migrations = []migration{
 	{version: 6, sql: schemaV6},
 	{version: 7, sql: schemaV7},
 	{version: 8, sql: schemaV8},
+	{version: 9, sql: schemaV9},
 }
 
 // Store is an open database.

@@ -45,7 +45,13 @@ func sqliteExec(t *testing.T, path, query string) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(query); err != nil {
+	// Test DDL shares the database with the running daemon. Use one
+	// connection with a bounded busy timeout, like the production store.
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(t.Context(), "PRAGMA busy_timeout=5000"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), query); err != nil {
 		t.Fatal(err)
 	}
 }
