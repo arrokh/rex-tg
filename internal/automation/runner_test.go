@@ -1,6 +1,7 @@
 package automation
 
 import (
+	"os"
 	"reflect"
 	"testing"
 )
@@ -13,6 +14,25 @@ func TestPiTextPresetHasNoToolsOrAmbientInstructions(t *testing.T) {
 	}
 	if got := PiTextArgs(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Pi arguments = %q, want %q", got, want)
+	}
+}
+
+func TestPiWorkingDirectoryIsEmptyAndRemoved(t *testing.T) {
+	dir, cleanup, err := newEmptyWorkingDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("new Pi working directory contains %d entries", len(entries))
+	}
+	cleanup()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("working directory still exists after cleanup: %v", err)
 	}
 }
 

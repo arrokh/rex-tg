@@ -29,17 +29,23 @@ func PiTextArgs() []string {
 	}
 }
 
-// RunPiText runs the approved text-only Pi preset in a temporary working
-// directory. It never evaluates prompt text as shell syntax.
+// RunPiText runs the approved text-only Pi preset in an empty temporary
+// working directory. It never evaluates prompt text as shell syntax.
 func RunPiText(parent context.Context, executable, prompt string) (string, error) {
 	if executable == "" || strings.TrimSpace(prompt) == "" || len(prompt) > 4000 {
 		return "", ErrPiRunnerUnavailable
 	}
+	workDir, cleanup, err := newEmptyWorkingDir()
+	if err != nil {
+		return "", ErrPiRunnerUnavailable
+	}
+	defer cleanup()
+
 	ctx, cancel := context.WithTimeout(parent, PiTextTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, executable, PiTextArgs()...)
-	cmd.Dir = os.TempDir()
+	cmd.Dir = workDir
 	cmd.Stdin = strings.NewReader(prompt)
 	out := &boundedOutput{limit: MaxPiOutput}
 	cmd.Stdout = out
@@ -62,6 +68,14 @@ func RunPiText(parent context.Context, executable, prompt string) (string, error
 		return "", errors.New("pi returned no text")
 	}
 	return result, nil
+}
+
+func newEmptyWorkingDir() (string, func(), error) {
+	dir, err := os.MkdirTemp("", "rex-tg-automation-")
+	if err != nil {
+		return "", nil, err
+	}
+	return dir, func() { _ = os.RemoveAll(dir) }, nil
 }
 
 type boundedOutput struct {
