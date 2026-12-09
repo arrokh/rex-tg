@@ -18,6 +18,7 @@ import (
 
 	"rex-tg/internal/agents"
 	"rex-tg/internal/agents/pi"
+	"rex-tg/internal/automation"
 	"rex-tg/internal/config"
 	"rex-tg/internal/daemon"
 	"rex-tg/internal/store"
@@ -92,6 +93,83 @@ func TestPairing(t *testing.T) {
 
 // With Threaded Mode, Telegram puts every private-chat message in a topic,
 // and it creates a topic for a new conversation. There is no main chat.
+func TestAutomationReminderIsDurablyDeliveredOnce(t *testing.T) {
+	e := newEnv(t)
+	e.seedOwner()
+	p := e.newPi("automation-origin")
+	p.User("working on the same origin")
+	e.hookPi(p, "startup")
+	existing, err := e.tg.Client().CreateForumTopic(context.Background(), chatID, "automation origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	threadID := existing.MessageThreadID
+	now := time.Now().UTC()
+	reminderText := strings.Repeat("Review the release notes. ", 40)
+	var def automation.Definition
+	e.withStore(func(st *store.Store) {
+		ctx := context.Background()
+		origin, err := st.UpsertConversation(ctx, store.Conversation{
+			Runtime: agents.Pi, NativeID: p.ID, Transcript: p.Path, CWD: paneCWD,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		th, err := st.LinkTopic(ctx, chatID, threadID, origin.ID, "automation origin", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		def = automation.Definition{
+			ID: "reminder-fixture", Owner: ownerID, Thread: th.ID, Origin: origin.ID, Runtime: string(agents.Pi),
+			Name: "Review notes", Action: automation.Reminder, Text: reminderText,
+			Trigger: automation.Trigger{Kind: automation.Once, At: now.Add(2 * time.Second)},
+		}
+		if saved, err := st.SaveAutomationDraft(ctx, def); err != nil || !saved {
+			t.Fatalf("save reminder: %v %v", saved, err)
+		}
+		if enabled, err := st.EnableAutomation(ctx, ownerID, def.ID, 1, now); err != nil || !enabled {
+			t.Fatalf("enable reminder: %v %v", enabled, err)
+		}
+	})
+	e.start()
+	e.waitFor("automation origin attached to its pane", func() bool {
+		pane, ok, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+		return err == nil && ok && pane.ConversationID > 0
+	})
+	st := e.peek()
+	var rows []automation.Run
+	var runErr error
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		rows, runErr = st.AutomationRuns(context.Background(), ownerID, def.ID, 10)
+		if runErr != nil || (len(rows) > 0 && rows[0].State != automation.Running) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if runErr != nil || len(rows) != 1 || rows[0].State != automation.Succeeded || rows[0].Result != def.Text {
+		current, _ := st.Automation(context.Background(), ownerID, def.ID)
+		thread, _ := st.Thread(context.Background(), def.Thread)
+		t.Fatalf("reminder scheduler did not complete: definition=%+v thread=%+v runs=%+v err=%v", current, thread, rows, runErr)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !e.hasText(threadID, "Review the release notes") {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !e.hasText(threadID, "Review the release notes") {
+		thread, _ := st.Thread(context.Background(), def.Thread)
+		outboxID, queued, outboxErr := st.OutboxIDByKey(context.Background(), def.Thread, "automation-result:"+rows[0].ID)
+		t.Fatalf("exact-origin notice missing: thread=%+v outbox=%d queued=%v err=%v calls=%+v", thread, outboxID, queued, outboxErr, e.tg.Calls("sendMessage"))
+	}
+	delivered := e.waitText(threadID, "Review the release notes")
+	if !strings.Contains(delivered.Text, reminderText) {
+		t.Fatalf("reminder notice was truncated: got %d bytes, want %d", len(delivered.Text), len(reminderText))
+	}
+	if _, ok, err := st.OutboxIDByKey(context.Background(), def.Thread, "automation-result:"+rows[0].ID); err != nil || !ok {
+		t.Fatalf("reminder notice is not durable: %v %v", ok, err)
+	}
+}
+
 func TestThreadedPrivateChatHasNoMainChat(t *testing.T) {
 	const auto = 77 // a topic that Telegram created for the user's message
 	e := newEnv(t)
@@ -3313,7 +3391,8 @@ func TestTopicNameFollowsThePaneAndTheSession(t *testing.T) {
 		pane, ok, _ := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
 		return ok && pane.Label == "api work"
 	})
-	e.tg.FailNext("editForumTopic", 1, 502, "Bad Gateway", 0)
+	// A name sync verifies the existing topic before it tries the rename.
+	e.tg.FailNext("editForumTopic", 2, 502, "Bad Gateway", 0)
 	calls := len(e.tg.Calls("editForumTopic"))
 	skew.Add(int64(31 * time.Second))
 	e.waitFor("the failed rename", func() bool { return len(e.tg.Calls("editForumTopic")) > calls })

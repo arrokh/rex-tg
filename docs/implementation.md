@@ -20,13 +20,14 @@ This guide is the contract between the packages of rex-tg. [design.md](design.md
 | Package | Purpose | Depends on |
 | --- | --- | --- |
 | `internal/agents` | Shared event types and the `Adapter` interface (fixed) | — |
+| `internal/automation` | Validated trigger, source-observation, and bounded Pi text-run contracts | stdlib |
 | `internal/agents/pi`, `claude`, `codex` | Transcript parsers, one per runtime | `agents` |
 | `internal/format` | Markdown to Telegram HTML, splitting into parts, UTF-16 length, secret removal | goldmark |
 | `internal/telegram` | Small Bot API client and error classes | stdlib |
 | `internal/telegram/tgtest` | Fake Bot API server for tests | `telegram` |
 | `internal/rex` | Wrapper around the `rex` CLI, including the event stream | stdlib |
 | `internal/rex/rextest` | Fake `rex` CLI for tests | `rex` |
-| `internal/store` | SQLite schema, migrations, and all queries | sqlite, `agents` |
+| `internal/store` | SQLite schema, migrations, durable automation lifecycle, pending reactions, and all queries | sqlite, `agents`, `automation` |
 | `internal/tail` | Offset-based JSONL follower | fsnotify |
 | `internal/turn` | Turn tracker and progress message renderer (pure) | `agents` |
 | `internal/install` | Hook, skill, extension, and launchd installers | gjson, sjson, `extensions` |
@@ -36,9 +37,9 @@ This guide is the contract between the packages of rex-tg. [design.md](design.md
 | `internal/inbound` | Safety checks, waiting queue policy, echo matching | `agents` |
 | `internal/sender` | The only writer to Telegram: outbox, parts, rate limits, progress messages | `format`, `store`, `telegram` |
 | `internal/keychain` | The bot token in the macOS Keychain, through `security` | stdlib |
-| `internal/miniapp` | Mini App server: page signature check, the buttons' key (reads and validated panel actions), Tailscale-owner check for page-bound actions, page rendering, live screen, read-only file browser, changes view, control panel (`Control`, `ControlAction.Check`, `ListFolders`, including the session Board), keyboard pages (`Launcher`, optional `ExactAnnotateLauncher`, `/api/launch`), Annotate (including page-bound answer bookmarking), shared Templates (`TemplateRepository`, `/api/templates`, `/api/templates/send`, shared ordering), and owner-scoped Bookmarks (`/api/bookmarks`, `/api/bookmark`) | goldmark |
+| `internal/miniapp` | Mini App server: page signature check, the buttons' key (reads and validated panel actions), Tailscale-owner check for page-bound actions, page rendering, live screen, read-only file browser, changes view, control panel (`Control`, `ControlAction.Check`, `ListFolders`, session Board, and owner-reviewed Automations), keyboard pages (`Launcher`, optional `ExactAnnotateLauncher`, `/api/launch`), Annotate (including page-bound answer bookmarking), shared Templates (`TemplateRepository`, `/api/templates`, `/api/templates/send`, shared ordering), and owner-scoped Bookmarks (`/api/bookmarks`, `/api/bookmark`) | goldmark |
 | `internal/termimg` | The `/screen` picture (PNG), from terminal lines | `golang.org/x/image` |
-| `internal/daemon` | Wiring: core loop, sender, router, alerts, housekeeping | everything |
+| `internal/daemon` | Wiring: core loop, sender, router, alerts, durable automation scheduler/runner, and housekeeping | everything |
 | `cmd/rex-tg` | CLI: `daemon`, `hook`, `login`, `new`, `install`, `uninstall`, `status`, `doctor` | everything |
 
 ## internal/agents/{pi,claude,codex}
@@ -274,6 +275,29 @@ AckInbound(updateID int64, eventKey string) error
 Get(key string) (string, bool, error)
 Set(key, value string) error
 Delete(key string) error
+
+// Latest desired reaction per Telegram message (kv-backed; seven-day recovery)
+type PendingReaction struct { ChatID, MessageID int64; Emoji string; UpdatedAt time.Time }
+SavePendingReaction(ctx context.Context, r PendingReaction) error
+PendingReactions(ctx context.Context, since time.Time) ([]PendingReaction, error)
+DeletePendingReaction(ctx context.Context, r PendingReaction) error
+
+// Owner-reviewed Automations (schema version 9)
+SaveAutomationDraft(ctx context.Context, d automation.Definition) (bool, error)
+Automation(ctx context.Context, owner int64, id string) (automation.Definition, error)
+EnableAutomation(ctx context.Context, owner int64, id string, revision int64, now time.Time) (bool, error)
+EnableEventAutomation(ctx context.Context, owner int64, id string, revision int64, now time.Time, baseline automation.Observation) (bool, error)
+StopAutomation(ctx context.Context, owner int64, id string, revision int64, deleteItem bool) (bool, error)
+ClaimClockRun(ctx context.Context, owner int64, id string, revision int64, now time.Time) (automation.Run, bool, error)
+ObserveAutomation(ctx context.Context, owner int64, id string, revision int64, sample automation.Observation, now time.Time) (automation.Run, bool, error)
+CompleteAutomationRunForOrigin(ctx context.Context, owner int64, id, state, result string, notice *OutboxItem) (completed, queued bool, err error)
+AutomationInbox(ctx context.Context, owner, origin int64) ([]automation.Run, error)
+UnknownAutomationRun(ctx context.Context, owner int64, id string) (*automation.Run, error)
+AutomationRuns(ctx context.Context, owner int64, id string, limit int) ([]automation.Run, error)
+DeferAutomationPoll(ctx context.Context, owner int64, id string, revision int64, now time.Time) error
+ResolveUnknownAutomationRun(ctx context.Context, owner int64, automationID string, revision int64, runID string) (bool, error)
+AutomationDefinitions(ctx context.Context, owner int64) ([]automation.Definition, error)
+DueAutomationDefinitions(ctx context.Context, owner int64, now time.Time) ([]automation.Definition, error)
 
 // Housekeeping
 Prune(now time.Time) error

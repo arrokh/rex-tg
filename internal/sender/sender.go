@@ -171,6 +171,9 @@ type Sender struct {
 	finished  map[int64]bool // topics whose progress row holds a finished summary
 	gone      map[int64]bool
 	served    map[int64]uint64
+	// reactionMu serializes the durable desired value and the in-memory
+	// generation so concurrent updates cannot persist out of order.
+	reactionMu sync.Mutex
 	// reactions holds the newest reaction per message. An older reaction
 	// that has not been sent yet is skipped, so a message always ends with
 	// the newest one, also when an older one waits for a retry.
@@ -348,7 +351,17 @@ func (s *Sender) Call(prio Priority, fn func(ctx context.Context, tg *telegram.C
 // A newer reaction for the same message replaces an older one that was not
 // sent yet.
 func (s *Sender) React(chatID, messageID int64, emoji string) {
-	key := [2]int64{chatID, messageID}
+	r := store.PendingReaction{ChatID: chatID, MessageID: messageID, Emoji: emoji, UpdatedAt: s.now()}
+	s.reactionMu.Lock()
+	defer s.reactionMu.Unlock()
+	if err := s.st.SavePendingReaction(context.Background(), r); err != nil {
+		s.log.Warn("save pending reaction", "chat", chatID, "message", messageID, "err", err)
+	}
+	s.queueReaction(r)
+}
+
+func (s *Sender) queueReaction(r store.PendingReaction) {
+	key := [2]int64{r.ChatID, r.MessageID}
 	s.mu.Lock()
 	s.reactGen++
 	gen := s.reactGen
@@ -359,26 +372,47 @@ func (s *Sender) React(chatID, messageID int64, emoji string) {
 		if !s.reactionCurrent(key, gen) {
 			return jobResult{} // a newer reaction for this message is queued
 		}
+		if s.now().Sub(r.UpdatedAt) > store.PendingReactionRetention {
+			s.finishReaction(ctx, key, gen, r)
+			return jobResult{}
+		}
 		if err := s.token(ctx); err != nil {
 			return jobResult{err: err}
 		}
 		if !s.reactionCurrent(key, gen) {
 			return jobResult{}
 		}
-		err := s.tg.SetMessageReaction(ctx, chatID, messageID, emoji)
-		if v := s.judge(err, 0); v == vRetry {
+		err := s.tg.SetMessageReaction(ctx, r.ChatID, r.MessageID, r.Emoji)
+		v := s.judge(err, 0)
+		if v == vRetry {
 			return jobResult{retry: true}
-		} else if v != vOK {
-			s.log.Warn("reaction failed", "chat", chatID, "message", messageID, "verdict", v)
 		}
-		s.mu.Lock()
-		if s.reactions[key] == gen {
-			delete(s.reactions, key)
+		if v == vUnknown {
+			// setMessageReaction is idempotent, so retrying after a lost
+			// answer can confirm the desired state without duplicating work.
+			j.attempts++
+			return jobResult{retry: true, delay: backoff(j.attempts - 1)}
 		}
-		s.mu.Unlock()
+		if v != vOK {
+			s.log.Warn("reaction failed", "chat", r.ChatID, "message", r.MessageID, "verdict", v)
+		}
+		s.finishReaction(ctx, key, gen, r)
 		return jobResult{}
 	}
-	s.addJob(j)
+	if err := s.addJob(j); err != nil {
+		s.log.Warn("queue reaction", "chat", r.ChatID, "message", r.MessageID, "err", err)
+	}
+}
+
+func (s *Sender) finishReaction(ctx context.Context, key [2]int64, gen uint64, r store.PendingReaction) {
+	if err := s.st.DeletePendingReaction(ctx, r); err != nil {
+		s.log.Warn("delete pending reaction", "chat", r.ChatID, "message", r.MessageID, "err", err)
+	}
+	s.mu.Lock()
+	if s.reactions[key] == gen {
+		delete(s.reactions, key)
+	}
+	s.mu.Unlock()
 }
 
 // reactionCurrent reports whether gen is still the newest reaction for key.

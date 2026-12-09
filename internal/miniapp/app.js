@@ -1670,8 +1670,8 @@
     updateSafeArea();
 
     var state = null, asked = 0, timer = null;
-    var tab = params.get("tab") === "board" ? "board" : load("rex-tg.panel.tab");
-    if (tab !== "new" && tab !== "topics" && tab !== "board") { tab = "agents"; }
+    var tab = params.get("tab") === "board" || params.get("tab") === "automations" ? params.get("tab") : load("rex-tg.panel.tab");
+    if (tab !== "new" && tab !== "topics" && tab !== "board" && tab !== "automations") { tab = "agents"; }
     var scrollAt = {}; // the scroll position of each tab
     var group = load("rex-tg.panel.group") || "none";
     if (["none", "state", "folder", "session"].indexOf(group) < 0) { group = "none"; }
@@ -1699,11 +1699,12 @@
     var tabTopics = button("Topics", "", "");
     var tabBoard = button("Board", "", "");
     var tabNew = button("New agent", "", "");
+    var tabAutomations = button("Automations", "", "");
     var count = el("span", "cnt", "");
     var tcount = el("span", "cnt", "");
     tabAgents.appendChild(count);
     tabTopics.appendChild(tcount);
-    [tabAgents, tabTopics, tabBoard, tabNew].forEach(function (b) { b.setAttribute("role", "tab"); seg.appendChild(b); });
+    [tabAgents, tabTopics, tabBoard, tabNew, tabAutomations].forEach(function (b) { b.setAttribute("role", "tab"); seg.appendChild(b); });
     var chipsRow = el("div", "schips");
     chipsRow.setAttribute("role", "group");
     chipsRow.setAttribute("aria-label", "Filter by state");
@@ -1721,11 +1722,316 @@
     boardView.hidden = true;
     boardView.setAttribute("aria-label", "Agent Board");
     var newView = el("div", "view-new");
+    var automationView = el("section", "view-automations");
+    automationView.setAttribute("aria-label", "Automations");
     page.appendChild(errBar);
     page.appendChild(agentsView);
     page.appendChild(topicsView);
     page.appendChild(boardView);
     page.appendChild(newView);
+    page.appendChild(automationView);
+
+    // --- the Automations tab: explicit owner review, no background scripts ---
+    var autoHead = el("div", "auto-head");
+    autoHead.appendChild(el("h2", "auto-title", "Automations"));
+    autoHead.appendChild(el("p", "auto-intro", "Review and manage durable reminders and Pi jobs. Drafts never run until you approve them."));
+    var autoFilter = el("div", "auto-filter");
+    autoFilter.setAttribute("role", "group");
+    autoFilter.setAttribute("aria-label", "Filter automations");
+    var autoForm = el("section", "auto-form");
+    autoForm.setAttribute("aria-label", "Create or edit an automation");
+    var autoFormTitle = el("h3", "auto-form-title", "New draft");
+    var autoFormNote = el("p", "auto-form-note", "Only you can enable a draft. Edits return an enabled item to review.");
+    var autoName = el("input", "txt");
+    autoName.type = "text"; autoName.maxLength = 120; autoName.autocomplete = "off";
+    autoName.setAttribute("aria-label", "Automation name");
+    var autoAction = el("select", "sel");
+    [["reminder", "Reminder (no model call)"], ["pi", "Pi task (text-only, no tools)"]].forEach(function (x) {
+      var o = el("option", "", x[1]); o.value = x[0]; autoAction.appendChild(o);
+    });
+    var autoOrigin = el("select", "sel");
+    autoOrigin.setAttribute("aria-label", "Exact origin conversation");
+    var autoTrigger = el("select", "sel");
+    [["once", "One time"], ["interval", "Every N minutes"], ["weekdays", "Weekdays at a clock time"], ["event", "File ready event"]].forEach(function (x) {
+      var o = el("option", "", x[1]); o.value = x[0]; autoTrigger.appendChild(o);
+    });
+    var autoAt = el("input", "txt"); autoAt.type = "datetime-local";
+    var autoMinutes = el("input", "txt"); autoMinutes.type = "number"; autoMinutes.min = "1"; autoMinutes.max = "10080"; autoMinutes.value = "60";
+    var autoPollMinutes = el("input", "txt"); autoPollMinutes.type = "number"; autoPollMinutes.min = "5"; autoPollMinutes.max = "1440"; autoPollMinutes.value = "5";
+    var autoWeekTime = el("input", "txt"); autoWeekTime.type = "time"; autoWeekTime.value = "09:00";
+    var autoZone = el("input", "txt"); autoZone.type = "text"; autoZone.autocomplete = "off";
+    try { autoZone.value = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch (e) { autoZone.value = "UTC"; }
+    var autoExpires = el("input", "txt"); autoExpires.type = "datetime-local";
+    var autoPath = el("input", "txt"); autoPath.type = "text"; autoPath.autocomplete = "off";
+    autoPath.placeholder = "Absolute path inside your home folder";
+    var autoText = el("textarea", "txt auto-text");
+    autoText.maxLength = 4000; autoText.rows = 5;
+    autoText.setAttribute("aria-label", "Reminder text or Pi prompt");
+    var autoOnceField, autoIntervalField, autoWeekField, autoEventField, autoExpiryField;
+    function autoField(label, input) {
+      var l = el("label", "auto-field", label);
+      l.appendChild(input);
+      return l;
+    }
+    autoForm.appendChild(autoFormTitle);
+    autoForm.appendChild(autoFormNote);
+    autoForm.appendChild(autoField("Name", autoName));
+    autoForm.appendChild(autoField("Action", autoAction));
+    autoForm.appendChild(autoField("Exact origin", autoOrigin));
+    autoForm.appendChild(autoField("Trigger", autoTrigger));
+    autoOnceField = autoField("Run at (your local time)", autoAt);
+    autoIntervalField = autoField("Interval in minutes", autoMinutes);
+    autoWeekField = el("div", "auto-fields");
+    autoWeekField.appendChild(autoField("Weekday clock time", autoWeekTime));
+    autoWeekField.appendChild(autoField("IANA time zone", autoZone));
+    autoEventField = el("div", "auto-fields");
+    autoEventField.appendChild(autoField("Ready-record file", autoPath));
+    autoEventField.appendChild(autoField("Poll interval (minutes, 5–1440)", autoPollMinutes));
+    autoEventField.appendChild(el("p", "auto-form-note", "The file must be inside your home folder and contain JSON like {\"generation\":\"build-42\",\"ready\":true}. Approval records the current value as the baseline."));
+    autoExpiryField = autoField("Stop after (required for recurring jobs)", autoExpires);
+    [autoOnceField, autoIntervalField, autoWeekField, autoEventField, autoExpiryField].forEach(function (x) { autoForm.appendChild(x); });
+    autoForm.appendChild(autoField("Reminder text or Pi prompt", autoText));
+    autoForm.appendChild(el("p", "auto-safety", "Pi uses your configured model account. This preset has no tools, extensions, MCP, skills, project files, or saved session. It runs for at most 5 minutes, returns at most 32 KiB, and only one job runs at a time. The reviewed prompt is the task input; Pi's system instructions still apply. Provider charges may apply."));
+    var autoFormActions = el("div", "auto-actions");
+    var autoSave = button("Save draft for review", "btn");
+    var autoCancel = button("Cancel edit", "btn small");
+    autoCancel.hidden = true;
+    autoFormActions.appendChild(autoSave); autoFormActions.appendChild(autoCancel);
+    autoForm.appendChild(autoFormActions);
+    var autoList = el("div", "auto-list");
+    automationView.appendChild(autoHead);
+    automationView.appendChild(autoFilter);
+    automationView.appendChild(autoForm);
+    automationView.appendChild(autoList);
+    var autoEdit = null, autoFilterValue = "all";
+    var autoAtLabel = autoOnceField.firstChild;
+    var autoOriginTopics = [];
+    function autoLocalValue(date) {
+      var local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+      return local.toISOString().slice(0, 16);
+    }
+    function autoDate(value) {
+      var d = value ? new Date(value) : null;
+      return d && !isNaN(d.getTime()) ? d.toLocaleString() : "not set";
+    }
+    function autoSetOptions(select, rows, selected, placeholder) {
+      select.textContent = "";
+      var first = el("option", "", placeholder); first.value = ""; select.appendChild(first);
+      rows.forEach(function (row) {
+        var opt = el("option", "", row.label); opt.value = row.value; select.appendChild(opt);
+      });
+      if (selected && Array.prototype.some.call(select.options, function (o) { return o.value === selected; })) { select.value = selected; }
+      else if (select.options.length > 1) { select.selectedIndex = 1; }
+    }
+    function autoOriginKey(thread, conv, runtime) { return String(thread) + ":" + String(conv) + ":" + runtime; }
+    function autoFillOrigins(preferred) {
+      var selected = preferred || autoOrigin.value;
+      var rows = [];
+      autoOriginTopics = [];
+      (state && state.topics || []).forEach(function (t) {
+        if (!t.thread || !t.conv || !t.runtime) { return; }
+        if (autoAction.value === "pi" && t.runtime !== "pi") { return; }
+        var key = autoOriginKey(t.thread, t.conv, t.runtime);
+        rows.push({ value: key, label: (t.name || t.agent || "Topic") + " · " + t.runtime + " · " + (t.status || "linked") });
+        autoOriginTopics.push(t);
+      });
+      if (autoEdit) {
+        var found = rows.some(function (r) { return r.value === autoOriginKey(autoEdit.thread, autoEdit.origin, autoEdit.runtime); });
+        if (!found && (autoAction.value !== "pi" || autoEdit.runtime === "pi")) {
+          rows.unshift({ value: autoOriginKey(autoEdit.thread, autoEdit.origin, autoEdit.runtime),
+            label: "Original conversation " + autoEdit.origin + " · results stay in Panel if its topic changed" });
+        }
+      }
+      autoSetOptions(autoOrigin, rows, selected, "Choose a linked conversation");
+    }
+    function autoUpdateFields() {
+      var kind = autoTrigger.value;
+      if (autoAction.value === "reminder" && kind === "event") { autoTrigger.value = "once"; kind = "once"; }
+      autoOnceField.hidden = kind !== "once" && kind !== "interval";
+      autoIntervalField.hidden = kind !== "interval";
+      autoWeekField.hidden = kind !== "weekdays";
+      autoEventField.hidden = kind !== "event";
+      autoExpiryField.hidden = kind === "once";
+      autoMinutes.min = "1"; autoMinutes.max = "10080";
+      autoPollMinutes.min = "5"; autoPollMinutes.max = "1440";
+      if (kind === "event" && autoAction.value !== "pi") { autoAction.value = "pi"; autoFillOrigins(); }
+      autoAtLabel.textContent = kind === "interval" ? "First run (your local time)" : "Run at (your local time)";
+    }
+    autoAction.addEventListener("change", function () { autoFillOrigins(); autoUpdateFields(); });
+    autoTrigger.addEventListener("change", autoUpdateFields);
+    autoSave.addEventListener("click", function () {
+      var picked = autoOrigin.value.split(":");
+      if (picked.length !== 3 || !picked[0] || !picked[1] || !picked[2]) { toast({ ok: false, message: "Choose an exact origin conversation." }); return; }
+      var kind = autoTrigger.value, trigger = { kind: kind }, expires = "";
+      if (kind === "once" || kind === "interval") {
+        var at = new Date(autoAt.value);
+        if (isNaN(at.getTime())) { toast({ ok: false, message: "Choose a valid date and time." }); return; }
+        trigger.at = at.toISOString();
+      }
+      if (kind === "interval") { trigger.minutes = Number(autoMinutes.value); }
+      if (kind === "event") { trigger.minutes = Number(autoPollMinutes.value); }
+      if (kind === "weekdays") {
+        var clock = autoWeekTime.value.split(":");
+        trigger.zone = autoZone.value.trim(); trigger.hour = Number(clock[0]); trigger.minute = Number(clock[1]);
+      }
+      if (kind === "event") { trigger.source = "file-ready"; }
+      if (kind !== "once") {
+        var exp = new Date(autoExpires.value);
+        if (isNaN(exp.getTime())) { toast({ ok: false, message: "Choose an expiry for this recurring automation." }); return; }
+        expires = exp.toISOString();
+      }
+      var watchPath = autoPath.value.trim();
+      if (watchPath.indexOf("~/") === 0 && state && state.home && state.home.path) { watchPath = state.home.path + watchPath.slice(1); }
+      var def = {
+        id: autoEdit ? autoEdit.id : "auto-" + act(), revision: autoEdit ? autoEdit.revision : 0,
+        thread: Number(picked[0]), origin: Number(picked[1]), runtime: picked[2],
+        name: autoName.value.trim(), action: autoAction.value, text: autoText.value,
+        trigger: trigger, expires: expires || undefined,
+        preset: autoAction.value === "pi" ? "pi-text-v1" : undefined,
+        watch_path: kind === "event" ? watchPath : undefined
+      };
+      post({ op: "automation_save", automation: def }, autoForm).then(function (r) {
+        toast(r);
+        if (r.ok && !r.pending) { autoClearForm(); refresh(); }
+      });
+    });
+    autoCancel.addEventListener("click", function () { autoClearForm(); });
+    function autoClearForm() {
+      autoEdit = null;
+      autoFormTitle.textContent = "New draft";
+      autoFormNote.textContent = "Only you can enable a draft. Edits return an enabled item to review.";
+      autoSave.textContent = "Save draft for review";
+      autoCancel.hidden = true;
+      autoName.value = ""; autoAction.value = "reminder"; autoTrigger.value = "once";
+      autoAt.value = autoLocalValue(new Date(Date.now() + 60 * 60 * 1000));
+      autoMinutes.value = "60"; autoPollMinutes.value = "5"; autoWeekTime.value = "09:00";
+      autoExpires.value = autoLocalValue(new Date(Date.now() + 14 * 24 * 60 * 60 * 1000));
+      autoPath.value = ""; autoText.value = "";
+      autoFillOrigins(""); autoUpdateFields();
+    }
+    autoClearForm();
+    function autoEditDefinition(def) {
+      autoEdit = def;
+      autoFormTitle.textContent = "Edit draft";
+      autoFormNote.textContent = "Saving changes stops future triggers and returns this item to review. A run already in progress may finish.";
+      autoSave.textContent = "Save changes for review";
+      autoCancel.hidden = false;
+      autoName.value = def.name || "";
+      autoAction.value = def.action || "reminder";
+      autoTrigger.value = def.trigger.kind || "once";
+      autoAt.value = def.trigger.at ? autoLocalValue(new Date(def.trigger.at)) : autoLocalValue(new Date(Date.now() + 60 * 60 * 1000));
+      if (def.trigger.kind === "event") { autoPollMinutes.value = String(def.trigger.minutes || 5); }
+      else { autoMinutes.value = String(def.trigger.minutes || 60); }
+      autoWeekTime.value = String(def.trigger.hour || 0).padStart(2, "0") + ":" + String(def.trigger.minute || 0).padStart(2, "0");
+      autoZone.value = def.trigger.zone || autoZone.value;
+      autoExpires.value = def.expires ? autoLocalValue(new Date(def.expires)) : autoLocalValue(new Date(Date.now() + 14 * 24 * 60 * 60 * 1000));
+      autoPath.value = def.watch_path || ""; autoText.value = def.text || "";
+      autoFillOrigins(autoOriginKey(def.thread, def.origin, def.runtime)); autoUpdateFields();
+      automationView.scrollIntoView({ behavior: "smooth", block: "start" });
+      autoName.focus();
+    }
+    function autoTriggerSummary(def) {
+      var t = def.trigger || {};
+      if (t.kind === "once") { return "Once · " + autoDate(t.at); }
+      if (t.kind === "interval") { return "Every " + t.minutes + " min · first " + autoDate(t.at); }
+      if (t.kind === "weekdays") { return "Weekdays " + String(t.hour).padStart(2, "0") + ":" + String(t.minute).padStart(2, "0") + " · " + t.zone; }
+      if (t.kind === "event") { return "File ready · poll " + t.minutes + " min · " + (def.watch_path || ""); }
+      return "Unknown trigger";
+    }
+    function autoStatus(stateName) {
+      return ({ draft: "Needs review", active: "Active", paused: "Paused", finished: "Finished", deleted: "Deleted", resolved: "Reviewed · no retry" })[stateName] || stateName || "Unknown";
+    }
+    function autoFilterList() {
+      autoFilter.textContent = "";
+      [["all", "All"], ["draft", "Needs review"], ["active", "Active"], ["paused", "Paused"], ["finished", "Finished"]].forEach(function (x) {
+        var b = button(x[1], "chip" + (autoFilterValue === x[0] ? " on" : ""));
+        b.setAttribute("aria-pressed", autoFilterValue === x[0] ? "true" : "false");
+        b.addEventListener("click", function () { autoFilterValue = x[0]; autoFilterList(); drawAutomations(); });
+        autoFilter.appendChild(b);
+      });
+    }
+    autoFilterList();
+    function autoRunSummary(run) {
+      if (!run) { return "No runs yet."; }
+      return autoStatus(run.state) + " · " + autoDate(run.started);
+    }
+    function drawAutomations() {
+      if (!automationView || automationView.hidden) { return; }
+      autoFillOrigins();
+      autoList.textContent = "";
+      if (!state) { autoList.appendChild(el("p", "empty", "Loading automations…")); return; }
+      var items = (state.automations || []).filter(function (x) {
+        return autoFilterValue === "all" || x.definition.state === autoFilterValue;
+      });
+      if (!items.length) {
+        autoList.appendChild(el("p", "empty", autoFilterValue === "all" ? "No automations yet. Create a draft above." : "No automations in this group."));
+        return;
+      }
+      items.forEach(function (item) {
+        var def = item.definition, row = el("article", "auto-card");
+        var title = el("div", "auto-card-head");
+        title.appendChild(el("h3", "auto-card-title", def.name));
+        title.appendChild(el("span", "auto-state", autoStatus(def.state)));
+        row.appendChild(title);
+        row.appendChild(el("p", "auto-meta", (def.action === "pi" ? "Pi · text-only, no tools" : "Reminder · no model call") + " · " + autoTriggerSummary(def)));
+        row.appendChild(el("p", "auto-meta", "Origin conversation " + def.origin + " · topic " + def.thread + " · expires " + (def.expires ? autoDate(def.expires) : "after this run")));
+        var review = el("details", "auto-details");
+        review.appendChild(el("summary", "", "Review exact prompt and delivery"));
+        review.appendChild(el("p", "auto-prompt", def.text));
+        review.appendChild(el("p", "auto-safety", def.action === "pi" ? "This prompt is the task input; Pi's system instructions still apply. No workspace files or tools are available. Results are stored for the exact origin; a relinked topic does not receive them." : "This reminder is stored and posted only to the exact originating conversation. It does not start an agent turn."));
+        if (item.lastRun) {
+          review.appendChild(el("p", "auto-run", autoRunSummary(item.lastRun)));
+          if (item.lastRun.result) { review.appendChild(el("pre", "auto-result", item.lastRun.result)); }
+        } else { review.appendChild(el("p", "auto-run", "No runs yet.")); }
+        if (item.unknownRun && (!item.lastRun || item.unknownRun.id !== item.lastRun.id)) {
+          review.appendChild(el("p", "auto-run", "Unresolved unknown outcome · " + autoDate(item.unknownRun.started)));
+        }
+        var actions = el("div", "auto-actions");
+        if (def.state === "draft" || def.state === "paused") {
+          var enable = button(def.state === "paused" ? "Resume" : "Approve & enable", "btn small");
+          enable.addEventListener("click", function () {
+            confirmAsk({ title: def.state === "paused" ? "Resume automation?" : "Approve this automation?",
+              message: autoTriggerSummary(def) + "\nOrigin conversation " + def.origin + ".\n" +
+                (def.action === "pi" ? "Pi has no tools; this prompt is its task input. Pi's system instructions still apply. Your configured model account may incur provider charges.\n\nPrompt: " : "Reminder text: ") + def.text,
+              ok: def.state === "paused" ? "Resume" : "Approve" }, function () {
+              post({ op: "automation_enable", automation_id: def.id, revision: def.revision }, row).then(function (r) { toast(r); refresh(); });
+            });
+          });
+          actions.appendChild(enable);
+        }
+        if (item.unknownRun) {
+          var resolveUnknown = button("Acknowledge unknown (no retry)", "btn small");
+          resolveUnknown.addEventListener("click", function () {
+            confirmAsk({ title: "Acknowledge unknown outcome?", message: "This occurrence may already have run. This action will not retry it. Later occurrences may run after you acknowledge the uncertainty.", ok: "Acknowledge" }, function () {
+              post({ op: "automation_resolve", automation_id: def.id, revision: def.revision, run_id: item.unknownRun.id }, row).then(function (r) { toast(r); refresh(); });
+            });
+          });
+          actions.appendChild(resolveUnknown);
+        }
+        if (def.state === "active") {
+          var pause = button("Pause", "btn small");
+          pause.addEventListener("click", function () {
+            post({ op: "automation_pause", automation_id: def.id, revision: def.revision }, row).then(function (r) { toast(r); refresh(); });
+          });
+          actions.appendChild(pause);
+        }
+        if (def.state !== "deleted") {
+          var edit = button("Edit", "btn small");
+          edit.addEventListener("click", function () { autoEditDefinition(def); });
+          actions.appendChild(edit);
+          var del = button("Delete", "btn small danger");
+          del.addEventListener("click", function () {
+            confirmAsk({ title: "Delete automation?", message: "Future triggers stop. A run already in progress may finish; its external effects cannot be undone.", ok: "Delete", danger: true }, function () {
+              post({ op: "automation_delete", automation_id: def.id, revision: def.revision }, row).then(function (r) { toast(r); refresh(); });
+            });
+          });
+          actions.appendChild(del);
+        }
+        review.appendChild(actions);
+        row.appendChild(review);
+        autoList.appendChild(row);
+      });
+    }
 
     // --- the Agents tab: tools, then the list ---
     var tools = el("div", "tools2");
@@ -2067,7 +2373,7 @@
     }
 
     // --- tabs and the Telegram buttons ---
-    var tabBtns = [[tabAgents, "agents"], [tabTopics, "topics"], [tabBoard, "board"], [tabNew, "new"]];
+    var tabBtns = [[tabAgents, "agents"], [tabTopics, "topics"], [tabBoard, "board"], [tabNew, "new"], [tabAutomations, "automations"]];
     function setTab(t) {
       if (t !== tab) { scrollAt[tab] = window.scrollY; }
       var changed = t !== tab;
@@ -2078,6 +2384,7 @@
       boardView.hidden = t !== "board";
       errBar.hidden = t === "board" || !refreshError;
       newView.hidden = t !== "new";
+      automationView.hidden = t !== "automations";
       chipsRow.hidden = t !== "agents" || !state || !state.agents.length;
       tabBtns.forEach(function (p) {
         p[0].setAttribute("aria-selected", p[1] === t ? "true" : "false");
@@ -2086,6 +2393,7 @@
       });
       if (t === "new" && newPanel) { newPanel.shown(); }
       if (t === "board") { loadBoardFilter(); }
+      if (t === "automations") { drawAutomations(); }
       document.body.classList.toggle("on-new", t === "new");
       syncBack();
       if (changed) { window.scrollTo(0, scrollAt[t] || 0); }
@@ -2107,7 +2415,7 @@
       var f = null;
       if (sheet) { f = function () { sheet.close(); }; }
       else if (tab === "new") { f = newPanel && newPanel.canUp() ? newPanel.up : function () { setTab("agents"); }; }
-      else if (tab === "topics" || tab === "board") { f = function () { setTab("agents"); }; }
+      else if (tab === "topics" || tab === "board" || tab === "automations") { f = function () { setTab("agents"); }; }
       setBack(f);
     }
 
@@ -2956,6 +3264,7 @@
       drawAgents();
       drawTopics();
       drawBoard();
+      drawAutomations();
       if (!newPanel) { newPanel = buildNew(); setTab(tab); }
       newPanel.update();
     }
@@ -2981,6 +3290,8 @@
           if (mine !== asked) { return; }
           state = s;
           state.agents = s.agents || [];
+          state.topics = s.topics || [];
+          state.automations = s.automations || [];
           refreshError = "";
           errBar.hidden = true;
           render();

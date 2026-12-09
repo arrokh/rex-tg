@@ -273,14 +273,17 @@ type daemon struct {
 	reminders            map[int64]*reminder     // reminders of open alerts, by alert
 	lastRemind           time.Time               // the last look for due reminders
 	sched                map[int64]schedule      // scheduled messages (/at), by id
-	schedLoaded          bool                    // sched was read from the store
-	lastSched            time.Time               // the last look for due schedules
-	remindSwept          bool                    // stale reminders of closed alerts were dropped
-	macSwept             bool                    // with MacNotice off, holds from before the start were cleared
-	ctlPending           map[int64]ctlSet        // queued control commands, by row id
-	vimNoticed           map[int64]bool          // inbound rows told that pi-vim did not react
-	mediaRetryBusy       map[int64]bool          // media downloads started by retry buttons
-	mediaSlots           chan struct{}           // bounds concurrent downloads and transcriptions
+	automationLastCheck  time.Time
+	automationSlots      chan struct{}
+	automationRun        func(context.Context, string) (string, error)
+	schedLoaded          bool             // sched was read from the store
+	lastSched            time.Time        // the last look for due schedules
+	remindSwept          bool             // stale reminders of closed alerts were dropped
+	macSwept             bool             // with MacNotice off, holds from before the start were cleared
+	ctlPending           map[int64]ctlSet // queued control commands, by row id
+	vimNoticed           map[int64]bool   // inbound rows told that pi-vim did not react
+	mediaRetryBusy       map[int64]bool   // media downloads started by retry buttons
+	mediaSlots           chan struct{}    // bounds concurrent downloads and transcriptions
 	alertBusy            map[int64]bool
 	opening              map[int64]bool      // panes whose topic is being created
 	recreating           map[int64]bool      // core-owned /recreate operations that hold the topic busy
@@ -303,51 +306,52 @@ func newDaemon(cfg config.Config, home string, log *slog.Logger, now func() time
 	}
 	d := &daemon{
 		cfg: cfg, timing: timing, home: home, log: log, now: now, st: st, tg: tg, rx: rx, snd: snd, adapters: adapters,
-		polled:         &atomic.Int64{}, // Run shares its own with the sender
-		kb:             &keyboardSource{},
-		logins:         &miniLogins{},
-		below:          map[int64]bool{},
-		promptChecks:   map[int64]time.Time{},
-		promptReads:    map[int64]int{},
-		blockedSince:   map[int64]time.Time{},
-		recheckAt:      map[int64]time.Time{},
-		goneReads:      goneConfirm{},
-		turnTrees:      map[int64]turnTree{},
-		events:         make(chan any, 256),
-		regq:           newJobQueue(),
-		tailers:        map[int64]*tailer{},
-		pending:        map[int64]pendingTail{},
-		trackers:       map[int64]*turn.Tracker{},
-		snaps:          map[int64]string{},
-		shown:          map[int64]*shownTurn{},
-		joining:        map[int64]int64{},
-		extra:          map[int64][]int64{},
-		actions:        map[int64]inbound.Action{},
-		dirty:          map[int64]bool{},
-		busy:           map[int64]bool{},
-		nextPrep:       map[int64]time.Time{},
-		delivering:     map[int64]*delivery{},
-		waitNoticed:    map[int64]bool{},
-		waitTexts:      map[int64]string{},
-		waitSendables:  map[int64]int{},
-		waitMoving:     map[int64]bool{},
-		waitMoveTried:  map[int64]int64{},
-		macNotes:       map[int64]*macNote{},
-		drafts:         map[int64]*draft{},
-		deadlines:      map[int64]alertDeadline{},
-		follows:        map[int64]alertFollow{},
-		alertWanted:    map[int64]string{},
-		liveText:       map[int64]liveText{},
-		reminders:      map[int64]*reminder{},
-		sched:          map[int64]schedule{},
-		ctlPending:     map[int64]ctlSet{},
-		vimNoticed:     map[int64]bool{},
-		mediaRetryBusy: map[int64]bool{},
-		mediaSlots:     make(chan struct{}, maxMediaWorkers),
-		alertBusy:      map[int64]bool{},
-		opening:        map[int64]bool{},
-		recreating:     map[int64]bool{},
-		newFlows:       map[string]*newFlow{},
+		polled:          &atomic.Int64{}, // Run shares its own with the sender
+		kb:              &keyboardSource{},
+		logins:          &miniLogins{},
+		below:           map[int64]bool{},
+		promptChecks:    map[int64]time.Time{},
+		promptReads:     map[int64]int{},
+		blockedSince:    map[int64]time.Time{},
+		recheckAt:       map[int64]time.Time{},
+		goneReads:       goneConfirm{},
+		turnTrees:       map[int64]turnTree{},
+		events:          make(chan any, 256),
+		regq:            newJobQueue(),
+		tailers:         map[int64]*tailer{},
+		pending:         map[int64]pendingTail{},
+		trackers:        map[int64]*turn.Tracker{},
+		snaps:           map[int64]string{},
+		shown:           map[int64]*shownTurn{},
+		joining:         map[int64]int64{},
+		extra:           map[int64][]int64{},
+		actions:         map[int64]inbound.Action{},
+		dirty:           map[int64]bool{},
+		busy:            map[int64]bool{},
+		nextPrep:        map[int64]time.Time{},
+		delivering:      map[int64]*delivery{},
+		waitNoticed:     map[int64]bool{},
+		waitTexts:       map[int64]string{},
+		waitSendables:   map[int64]int{},
+		waitMoving:      map[int64]bool{},
+		waitMoveTried:   map[int64]int64{},
+		macNotes:        map[int64]*macNote{},
+		drafts:          map[int64]*draft{},
+		deadlines:       map[int64]alertDeadline{},
+		follows:         map[int64]alertFollow{},
+		alertWanted:     map[int64]string{},
+		liveText:        map[int64]liveText{},
+		reminders:       map[int64]*reminder{},
+		sched:           map[int64]schedule{},
+		automationSlots: make(chan struct{}, 1),
+		ctlPending:      map[int64]ctlSet{},
+		vimNoticed:      map[int64]bool{},
+		mediaRetryBusy:  map[int64]bool{},
+		mediaSlots:      make(chan struct{}, maxMediaWorkers),
+		alertBusy:       map[int64]bool{},
+		opening:         map[int64]bool{},
+		recreating:      map[int64]bool{},
+		newFlows:        map[string]*newFlow{},
 	}
 	d.logins.d = d
 	d.hasProgram = func(name string) bool { return installed(home, name) }
@@ -631,6 +635,7 @@ func (d *daemon) tick() {
 	d.tickBoard(now)
 	d.tickReminders(now)
 	d.tickSchedules(now)
+	d.tickAutomations(now)
 	d.sweepMacNotices()
 	d.checkUpdate(now)
 }

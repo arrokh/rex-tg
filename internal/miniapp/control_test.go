@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"rex-tg/internal/automation"
 )
 
 // The folder explorer shows folders only, inside the home folder, and the
@@ -117,6 +119,8 @@ func TestControlActionCheck(t *testing.T) {
 		{Op: OpForgetFolder, Act: act, Path: "/Users/me/old"},
 		{Op: OpForgetFolders, Act: act},
 		{Op: OpCleanTopics, Act: act},
+		{Op: OpAutomationSave, Act: act, Automation: &automation.Definition{ID: "auto-one", Owner: 1, Thread: 2, Origin: 4, Runtime: "pi", Name: "Reminder", Action: automation.Reminder, Text: "Notes", Trigger: automation.Trigger{Kind: automation.Once, At: time.Now().Add(time.Hour)}}},
+		{Op: OpAutomationEnable, Act: act, AutomationID: "auto-one", Revision: 1},
 	}
 	for _, a := range ok {
 		if err := a.Check(); err != nil {
@@ -235,6 +239,14 @@ func TestControlOnlyForTheOwner(t *testing.T) {
 	if code, body := call("POST", "/api/control/do?id=c1", owner, "application/json", action); code != http.StatusOK || body["ok"] != true || len(fc.did) != 1 || fc.did[0].Pane != 3 {
 		t.Errorf("open: %d %v %+v", code, body, fc.did)
 	}
+	autoBody := `{"op":"automation_save","act":"0123456789abcdef0123456789abcdef","automation":{"id":"auto-test","revision":0,"thread":2,"origin":4,"runtime":"pi","name":"Reminder","action":"reminder","text":"Review notes","trigger":{"kind":"once","at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}}}`
+	forgedOwner := strings.Replace(autoBody, `"thread":2`, `"owner":999,"thread":2`, 1)
+	if code, _ := call("POST", "/api/control/do?id=c1", owner, "application/json", forgedOwner); code != http.StatusBadRequest || len(fc.did) != 1 {
+		t.Errorf("caller-supplied automation owner was accepted: %d %+v", code, fc.did)
+	}
+	if code, _ := call("POST", "/api/control/do?id=c1", owner, "application/json", autoBody); code != http.StatusOK || len(fc.did) != 2 || fc.did[1].Automation == nil || fc.did[1].Automation.Owner != 42 {
+		t.Errorf("automation owner was not bound to Telegram: %d %+v", code, fc.did)
+	}
 	// A panel opened two hours ago still reads, but an action needs a
 	// signature from the last hour.
 	old := sign(t, fakeToken, fields(42, time.Now().Add(-2*time.Hour)))
@@ -244,7 +256,7 @@ func TestControlOnlyForTheOwner(t *testing.T) {
 	if code, body := call("POST", "/api/control/do?id=c1", old, "application/json", action); code != http.StatusForbidden || !strings.Contains(fmt.Sprint(body["error"]), "/rt") {
 		t.Errorf("an action with an older signature: %d %v", code, body)
 	}
-	if len(fc.did) != 1 {
+	if len(fc.did) != 2 {
 		t.Errorf("an action with an older signature ran: %+v", fc.did)
 	}
 }

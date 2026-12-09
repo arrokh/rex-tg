@@ -899,6 +899,28 @@ func TestReact(t *testing.T) {
 	waitFor(t, "reaction", func() bool { return e.srv.Messages(chat)[0].Reaction == "👍" })
 }
 
+func TestReactionRetriesUnknownOutcome(t *testing.T) {
+	e := newEnv(t, sender.Options{})
+	messageID := e.srv.PushMessage(chat, 0, 7, "hi").Message.MessageID
+	e.srv.LoseAnswerNext("setMessageReaction", 1)
+	e.s.React(chat, messageID, "👍")
+	e.start()
+
+	waitFor(t, "idempotent reaction retry", func() bool {
+		return len(e.srv.Calls("setMessageReaction")) >= 2
+	})
+	if got := e.srv.Messages(chat)[0].Reaction; got != "👍" {
+		t.Fatalf("reaction = %q, want 👍", got)
+	}
+	if n := len(e.srv.Calls("setMessageReaction")); n != 2 {
+		t.Fatalf("setMessageReaction calls = %d, want 2 after one lost answer", n)
+	}
+	pending, err := e.st.PendingReactions(ctx, t0.Add(-store.PendingReactionRetention))
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending reactions after confirmed retry = %+v, err=%v", pending, err)
+	}
+}
+
 func TestNewerReactionWinsOverRetriedOlderOne(t *testing.T) {
 	e := newEnv(t, sender.Options{})
 	msg := e.srv.PushMessage(chat, 0, 7, "hi").Message.MessageID
@@ -909,6 +931,61 @@ func TestNewerReactionWinsOverRetriedOlderOne(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 	if n := len(e.srv.Calls("setMessageReaction")); n != 1 {
 		t.Fatalf("setMessageReaction calls = %d, want exactly 1", n)
+	}
+}
+
+func TestRecoverReactionAcrossLongHold(t *testing.T) {
+	e := newEnv(t, sender.Options{})
+	messageID := e.srv.PushMessage(chat, 0, 7, "hi").Message.MessageID
+	e.s.React(chat, messageID, "👀")
+	e.clk.mu.Lock()
+	e.clk.now = t0.Add(time.Second)
+	e.clk.mu.Unlock()
+	e.s.React(chat, messageID, "👍")
+
+	// Recreate the Telegram client and sender, as on daemon restart. The hold
+	// is restored separately; only the latest desired reaction is recovered.
+	tg := e.srv.Client(telegram.WithClock(e.clk.Now))
+	tg.SetHold(telegram.Hold{Method: "editMessageText", Since: t0, Until: t0.Add(time.Hour)})
+	recovered := sender.New(e.st, tg, sender.Options{Now: e.clk.Now, Sleep: e.clk.Sleep})
+	if err := recovered.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var callsAtHold atomic.Int64
+	callsAtHold.Store(-1)
+	e.clk.onSleep = func(d time.Duration) {
+		if d >= 30*time.Minute {
+			callsAtHold.Store(int64(len(e.srv.Calls("setMessageReaction"))))
+		}
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = recovered.Run(runCtx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	waitFor(t, "the latest reaction after the hold", func() bool {
+		return e.srv.Messages(chat)[0].Reaction == "👍"
+	})
+	if got := callsAtHold.Load(); got != 0 {
+		t.Errorf("reaction calls while held = %d, want 0", got)
+	}
+	if n := len(e.srv.Calls("setMessageReaction")); n != 1 {
+		t.Errorf("setMessageReaction calls = %d, want exactly 1", n)
+	}
+	waitFor(t, "pending reaction cleared after confirmed send", func() bool {
+		pending, err := e.st.PendingReactions(ctx, t0.Add(-store.PendingReactionRetention))
+		return err == nil && len(pending) == 0
+	})
+	pending, err := e.st.PendingReactions(ctx, t0.Add(-store.PendingReactionRetention))
+	if err != nil || len(pending) != 0 {
+		t.Errorf("pending reactions after delivery = %+v, err=%v", pending, err)
 	}
 }
 

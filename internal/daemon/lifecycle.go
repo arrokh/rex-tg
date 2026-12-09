@@ -101,6 +101,9 @@ func (d *daemon) startup(ctx context.Context) error {
 	if err := d.recoverMediaWork(ctx); err != nil {
 		return err
 	}
+	if err := d.st.RecoverAutomationRuns(ctx); err != nil {
+		return fmt.Errorf("recover automation runs: %w", err)
+	}
 	if err := d.getMe(ctx); err != nil {
 		return err
 	}

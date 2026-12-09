@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"rex-tg/internal/automation"
 )
 
 // The control panel (/rt) lists the agents in Rex panes and acts on
@@ -29,15 +31,16 @@ const KindControl = "control"
 
 // ControlState is what the control panel shows.
 type ControlState struct {
-	Paused   bool           `json:"paused"`   // /pause: nothing is typed into panes (the panel only shows it)
-	Agents   []ControlAgent `json:"agents"`   // the agents in Rex panes, the ones that wait for you first
-	Starters []Starter      `json:"starters"` // the agents that "New agent" can start
-	Folders  []Folder       `json:"folders"`  // folders for a new agent: the pinned ones, then recent ones
-	Home     Folder         `json:"home"`     // where the folder explorer starts
-	Topics   []TopicRow     `json:"topics"`   // every topic that is not closed, live or offline
-	Files    bool           `json:"files"`    // OpPage PageFiles is on ([miniapp] files)
-	Changes  bool           `json:"changes"`  // OpPage PageChanges is on ([miniapp] changes)
-	At       string         `json:"at"`       // when it was read, "15:04:05"
+	Paused      bool            `json:"paused"`      // /pause: nothing is typed into panes (the panel only shows it)
+	Agents      []ControlAgent  `json:"agents"`      // the agents in Rex panes, the ones that wait for you first
+	Starters    []Starter       `json:"starters"`    // the agents that "New agent" can start
+	Folders     []Folder        `json:"folders"`     // folders for a new agent: the pinned ones, then recent ones
+	Home        Folder          `json:"home"`        // where the folder explorer starts
+	Topics      []TopicRow      `json:"topics"`      // every topic that is not closed, live or offline
+	Automations []AutomationRow `json:"automations"` // owner-reviewed definitions and latest results
+	Files       bool            `json:"files"`       // OpPage PageFiles is on ([miniapp] files)
+	Changes     bool            `json:"changes"`     // OpPage PageChanges is on ([miniapp] changes)
+	At          string          `json:"at"`          // when it was read, "15:04:05"
 }
 
 // ControlAgent is an agent in a Rex pane.
@@ -74,6 +77,8 @@ type ControlTopic struct {
 // of its agent: the panel keeps the three in step.
 type TopicRow struct {
 	Thread    int64  `json:"thread"`
+	Conv      int64  `json:"conv"`
+	Runtime   string `json:"runtime"`
 	Name      string `json:"name"`
 	Status    string `json:"status"`               // "live" or "offline" (the agent stopped)
 	Link      string `json:"link"`                 // https://t.me/<bot>/<topic>
@@ -85,6 +90,13 @@ type TopicRow struct {
 	Tab       string `json:"tab,omitempty"`        // the Rex tab of that pane
 	PaneLabel string `json:"pane_label,omitempty"` // the pane's own name in Rex
 	Since     string `json:"since,omitempty"`      // how long ago its session last showed activity: "3h"
+}
+
+// AutomationRow is one owner-scoped definition and its latest result.
+type AutomationRow struct {
+	Definition automation.Definition `json:"definition"`
+	LastRun    *automation.Run       `json:"lastRun,omitempty"`
+	UnknownRun *automation.Run       `json:"unknownRun,omitempty"`
 }
 
 // Starter is an agent that the control panel can start.
@@ -134,7 +146,12 @@ const (
 	OpForgetFolders = "forget_folders"
 	// OpCleanTopics unlinks every topic whose agent stopped (offline), like
 	// /unlink in each.
-	OpCleanTopics = "clean_topics"
+	OpCleanTopics       = "clean_topics"
+	OpAutomationSave    = "automation_save"
+	OpAutomationEnable  = "automation_enable"
+	OpAutomationPause   = "automation_pause"
+	OpAutomationDelete  = "automation_delete"
+	OpAutomationResolve = "automation_resolve"
 )
 
 // Pages that OpPage opens: what /screen's live screen, /files, and /changes
@@ -153,18 +170,22 @@ type ConfigChange struct {
 
 // ControlAction is one action of the control panel.
 type ControlAction struct {
-	Op      string         `json:"op"`
-	Act     string         `json:"act"` // a random id that the page makes for each tap: an action runs at most once
-	Pane    int64          `json:"pane,omitempty"`
-	Thread  int64          `json:"thread,omitempty"`
-	Name    string         `json:"name,omitempty"`
-	Agent   string         `json:"agent,omitempty"`
-	Path    string         `json:"path,omitempty"`
-	Kind    string         `json:"kind,omitempty"`    // OpPage: PageScreen, PageFiles, or PageChanges
-	Text    string         `json:"text,omitempty"`    // OpNotes/OpTemplateMessage: text to send as a chat message
-	Conv    int64          `json:"conv,omitempty"`    // page-bound action: the page's current agent session
-	Value   string         `json:"value,omitempty"`   // OpConfig legacy single setting value
-	Changes []ConfigChange `json:"changes,omitempty"` // OpConfig: one Save may update model and effort
+	Op           string                 `json:"op"`
+	Act          string                 `json:"act"` // a random id that the page makes for each tap: an action runs at most once
+	Pane         int64                  `json:"pane,omitempty"`
+	Thread       int64                  `json:"thread,omitempty"`
+	Name         string                 `json:"name,omitempty"`
+	Agent        string                 `json:"agent,omitempty"`
+	Path         string                 `json:"path,omitempty"`
+	Kind         string                 `json:"kind,omitempty"`    // OpPage: PageScreen, PageFiles, or PageChanges
+	Text         string                 `json:"text,omitempty"`    // OpNotes/OpTemplateMessage: text to send as a chat message
+	Conv         int64                  `json:"conv,omitempty"`    // page-bound action: the page's current agent session
+	Value        string                 `json:"value,omitempty"`   // OpConfig legacy single setting value
+	Changes      []ConfigChange         `json:"changes,omitempty"` // OpConfig: one Save may update model and effort
+	Automation   *automation.Definition `json:"automation,omitempty"`
+	AutomationID string                 `json:"automation_id,omitempty"`
+	Revision     int64                  `json:"revision,omitempty"`
+	RunID        string                 `json:"run_id,omitempty"`
 }
 
 // ControlResult is the outcome of an action, shown on the page.
@@ -200,13 +221,14 @@ const ActMaxAge = time.Hour
 
 // Limits of an action.
 const (
-	maxActionBody = 4 << 10
+	maxActionBody = 12 << 10
 	maxNameRunes  = 100
 	maxPathBytes  = 1024
 	maxFolders    = 1000
 )
 
 var actID = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
+var automationID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$`)
 
 // Check checks the shape of an action: a known operation with the fields it
 // needs. The daemon checks the rest (that the pane or the topic exists, the
@@ -271,6 +293,24 @@ func (a ControlAction) Check() error {
 			return errors.New("write a template first")
 		case len(a.Text) > maxDraftBytes || !utf8.ValidString(a.Text) || strings.ContainsRune(a.Text, 0):
 			return errors.New("this message is too long; send fewer, or shorter text")
+		}
+	case OpAutomationSave:
+		if a.Automation == nil {
+			return errors.New("choose an automation draft")
+		}
+		if err := a.Automation.Validate(); err != nil {
+			return err
+		}
+		if len(a.Automation.WatchPath) > maxPathBytes {
+			return errors.New("the watched file path is too long")
+		}
+	case OpAutomationEnable, OpAutomationPause, OpAutomationDelete:
+		if !automationID.MatchString(a.AutomationID) || a.Revision < 1 {
+			return errors.New("this automation changed; refresh the panel")
+		}
+	case OpAutomationResolve:
+		if !automationID.MatchString(a.AutomationID) || a.Revision < 1 || len(a.RunID) > 256 || a.RunID == "" {
+			return errors.New("this run changed; refresh the panel")
 		}
 	case OpForgetFolder:
 		if !filepath.IsAbs(a.Path) || len(a.Path) > maxPathBytes || strings.ContainsRune(a.Path, 0) {
@@ -450,6 +490,9 @@ func (s *Server) controlDo(w http.ResponseWriter, r *http.Request) {
 	if err := dec.Decode(&a); err != nil {
 		http.Error(w, `{"error":"This action is not valid."}`, http.StatusBadRequest)
 		return
+	}
+	if a.Automation != nil {
+		a.Automation.Owner = s.owner()
 	}
 	a.Name = strings.TrimSpace(a.Name)
 	if a.Op == OpConfig || a.Op == OpNotes || a.Op == OpTemplateMessage { // page-bound endpoints only

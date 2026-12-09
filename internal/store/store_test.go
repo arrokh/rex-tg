@@ -177,7 +177,7 @@ var latestVersion = migrations[len(migrations)-1].version
 
 func TestFreshDatabaseIsTheLatestVersion(t *testing.T) {
 	s := newStore(t)
-	if v := must(s.version(ctx)); v != latestVersion || v != 8 {
+	if v := must(s.version(ctx)); v != latestVersion || v != 9 {
 		t.Fatalf("version = %d", v)
 	}
 }
@@ -202,7 +202,7 @@ func TestMigrateV7ToV8PreservesPaneRowsAndLinks(t *testing.T) {
 	}
 	noErr(t, s.Close())
 
-	s, err = Open(path)
+	s, err = open(path, migrations[:8])
 	noErr(t, err)
 	defer s.Close()
 	if version := must(s.version(ctx)); version != 8 {

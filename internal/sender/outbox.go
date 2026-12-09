@@ -304,6 +304,13 @@ func (s *Sender) Recover(ctx context.Context) error {
 			}
 		}
 	}
+	reactions, err := s.st.PendingReactions(ctx, s.now().Add(-store.PendingReactionRetention))
+	if err != nil {
+		return fmt.Errorf("sender: recover reactions: %w", err)
+	}
+	for _, reaction := range reactions {
+		s.queueReaction(reaction)
+	}
 	return nil
 }
 
