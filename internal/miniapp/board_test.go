@@ -3,7 +3,9 @@ package miniapp
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +19,12 @@ func TestUISDKAssetsAreBundledAndServedFromTheMiniApp(t *testing.T) {
 	defer server.Close()
 
 	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
-	response, err := client.Get(server.URL + "/ui-sdk-0.1.0-beta.24.js")
+	want, err := os.ReadFile("third_party/ui-sdk-0.1.0-beta.24.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptURL := fmt.Sprintf("/ui-sdk-0.1.0-beta.24.js?v=%.12x", sha256.Sum256(want))
+	response, err := client.Get(server.URL + scriptURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,10 +40,6 @@ func TestUISDKAssetsAreBundledAndServedFromTheMiniApp(t *testing.T) {
 	}
 	got, err := io.ReadAll(reader)
 	reader.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := os.ReadFile("third_party/ui-sdk-0.1.0-beta.24.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,9 +66,9 @@ func TestUISDKAssetsAreBundledAndServedFromTheMiniApp(t *testing.T) {
 	}
 
 	shell := string(appHTML)
-	uiSDKScript := strings.Index(shell, "ui-sdk-0.1.0-beta.24.js")
+	uiSDKScript := strings.Index(shell, `<script src="`+scriptURL+`">`)
 	appScript := strings.Index(shell, "/app.js")
-	if !strings.Contains(shell, "ui-sdk-0.1.0-beta.24.js") ||
+	if uiSDKScript < 0 ||
 		uiSDKScript > appScript ||
 		!strings.Contains(shell, "ui-sdk-0.1.0-beta.24.css") {
 		t.Fatal("the shell must load the pinned UI SDK before the Board code")

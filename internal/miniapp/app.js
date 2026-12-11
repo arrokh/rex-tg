@@ -1101,6 +1101,12 @@
       return item;
     }
 
+    function syncFileFold() {
+      // The SDK can expand loaded branches, but does not fetch unopened ones.
+      collapse.hidden = !tree.querySelector("ui-tree-group");
+      collapse.textContent = Object.keys(open).length ? "Collapse all" : "Expand loaded";
+    }
+
     function makeTree() {
       var next = el("ui-tree", "tree");
       next.setAttribute("mode", "none");
@@ -1143,10 +1149,10 @@
         return pending;
       };
       next.addEventListener("expandedchange", function (event) {
-        if (rootReloading) { return; }
+        if (next !== tree || rootReloading) { return; }
         open = {};
         (event.detail.value || []).forEach(function (path) { open[path] = true; });
-        collapse.textContent = Object.keys(open).length ? "Collapse all" : "Expand all";
+        syncFileFold();
       });
       next.addEventListener("action", function (event) {
         var path = event.detail.value;
@@ -1175,7 +1181,7 @@
       if (request !== rootRequest) { return; }
       open = {};
       (tree.expanded || []).forEach(function (path) { open[path] = true; });
-      collapse.textContent = Object.keys(open).length ? "Collapse all" : "Expand all";
+      syncFileFold();
       rootReloading = false;
     }
 
@@ -1185,6 +1191,7 @@
         return a.split("/").length - b.split("/").length;
       });
       rootReloading = true;
+      collapse.hidden = true;
       treeLoads = Object.create(null);
       directories = Object.create(null);
       files = Object.create(null);
@@ -1378,7 +1385,7 @@
       Object.keys(directoryPaths).forEach(function (path) {
         if (!expanded[path]) { shut[path] = true; }
       });
-      syncFold();
+      syncFold(event.detail.value);
     });
     tree.addEventListener("action", function (event) {
       var at = indexByPath[event.detail.value];
@@ -1479,8 +1486,11 @@
       syncFold();
     }
 
-    function syncFold() {
-      fold.textContent = tree.expanded && tree.expanded.length ? "Collapse all" : "Expand all";
+    function syncFold(expanded) {
+      // During expandedchange the getter still reports the previous state.
+      expanded = expanded || tree.expanded;
+      fold.hidden = !Object.keys(directoryPaths).length;
+      fold.textContent = expanded && expanded.length ? "Collapse all" : "Expand all";
     }
 
     function refresh() {
@@ -2252,7 +2262,7 @@
       autoUpdateFields();
     });
     autoSave.addEventListener("click", function () {
-      var picked = autoOrigin.value.split(":");
+      var picked = (autoOrigin.value || "").split(":");
       if (picked.length !== 3 || !picked[0] || !picked[1] || !picked[2]) { toast({ ok: false, message: "Choose an exact origin conversation." }); return; }
       var kind = autoTrigger.value, trigger = { kind: kind }, expires = "";
       if (kind === "once" || kind === "interval") {

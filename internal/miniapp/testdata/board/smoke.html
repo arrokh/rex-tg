@@ -378,6 +378,7 @@
     var fileRoot = Array.prototype.filter.call(fileTree.children, function (child) { return child.localName === "ui-tree-item"; });
     report(fileRoot.length === 2 && fileTree.getAttribute("mode") === "none",
       "the file explorer uses the SDK tree with root files and folders");
+    report(doc.querySelector(".bar .chips button").hidden, "Files offers no empty expansion before a folder loads");
     doc.querySelector('ui-tree-item[value="src"] > ui-tree-item-label').click();
     await waitFor(function () {
       return fileTree.expanded.indexOf("src") >= 0 &&
@@ -419,7 +420,7 @@
     }, "an empty folder placeholder");
     var fileFold = doc.querySelector(".bar .chips button");
     fileFold.click();
-    await waitFor(function () { return fileTree.expanded.length === 0 && fileFold.textContent === "Expand all"; }, "collapsing the file tree");
+    await waitFor(function () { return fileTree.expanded.length === 0 && fileFold.textContent === "Expand loaded"; }, "collapsing the file tree");
     fileFold.click();
     await waitFor(function () { return fileTree.expanded.indexOf("src") >= 0 && fileFold.textContent === "Collapse all"; }, "expanding the file tree");
     doc.querySelector('ui-tree-item[value="README.md"] > ui-tree-item-label').click();
@@ -442,6 +443,11 @@
     report(changesTree.expanded.indexOf("src") >= 0 && changesTree.querySelector('ui-tree-item[value="src/main.go"]'),
       "changed files render in an initially expanded SDK tree");
     var changeFold = doc.querySelector(".bar .chips button");
+    var branch = changesTree.querySelector('ui-tree-item[value="src"] > ui-tree-item-label');
+    branch.click();
+    await waitFor(function () { return !changesTree.expanded.length && changeFold.textContent === "Expand all"; }, "the fold label after closing the last folder");
+    branch.click();
+    await waitFor(function () { return changesTree.expanded.length && changeFold.textContent === "Collapse all"; }, "the fold label after reopening a folder");
     changeFold.click();
     await waitFor(function () { return changesTree.expanded.length === 0 && changeFold.textContent === "Expand all"; }, "collapsing the changes tree");
     changeFold.click();
@@ -471,6 +477,13 @@
     doc.querySelector('ui-select-item[value="pi"]').click();
     await waitFor(function () { return actionSelect.value === "pi"; }, "selecting a UI-SDK option");
     report(actionSelect.value === "pi", "Select item interaction updates the automation form");
+    var saveDraft = Array.prototype.find.call(doc.querySelectorAll(".auto-form button"), function (b) {
+      return b.textContent === "Save draft for review";
+    });
+    saveDraft.click();
+    await waitFor(function () {
+      return doc.querySelector(".toast.bad") && doc.querySelector(".toast.bad").textContent.includes("Choose an exact origin conversation.");
+    }, "validation when no linked automation origin is available");
     var newAgentErrors = [];
     doc.defaultView.addEventListener("error", function (event) { newAgentErrors.push(event.message || "uncaught error"); });
     doc.querySelectorAll('[role="tab"]')[3].click();

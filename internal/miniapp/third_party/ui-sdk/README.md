@@ -1,6 +1,6 @@
 # UI SDK bundle
 
-The Board uses the locally served Web Components from `@ui-sdk/web` and the base layer from `@ui-sdk/core`. The bundle registers Dialog, Field, Radio, and Textarea. It is loaded from the Mini App's own origin; the browser does not fetch UI code from a CDN.
+The Mini App uses the locally served Web Components from `@ui-sdk/web` and the base layer from `@ui-sdk/core`. The bundle registers Button, Dialog, Field, Input, Radio, Select, Tabs, Textarea, Toggle, and Tree. It also exposes the UI agent factory. It is loaded from the Mini App's own origin; the browser does not fetch UI code from a CDN.
 
 ## Provenance
 
@@ -24,8 +24,10 @@ npm run build
 shasum -a 256 ../ui-sdk-0.1.0-beta.24.js ../ui-sdk-0.1.0-beta.24.js.gz ../ui-sdk-0.1.0-beta.24.css
 ```
 
+The browser caches the script for a week. After rebuilding, set `?v=` in `../../app.html` to the first 24 hex digits of the uncompressed JavaScript SHA-256. Update the sizes and hashes below and the sizes in `../README.md`.
+
 The checked-in outputs are:
 
-- JavaScript: 206,322 bytes; SHA-256 `2e83e0a5c4522dadd19b1dc874778d227a6bddd9300473b3cb1ddaabc7a0d910`
-- Gzip JavaScript: 72,992 bytes; SHA-256 `82ef0d426418575ba31e22923ee9ea792f862641dcad6a65f813f329d92ddb80`
+- JavaScript: 410,836 bytes; SHA-256 `d9af836a1396a250cec29743eee322790421bb104603e66e51c37bf099b8f818`
+- Gzip JavaScript: 143,926 bytes; SHA-256 `e23db5e409aa7c0ecb49c30e6b1720fe4534f24da276b06daa00bb162fe27f74`
 - CSS: 283 bytes; SHA-256 `07f911e846b73d689e7822f2a7751d4c15403b7471ff0929d6c2bedeb1bdae81`
