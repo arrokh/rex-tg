@@ -219,6 +219,12 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 				Thread: th.ID, Conv: th.CurrentConversationID, Name: a.Name, Status: status,
 				Link: d.topicLink(th.MessageThreadID), Custom: custom,
 			}
+			if a.RexState == "done" && th.CurrentConversationID > 0 && !v.Pane.StateAt.IsZero() {
+				a.DoneAt = v.Pane.StateAt.UTC().Format(time.RFC3339Nano)
+				if seenAt, ok, err := d.st.Get(ctx, boardSeenKey(th.ID, th.CurrentConversationID)); err == nil {
+					a.DoneSeen = ok && seenAt == a.DoneAt
+				}
+			}
 		}
 		st.Agents = append(st.Agents, a)
 	}
@@ -399,6 +405,8 @@ func (c *controlPanel) dispatch(a miniapp.ControlAction) (miniapp.ControlResult,
 	var res miniapp.ControlResult
 	var wait <-chan miniapp.ControlResult
 	switch a.Op {
+	case miniapp.OpBoardSeen:
+		res = c.boardSeen(a)
 	case miniapp.OpOpen:
 		wait = c.open(a)
 	case miniapp.OpRename:
@@ -425,6 +433,35 @@ func (c *controlPanel) dispatch(a miniapp.ControlAction) (miniapp.ControlResult,
 		res = controlFail("Unknown action.")
 	}
 	return res, wait
+}
+
+func boardSeenKey(thread, conv int64) string {
+	return fmt.Sprintf("board_seen:%d:%d", thread, conv)
+}
+
+// boardSeen marks only the Done state of the current exact topic/session.
+func (c *controlPanel) boardSeen(a miniapp.ControlAction) miniapp.ControlResult {
+	d := c.d
+	doneAt, err := time.Parse(time.RFC3339Nano, a.DoneAt)
+	if err != nil {
+		return controlFail("This Done item changed. Refresh the Board.")
+	}
+	views, err := d.reg.Agents(d.ctx)
+	if err != nil {
+		return controlFail("Could not check this session. Refresh the Board.")
+	}
+	for _, view := range views {
+		if view.Thread == nil || view.Thread.ID != a.Thread || view.Thread.Status == store.ThreadClosed ||
+			view.Thread.CurrentConversationID != a.Conv || view.Pane.ConversationID != a.Conv ||
+			view.Pane.State != "done" || !view.Pane.StateAt.Equal(doneAt) {
+			continue
+		}
+		if err := d.st.Set(d.ctx, boardSeenKey(a.Thread, a.Conv), doneAt.UTC().Format(time.RFC3339Nano)); err != nil {
+			return controlFail("Could not save that you opened Annotate. Try again.")
+		}
+		return miniapp.ControlResult{OK: true, Message: "Marked as opened."}
+	}
+	return controlFail("This Done item changed. Refresh the Board.")
 }
 
 // background runs f in a worker; its result is stored for the act, and sent

@@ -7,6 +7,31 @@
 (function () {
   var tg = window.Telegram && window.Telegram.WebApp;
   if (tg) { tg.ready(); tg.expand(); }
+  function askUIAgent(message, signal) {
+    return new Promise(function (resolve) {
+      var settled = false;
+      function finish(ok) {
+        if (settled) { return; }
+        settled = true;
+        resolve(ok === true);
+      }
+      if (signal) {
+        if (signal.aborted) { finish(false); return; }
+        signal.addEventListener("abort", function () { finish(false); }, { once: true });
+      }
+      if (tg && typeof tg.showConfirm === "function") {
+        try { tg.showConfirm(message, finish); return; } catch (e) { /* use the browser confirmation */ }
+      }
+      finish(window.confirm(message));
+    });
+  }
+  if (typeof window.rexTgCreateUIAgent === "function") {
+    window.rexTgUIAgent = window.rexTgCreateUIAgent({
+      allow: function (step, context) {
+        return step.confirm ? askUIAgent(step.confirm, context.signal) : true;
+      }
+    });
+  }
   function updateSafeArea() {
     if (!tg) { return; }
     try {
@@ -51,7 +76,7 @@
   document.getElementById("reset").addEventListener("click", function () { setScale(1); });
   setScale(parseFloat(load("rex-tg.scale")) || 1);
 
-  // Telegram's own scheme, which the page follows until ☀/🌙 is tapped.
+  // Follow Telegram's scheme in a Mini App, or the system preference in a browser.
   function telegramDark() {
     if (tg && tg.colorScheme) { return tg.colorScheme === "dark"; }
     return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -60,20 +85,44 @@
     var t = root.getAttribute("data-theme");
     return t ? t === "dark" : telegramDark();
   }
+  function backgroundIsDark() {
+    var color = getComputedStyle(root).getPropertyValue("--bg").trim();
+    var hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
+    var channels;
+    if (hex) {
+      var value = hex[1];
+      channels = value.length === 3
+        ? value.split("").map(function (part) { return parseInt(part + part, 16); })
+        : [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)];
+    } else {
+      var rgb = color.match(/[0-9.]+/g);
+      if (!rgb || rgb.length < 3) { return isDark(); }
+      channels = rgb.slice(0, 3).map(Number);
+    }
+    var linear = channels.map(function (channel) {
+      var normalized = channel / 255;
+      return normalized <= 0.04045 ? normalized / 12.92 : Math.pow((normalized + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2] < 0.35;
+  }
   var themeButton = document.getElementById("theme");
   // The button shows what a tap gives: the sun in the dark, the moon in the light.
   var sunIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg>';
   var moonIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5 8.5 8.5 0 1 0 20.5 14.6z"/></svg>';
   function setTheme(t) {
-    if (t === "dark" || t === "light") { root.setAttribute("data-theme", t); } else { t = null; root.removeAttribute("data-theme"); }
-    save("rex-tg.theme", t);
+    var storedTheme = t === "dark" || t === "light" ? t : null;
+    if (storedTheme) { root.setAttribute("data-theme", storedTheme); }
+    else if (tg && tg.colorScheme) { root.removeAttribute("data-theme"); }
+    else { root.setAttribute("data-theme", telegramDark() ? "dark" : "light"); }
+    root.setAttribute("data-effective-theme", backgroundIsDark() ? "dark" : "light");
+    save("rex-tg.theme", storedTheme);
     themeButton.innerHTML = isDark() ? sunIcon : moonIcon; // constant icons
     themeButton.setAttribute("aria-label", isDark() ? "Light theme" : "Dark theme");
     if (tg && tg.setHeaderColor) {
       try {
         var bg = getComputedStyle(root).getPropertyValue("--bg").trim();
-        tg.setHeaderColor(t ? bg : "bg_color");
-        if (tg.setBackgroundColor) { tg.setBackgroundColor(t ? bg : "bg_color"); }
+        tg.setHeaderColor(storedTheme ? bg : "bg_color");
+        if (tg.setBackgroundColor) { tg.setBackgroundColor(storedTheme ? bg : "bg_color"); }
       } catch (e) { /* an older Telegram: only the page changes */ }
     }
     refreshMermaidTheme(page);
@@ -85,6 +134,12 @@
   });
   if (tg && tg.onEvent) { tg.onEvent("themeChanged", function () { setTheme(root.getAttribute("data-theme")); }); }
   setTheme(load("rex-tg.theme"));
+  var systemColorScheme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+  if (systemColorScheme && !(tg && tg.colorScheme)) {
+    var followSystemTheme = function () { if (!load("rex-tg.theme")) { setTheme(null); } };
+    if (systemColorScheme.addEventListener) { systemColorScheme.addEventListener("change", followSystemTheme); }
+    else if (systemColorScheme.addListener) { systemColorScheme.addListener(followSystemTheme); }
+  }
   var params = new URLSearchParams(location.search);
   var localBrowserMode = params.get("local") === "1";
   var localTicket = "";
@@ -206,11 +261,150 @@
     });
   }
 
+  function controlElement(component) { return component && component._nativeControl || component; }
+
+  function bridgeControl(wrapper, control, tag) {
+    wrapper._nativeControl = control;
+    var common = ["className", "classList", "textContent", "innerHTML", "hidden", "title", "tabIndex", "style", "dataset"];
+    var properties = tag === "button"
+      ? common.concat(["type", "value", "name", "form", "formAction", "formMethod", "formNoValidate", "formTarget", "accessKey"])
+      : common.concat(["type", "name", "placeholder", "autocomplete", "autocapitalize", "inputMode", "spellcheck", "disabled", "readOnly", "required", "min", "max", "step", "minLength", "maxLength", "pattern", "rows", "cols", "size", "multiple", "accept", "checked", "defaultValue", "defaultChecked", "selectionStart", "selectionEnd", "selectionDirection"]);
+    properties.forEach(function (name) {
+      if (name === "classList" || name === "style" || name === "dataset") {
+        Object.defineProperty(wrapper, name, { configurable: true, get: function () { return control[name]; } });
+      } else {
+        Object.defineProperty(wrapper, name, { configurable: true, get: function () { return control[name]; }, set: function (value) { control[name] = value; } });
+      }
+    });
+    if (tag === "button") {
+      Object.defineProperty(wrapper, "disabled", {
+        configurable: true,
+        get: function () { return wrapper.hasAttribute("disabled") || control.disabled; },
+        set: function (value) {
+          if (value) { Element.prototype.setAttribute.call(wrapper, "disabled", ""); }
+          else { Element.prototype.removeAttribute.call(wrapper, "disabled"); }
+          control.disabled = !!value;
+        }
+      });
+    }
+    var nativeSetAttribute = Element.prototype.setAttribute;
+    var nativeRemoveAttribute = Element.prototype.removeAttribute;
+    var nativeGetAttribute = Element.prototype.getAttribute;
+    var nativeHasAttribute = Element.prototype.hasAttribute;
+    wrapper.setAttribute = function (name, value) {
+      if (String(name).toLowerCase().indexOf("aria-") === 0) { control.setAttribute(name, value); return; }
+      if (tag === "button" && String(name).toLowerCase() === "disabled") { nativeSetAttribute.call(wrapper, name, value); control.disabled = true; return; }
+      nativeSetAttribute.call(wrapper, name, value);
+    };
+    wrapper.removeAttribute = function (name) {
+      if (String(name).toLowerCase().indexOf("aria-") === 0) { nativeRemoveAttribute.call(wrapper, name); control.removeAttribute(name); return; }
+      if (tag === "button" && String(name).toLowerCase() === "disabled") { nativeRemoveAttribute.call(wrapper, name); control.disabled = false; return; }
+      nativeRemoveAttribute.call(wrapper, name);
+    };
+    wrapper.getAttribute = function (name) {
+      if (String(name).toLowerCase().indexOf("aria-") === 0) { return control.getAttribute(name) || nativeGetAttribute.call(wrapper, name); }
+      return nativeGetAttribute.call(wrapper, name);
+    };
+    wrapper.hasAttribute = function (name) {
+      if (String(name).toLowerCase().indexOf("aria-") === 0) { return control.hasAttribute(name) || nativeHasAttribute.call(wrapper, name); }
+      return nativeHasAttribute.call(wrapper, name);
+    };
+    ["click", "focus", "blur", "select", "setSelectionRange", "setRangeText", "checkValidity", "reportValidity", "setCustomValidity", "stepUp", "stepDown"].forEach(function (name) {
+      if (typeof control[name] === "function") { wrapper[name] = control[name].bind(control); }
+    });
+    if (tag === "button") {
+      wrapper.appendChild = control.appendChild.bind(control);
+      wrapper.insertBefore = control.insertBefore.bind(control);
+      wrapper.removeChild = control.removeChild.bind(control);
+    }
+    return wrapper;
+  }
+
   function el(tag, cls, text) {
+    if (tag === "button" || tag === "input" || tag === "textarea") {
+      var wrapper = document.createElement(tag === "button" ? "ui-button" : tag === "input" ? "ui-input" : "ui-textarea");
+      var control = document.createElement(tag);
+      if (tag === "button") { control.type = "button"; }
+      if (cls) { control.className = cls; }
+      if (text !== undefined) { control.textContent = text; }
+      wrapper.appendChild(control);
+      return bridgeControl(wrapper, control, tag);
+    }
     var e = document.createElement(tag);
     if (cls) { e.className = cls; }
     if (text !== undefined) { e.textContent = text; }
     return e;
+  }
+
+  function uiField(label, control, cls) {
+    var field = el("ui-field", cls || "");
+    field.appendChild(el("ui-field-label", "", label));
+    field.appendChild(control);
+    return field;
+  }
+
+  function setUISelectItems(select, items) {
+    items = items || [];
+    select.items = items;
+    var content = select.querySelector(":scope > ui-select-content");
+    if (!content) { return; }
+    content.textContent = "";
+    function append(rows, parent) {
+      (rows || []).forEach(function (row) {
+        if (row && row.type === "separator") {
+          parent.appendChild(el("ui-select-separator", ""));
+          return;
+        }
+        if (row && row.type === "group") {
+          var group = el("ui-select-group", "");
+          group.appendChild(el("ui-select-group-label", "", row.label || ""));
+          append(row.items, group);
+          parent.appendChild(group);
+          return;
+        }
+        if (!row || row.value === undefined) { return; }
+        var item = el("ui-select-item", "");
+        item.setAttribute("value", String(row.value));
+        if (row.disabled) { item.setAttribute("disabled", ""); }
+        item.appendChild(document.createTextNode(row.label === undefined ? String(row.value) : String(row.label)));
+        item.appendChild(el("ui-select-item-indicator", ""));
+        parent.appendChild(item);
+      });
+    }
+    append(items, content);
+  }
+
+  function uiSelect(cls, label, placeholder, items) {
+    var select = el("ui-select", "");
+    select.setAttribute("placeholder", placeholder || "Choose an option");
+    if (label) { select.appendChild(el("ui-select-label", "sr-only", label)); }
+    var trigger = el("ui-select-trigger", "");
+    var triggerButton = document.createElement("button");
+    triggerButton.type = "button";
+    triggerButton.className = cls || "sel";
+    triggerButton.appendChild(el("ui-select-value", ""));
+    var chevron = el("span", "select-chevron");
+    chevron.setAttribute("aria-hidden", "true");
+    triggerButton.appendChild(chevron);
+    trigger.appendChild(triggerButton);
+    var content = el("ui-select-content", "");
+    select.appendChild(trigger);
+    select.appendChild(content);
+    setUISelectItems(select, items);
+    return select;
+  }
+
+  function uiDialogShell(label, cls) {
+    var dialog = el("ui-dialog", "");
+    var backdrop = el("ui-dialog-backdrop", "scrim");
+    backdrop.hidden = true;
+    var content = el("ui-dialog-content", cls || "sheet");
+    content.hidden = true;
+    content.appendChild(el("div", "grip"));
+    content.appendChild(el("ui-dialog-title", "stitle", label));
+    dialog.appendChild(backdrop);
+    dialog.appendChild(content);
+    return { dialog: dialog, backdrop: backdrop, content: content };
   }
 
   // scrollTables puts each table of rendered text in its own box that
@@ -627,23 +821,6 @@
     return (n / 1000 / 1000).toFixed(1) + " MB";
   }
 
-  // treeRow is one row of a tree at a depth: a folder (with a chevron) or a
-  // file. lead is an element before the name (an icon or a badge).
-  function treeRow(depth, dir, name, lead) {
-    var row = el("div", "trow" + (dir ? " dir" : ""));
-    row.style.setProperty("--d", String(depth));
-    row.setAttribute("role", "treeitem");
-    row.setAttribute("aria-level", String(depth + 1));
-    row.tabIndex = 0;
-    row.appendChild(el("span", "chev", dir ? "›" : ""));
-    if (lead) { row.appendChild(lead); }
-    row.appendChild(el("span", "nm", name));
-    row.addEventListener("keydown", function (e) {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); row.click(); }
-    });
-    return row;
-  }
-
   // Project tabs keep their own back action while hidden.
   var viewBack = new WeakMap();
 
@@ -875,119 +1052,230 @@
 
   function fileBrowser(rootTitle, mount, initialFile) {
     var v = views(mount);
-    var open = {}; // the folders that are open, by path
+    var open = {}, rootRequest = 0, rootReloading = false;
+    var directories = Object.create(null), files = Object.create(null), treeLoads = Object.create(null);
     var bar = el("div", "bar");
     var name = el("span", "status", rootTitle.replace(/^(?:📂|📁)\s*/, ""));
     var chips = el("div", "chips");
-    var collapse = chip("Collapse all"), reload = chip("↻", "Load again");
+    var collapse = chip("Collapse all"), reload = chip("Reload");
     chips.appendChild(collapse);
     chips.appendChild(reload);
     bar.appendChild(name);
     bar.appendChild(chips);
-    var tree = el("div", "tree");
-    tree.setAttribute("role", "tree");
+    var tree = null;
+    var treeNote = el("p", "tnote", "");
+    treeNote.setAttribute("role", "status");
+    treeNote.setAttribute("aria-live", "polite");
+    treeNote.hidden = true;
     v.list.appendChild(bar);
+    v.list.appendChild(treeNote);
+
+    function placeholder(path, label) {
+      var item = el("ui-tree-item", "");
+      item.setAttribute("value", "__rex_tg_status__:" + path);
+      item.setAttribute("disabled", "");
+      item.appendChild(el("ui-tree-item-label", "tree-note", label));
+      return item;
+    }
+
+    function appendEntry(entry, path, parent) {
+      var item = el("ui-tree-item", "");
+      item.setAttribute("value", path);
+      if (entry.dir) {
+        directories[path] = true;
+        item.setAttribute("branch", "");
+      } else {
+        files[path] = true;
+      }
+      var label = el("ui-tree-item-label", "tree-label");
+      if (entry.dir) {
+        var indicator = el("ui-tree-item-indicator", "");
+        indicator.appendChild(el("span", "chev", "›"));
+        label.appendChild(indicator);
+      }
+      label.appendChild(el("span", "ic" + (entry.dir ? " dir" : ""), ""));
+      label.appendChild(el("span", "nm", entry.name));
+      if (!entry.dir) { label.appendChild(el("span", "tmeta", size(entry.size))); }
+      item.appendChild(label);
+      parent.appendChild(item);
+      return item;
+    }
+
+    function makeTree() {
+      var next = el("ui-tree", "tree");
+      next.setAttribute("mode", "none");
+      next.setAttribute("aria-label", "Files");
+      next.loadChildren = function (path, details) {
+        var signal = details.signal, request = rootRequest;
+        var pending = api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path))
+          .then(function (data) {
+            if (signal.aborted || request !== rootRequest) { return; }
+            var parent = Array.prototype.find.call(next.querySelectorAll("ui-tree-item"), function (item) {
+              return item.getAttribute("value") === path;
+            });
+            if (!parent) { return; }
+            var group = el("ui-tree-group", "");
+            if (data.note) {
+              treeNote.textContent = data.note;
+              treeNote.hidden = false;
+            }
+            (data.entries || []).forEach(function (entry) {
+              appendEntry(entry, path + "/" + entry.name, group);
+            });
+            if (!data.entries || data.entries.length === 0) {
+              group.appendChild(placeholder(path, "Empty folder"));
+            }
+            parent.appendChild(group);
+          })
+          .catch(function (error) {
+            if (!signal.aborted && request === rootRequest) {
+              treeNote.textContent = error.message || "This folder could not be loaded.";
+              treeNote.hidden = false;
+            }
+            throw error;
+          });
+        treeLoads[path] = pending;
+        pending.then(function () {
+          if (treeLoads[path] === pending) { delete treeLoads[path]; }
+        }, function () {
+          if (treeLoads[path] === pending) { delete treeLoads[path]; }
+        });
+        return pending;
+      };
+      next.addEventListener("expandedchange", function (event) {
+        if (rootReloading) { return; }
+        open = {};
+        (event.detail.value || []).forEach(function (path) { open[path] = true; });
+        collapse.textContent = Object.keys(open).length ? "Collapse all" : "Expand all";
+      });
+      next.addEventListener("action", function (event) {
+        var path = event.detail.value;
+        if (files[path]) { event.detail.waitUntil(showFile(path)); }
+      });
+      return next;
+    }
+    tree = makeTree();
     v.list.appendChild(tree);
 
-    function load(path, box, depth) {
-      box.textContent = "";
-      var wait = el("div", "tnote", "Loading…");
-      wait.style.setProperty("--d", String(depth));
-      box.appendChild(wait);
-      return api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path))
-        .then(function (d) {
-          box.textContent = "";
-          if (d.note) { var n = el("div", "tnote", d.note); n.style.setProperty("--d", String(depth)); box.appendChild(n); }
-          (d.entries || []).forEach(function (e) {
-            var p = path ? path + "/" + e.name : e.name;
-            var row = treeRow(depth, e.dir, e.name, el("span", "ic", e.dir ? "📁" : "📄"));
-            if (!e.dir) { row.appendChild(el("span", "tmeta", size(e.size))); }
-            box.appendChild(row);
-            if (!e.dir) {
-              row.addEventListener("click", function () { showFile(p); });
-              return;
-            }
-            var kids = el("div", "kids");
-            kids.setAttribute("role", "group");
-            kids.hidden = true;
-            box.appendChild(kids);
-            var loaded = false;
-            function toggle(on) {
-              row.classList.toggle("open", on);
-              row.setAttribute("aria-expanded", on ? "true" : "false");
-              row.firstChild.nextSibling.textContent = on ? "📂" : "📁";
-              kids.hidden = !on;
-              if (on) { open[p] = true; } else { delete open[p]; }
-              if (on && !loaded) { loaded = true; load(p, kids, depth + 1); }
-            }
-            row.setAttribute("aria-expanded", "false");
-            row.addEventListener("click", function () { toggle(!row.classList.contains("open")); });
-            if (open[p]) { toggle(true); }
+    function restoreOpenPaths(paths, index, request) {
+      if (request !== rootRequest) { return Promise.resolve(); }
+      if (index >= paths.length) { return Promise.resolve(); }
+      var path = paths[index];
+      if (!directories[path]) {
+        delete open[path];
+        return restoreOpenPaths(paths, index + 1, request);
+      }
+      tree.api.expand(path);
+      return Promise.resolve(treeLoads[path]).catch(function () {}).then(function () {
+        return restoreOpenPaths(paths, index + 1, request);
+      });
+    }
+
+    function finishRootRestore(request) {
+      if (request !== rootRequest) { return; }
+      open = {};
+      (tree.expanded || []).forEach(function (path) { open[path] = true; });
+      collapse.textContent = Object.keys(open).length ? "Collapse all" : "Expand all";
+      rootReloading = false;
+    }
+
+    function loadRoot() {
+      var request = ++rootRequest;
+      var restore = Object.keys(open).sort(function (a, b) {
+        return a.split("/").length - b.split("/").length;
+      });
+      rootReloading = true;
+      treeLoads = Object.create(null);
+      directories = Object.create(null);
+      files = Object.create(null);
+      treeNote.hidden = false;
+      treeNote.textContent = "Loading…";
+      var previous = tree;
+      tree = makeTree();
+      previous.parentNode.replaceChild(tree, previous);
+      return api("api/files?id=" + encodeURIComponent(id) + "&path=")
+        .then(function (data) {
+          if (request !== rootRequest) { return; }
+          treeNote.hidden = !data.note;
+          treeNote.textContent = data.note || "";
+          (data.entries || []).forEach(function (entry) {
+            appendEntry(entry, entry.name, tree);
           });
-          if (!d.entries || d.entries.length === 0) {
-            var empty = el("div", "tnote", "Empty folder");
-            empty.style.setProperty("--d", String(depth));
-            box.appendChild(empty);
+          if (!data.entries || data.entries.length === 0) {
+            if (!data.note) { tree.appendChild(placeholder("", "Empty folder")); }
           }
+          return Promise.resolve().then(function () {
+            return restoreOpenPaths(restore, 0, request);
+          }).then(function () {
+            finishRootRestore(request);
+          });
         })
-        .catch(function (e) {
-          box.textContent = "";
-          var n = el("div", "tnote", e.message || "This folder could not be loaded.");
-          n.style.setProperty("--d", String(depth));
-          box.appendChild(n);
+        .catch(function (error) {
+          if (request !== rootRequest) { return; }
+          tree.textContent = "";
+          treeNote.hidden = false;
+          treeNote.textContent = error.message || "This folder could not be loaded.";
+          rootReloading = false;
         });
     }
 
-    function showFile(p) {
+    function showFile(path) {
       v.showItem(v.showList);
       var head = el("div", "itembar");
       var back = chip("‹ Files");
       back.addEventListener("click", v.showList);
       head.appendChild(back);
-      addExternalFileButton(head, p);
-      head.appendChild(el("code", "path", p));
+      addExternalFileButton(head, path);
+      head.appendChild(el("code", "path", path));
       v.item.appendChild(head);
       var body = el("div", "content", "");
       body.appendChild(el("p", "note", "Loading…"));
       v.item.appendChild(body);
-      api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(p))
-        .then(function (d) {
+      return api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path))
+        .then(function (data) {
           body.textContent = "";
-          if (d.note && !(canOpenExternalVideo && isVideoFile(p))) { body.appendChild(el("p", "note", d.note)); }
-          addVideoPreview(body, p);
-          if (d.html) {
-            var c = el("div", "");
-            c.innerHTML = d.html; // rendered and escaped by rex-tg
-            scrollTables(c);
-            renderMermaid(c);
-            wireFileMentions(c, p);
-            body.appendChild(c);
+          if (data.note && !(canOpenExternalVideo && isVideoFile(path))) { body.appendChild(el("p", "note", data.note)); }
+          addVideoPreview(body, path);
+          if (data.html) {
+            var content = el("div", "content");
+            content.innerHTML = data.html;
+            scrollTables(content);
+            renderMermaid(content);
+            wireFileMentions(content, path);
+            body.appendChild(content);
           }
         })
-        .catch(function (e) {
+        .catch(function (error) {
           body.textContent = "";
-          body.appendChild(el("p", "note", e.message || "This file could not be loaded."));
+          body.appendChild(el("p", "note", error.message || "This file could not be loaded."));
         });
     }
 
-    collapse.addEventListener("click", function () { open = {}; load("", tree, 0); });
-    reload.addEventListener("click", function () { load("", tree, 0); });
-    load("", tree, 0);
+    collapse.addEventListener("click", function () {
+      if (Object.keys(open).length) {
+        open = {};
+        tree.api.collapseAll();
+      } else {
+        tree.api.expandAll();
+      }
+    });
+    reload.addEventListener("click", loadRoot);
+    loadRoot();
     if (initialFile) { showFile(initialFile); }
   }
 
   // --- the changes of a repository ---
 
-  var statusLetter = { modified: "M", added: "A", deleted: "D", untracked: "U", type: "T", conflict: "!" };
   var statusName = {
-    modified: "Modified", added: "Added", deleted: "Deleted", untracked: "New, not tracked",
+    modified: "Modified", added: "Added", deleted: "Deleted", untracked: "Untracked",
     type: "Type changed", conflict: "Conflict"
   };
 
   function badge(status) {
-    var b = el("span", "badge " + status, statusLetter[status] || "?");
-    b.title = statusName[status] || status;
-    b.setAttribute("aria-label", statusName[status] || status);
+    var label = statusName[status] || status;
+    var b = el("span", "badge " + status, label);
+    b.title = label;
+    b.setAttribute("aria-label", label);
     return b;
   }
 
@@ -1036,43 +1324,66 @@
     ];
     // base "" lets rex-tg choose: the first of the three that shows changes.
     var base = "", order = [], shut = {}, asked = 0, shown = 0;
+    var directoryPaths = Object.create(null), indexByPath = Object.create(null), renderingTree = false;
     var wrapOn = load("rex-tg.wrap") === "1";
 
-    var tabs = el("div", "tabs");
-    tabs.setAttribute("role", "tablist");
+    var tabs = el("ui-radio-group", "tabs");
+    tabs.setAttribute("aria-label", "Compare changes against");
+    tabs.value = "auto";
     var tabButtons = {};
     bases.forEach(function (b) {
-      var t = el("button", "");
-      t.type = "button";
-      t.setAttribute("role", "tab");
-      t.appendChild(el("span", "", b.label));
-      t.appendChild(el("small", "", ""));
-      t.addEventListener("click", function () {
-        if (t.getAttribute("aria-disabled") === "true") {
-          var keep = sum.textContent;
-          sum.textContent = t.title;
-          setTimeout(function () { if (sum.textContent === t.title) { sum.textContent = keep; } }, 4000);
-          return;
-        }
-        base = b.key;
-        refresh();
-      });
-      tabButtons[b.key] = t;
-      tabs.appendChild(t);
+      var label = el("label", "change-tab");
+      var radio = el("ui-radio", "");
+      radio.setAttribute("value", b.key || "auto");
+      radio.appendChild(el("ui-radio-indicator", ""));
+      var hint = el("small", "", "");
+      label.appendChild(radio);
+      label.appendChild(el("span", "", b.label));
+      label.appendChild(hint);
+      tabButtons[b.key] = { radio: radio, hint: hint };
+      tabs.appendChild(label);
+    });
+    tabs.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      base = event.detail.value === "auto" ? "" : String(event.detail.value || "");
+      refresh();
     });
     var bar = el("div", "bar");
     var sum = el("span", "status", "Loading…");
     var chips = el("div", "chips");
-    var fold = chip("Collapse all"), reload = chip("↻", "Load again");
+    var fold = chip("Collapse all"), reload = chip("Reload");
     chips.appendChild(fold);
     chips.appendChild(reload);
     bar.appendChild(sum);
     bar.appendChild(chips);
-    var tree = el("div", "tree");
-    tree.setAttribute("role", "tree");
+    var tree = el("ui-tree", "tree");
+    tree.setAttribute("mode", "none");
+    tree.setAttribute("aria-label", "Changed files");
+    var treeNote = el("p", "tnote", "");
+    treeNote.setAttribute("role", "status");
+    treeNote.setAttribute("aria-live", "polite");
+    treeNote.hidden = true;
+    var emptyNote = el("p", "note empty", "");
+    emptyNote.hidden = true;
     v.list.appendChild(tabs);
     v.list.appendChild(bar);
+    v.list.appendChild(treeNote);
+    v.list.appendChild(emptyNote);
     v.list.appendChild(tree);
+    tree.addEventListener("expandedchange", function (event) {
+      if (renderingTree) { return; }
+      var expanded = Object.create(null);
+      (event.detail.value || []).forEach(function (path) { expanded[path] = true; });
+      shut = {};
+      Object.keys(directoryPaths).forEach(function (path) {
+        if (!expanded[path]) { shut[path] = true; }
+      });
+      syncFold();
+    });
+    tree.addEventListener("action", function (event) {
+      var at = indexByPath[event.detail.value];
+      if (at !== undefined) { event.detail.waitUntil(showChange(at)); }
+    });
 
     function setTabs(l) {
       var hints = {
@@ -1080,14 +1391,13 @@
         branch: [l.main ? "vs " + l.main : "", "There is no main branch to compare with."],
         turn: [l.turn_at ? "at " + l.turn_at : "", "No turn of the agent was kept yet. rex-tg keeps one when [display] show_changes is on."]
       };
+      tabs.value = l.base || "auto";
       bases.forEach(function (b) {
-        var t = tabButtons[b.key], on = b.key === l.base;
+        var item = tabButtons[b.key];
         var avail = b.key === "head" || (b.key === "branch" ? !!l.main : !!l.turn_at);
-        t.classList.toggle("on", on);
-        t.setAttribute("aria-selected", on ? "true" : "false");
-        t.setAttribute("aria-disabled", avail ? "false" : "true");
-        t.title = avail ? "" : hints[b.key][1];
-        t.lastChild.textContent = hints[b.key][0] || (b.key === "head" ? "vs last commit" : "—");
+        item.radio.disabled = !avail;
+        item.radio.title = avail ? "" : hints[b.key][1];
+        item.hint.textContent = hints[b.key][0] || (b.key === "head" ? "vs last commit" : "—");
       });
     }
 
@@ -1100,49 +1410,77 @@
         text += l.total + (l.total === 1 ? " file" : " files") + " · +" + l.added + " −" + l.removed;
       }
       sum.textContent = text + (l.at ? " · " + l.at : "");
+      renderingTree = true;
       tree.textContent = "";
+      tree.items = [];
+      tree.expanded = [];
+      treeNote.textContent = l.note || "";
+      treeNote.hidden = !l.note;
+      emptyNote.hidden = true;
       order = [];
       order.base = l.base;
-      if (l.note) { tree.appendChild(el("div", "tnote", l.note)); }
+      directoryPaths = Object.create(null);
+      indexByPath = Object.create(null);
       if (!l.files || !l.files.length) {
         var none = { head: "Nothing is changed since the last commit.", branch: "This branch has no changes of its own.", turn: "The last turn changed no files." };
-        tree.appendChild(el("p", "note empty", none[l.base] || "No changes."));
+        emptyNote.textContent = none[l.base] || "No changes.";
+        emptyNote.hidden = false;
+        renderingTree = false;
+        syncFold();
         return;
       }
-      (function walk(n, box, depth) {
-        Object.keys(n.dirs).sort().forEach(function (k) {
-          var d = n.dirs[k];
-          var row = treeRow(depth, true, d.name, el("span", "ic", "📁"));
-          var kids = el("div", "kids");
-          kids.setAttribute("role", "group");
-          function set(on) {
-            row.classList.toggle("open", on);
-            row.setAttribute("aria-expanded", on ? "true" : "false");
-            row.firstChild.nextSibling.textContent = on ? "📂" : "📁";
-            kids.hidden = !on;
-            if (on) { delete shut[d.path]; } else { shut[d.path] = true; }
+      function renderNodes(node, parent) {
+        var data = [];
+        Object.keys(node.dirs).sort().forEach(function (key) {
+          var directory = node.dirs[key];
+          directoryPaths[directory.path] = true;
+          var item = el("ui-tree-item", "");
+          item.setAttribute("value", directory.path);
+          var label = el("ui-tree-item-label", "tree-label");
+          var indicator = el("ui-tree-item-indicator", "");
+          indicator.appendChild(el("span", "chev", "›"));
+          label.appendChild(indicator);
+          label.appendChild(el("span", "ic dir", ""));
+          label.appendChild(el("span", "nm", directory.name));
+          item.appendChild(label);
+          var group = el("ui-tree-group", "");
+          var children = renderNodes(directory, group);
+          item.appendChild(group);
+          parent.appendChild(item);
+          data.push({ value: directory.path, label: directory.name, children: children });
+        });
+        node.files.sort(function (a, b) { return a.name < b.name ? -1 : a.name > b.name ? 1 : 0; }).forEach(function (entry) {
+          var file = entry.f;
+          var at = order.length;
+          order.push(file);
+          indexByPath[file.path] = at;
+          var item = el("ui-tree-item", "");
+          item.setAttribute("value", file.path);
+          var label = el("ui-tree-item-label", "tree-label");
+          label.appendChild(badge(file.status));
+          label.appendChild(el("span", "nm", entry.name));
+          if (file.hidden) {
+            label.classList.add("hidden");
+            label.appendChild(el("span", "tmeta", "🔒"));
+          } else {
+            label.appendChild(counts(file.added, file.removed, file.binary));
           }
-          row.addEventListener("click", function () { set(!row.classList.contains("open")); syncFold(); });
-          box.appendChild(row);
-          box.appendChild(kids);
-          walk(d, kids, depth + 1);
-          set(!shut[d.path]);
+          if (file.status === "deleted") { label.classList.add("gone"); }
+          item.appendChild(label);
+          parent.appendChild(item);
+          data.push({ value: file.path, label: entry.name });
         });
-        n.files.sort(function (a, b) { return a.name < b.name ? -1 : a.name > b.name ? 1 : 0; }).forEach(function (x) {
-          var f = x.f, at = order.length;
-          order.push(f);
-          var row = treeRow(depth, false, x.name, badge(f.status));
-          if (f.hidden) { row.classList.add("hidden"); row.appendChild(el("span", "tmeta", "🔒")); } else { row.appendChild(counts(f.added, f.removed, f.binary)); }
-          if (f.status === "deleted") { row.classList.add("gone"); }
-          row.addEventListener("click", function () { showChange(at); });
-          box.appendChild(row);
-        });
-      })(buildTree(l.files), tree, 0);
+        return data;
+      }
+      var data = renderNodes(buildTree(l.files), tree);
+      tree.items = data;
+      tree.expanded = Object.keys(directoryPaths).filter(function (path) { return !shut[path]; });
+      renderingTree = false;
       syncFold();
     }
 
     function syncFold() {
-      fold.textContent = tree.querySelector(".trow.dir.open") ? "Collapse all" : "Expand all";
+      fold.textContent = tree.expanded && tree.expanded.length ? "Collapse all" : "Expand all";
     }
 
     function refresh() {
@@ -1161,7 +1499,14 @@
             return refresh();
           }
           sum.textContent = e.message || "Could not load the changes.";
+          renderingTree = true;
           tree.textContent = "";
+          tree.items = [];
+          tree.expanded = [];
+          treeNote.hidden = false;
+          treeNote.textContent = sum.textContent;
+          emptyNote.hidden = true;
+          renderingTree = false;
         });
     }
 
@@ -1210,7 +1555,7 @@
       });
       var url = "api/changes?id=" + encodeURIComponent(id) + "&base=" + encodeURIComponent(list.base) +
         "&path=" + encodeURIComponent(f.path) + (f.status === "untracked" ? "&new=1" : "");
-      api(url)
+      return api(url)
         .then(function (d) {
           if (mine !== shown || v.item.hidden) { return; } // another file was opened meanwhile
           body.textContent = "";
@@ -1232,10 +1577,14 @@
     }
 
     fold.addEventListener("click", function () {
-      var anyOpen = !!tree.querySelector(".trow.dir.open");
-      tree.querySelectorAll(".trow.dir").forEach(function (r) {
-        if (r.classList.contains("open") === anyOpen) { r.click(); }
-      });
+      if (tree.expanded && tree.expanded.length) {
+        shut = {};
+        Object.keys(directoryPaths).forEach(function (path) { shut[path] = true; });
+        tree.api.collapseAll();
+      } else {
+        shut = {};
+        tree.api.expandAll();
+      }
       syncFold();
     });
     reload.addEventListener("click", refresh);
@@ -1252,17 +1601,9 @@
     document.body.classList.add("bookmark-body");
     var v = views();
     page.className = "bookmarks";
-    var filterLabel = el("label", "bookmark-filter", "Source topic");
-    var filter = el("select", "bookmark-select");
-    filter.setAttribute("aria-label", "Filter bookmarks by source topic");
-    function filterOption(label, value) {
-      var option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      return option;
-    }
-    filter.appendChild(filterOption("All topics", ""));
-    filterLabel.appendChild(filter);
+    var filter = uiSelect("bookmark-select", "", "All topics", [{ value: "", label: "All topics" }]);
+    var filterLabel = uiField("Source topic", filter, "bookmark-filter");
+    var topicOptions = [{ value: "", label: "All topics" }];
     var openBrowser = button("Open in browser", "btn wide");
     openBrowser.hidden = !canOpenExternalBookmarks || externalBookmarksMode;
     openBrowser.setAttribute("aria-label", "Open bookmarks in an external browser");
@@ -1299,26 +1640,15 @@
       window.scrollTo(0, y);
     }
     function setTopics(topics) {
-      var keep = selectedTopic, keepLabel = "";
-      for (var i = 0; i < filter.options.length; i++) {
-        if (filter.options[i].value === keep) { keepLabel = filter.options[i].textContent; break; }
-      }
-      filter.textContent = "";
-      filter.appendChild(filterOption("All topics", ""));
-      (topics || []).forEach(function (topic) {
-        filter.appendChild(filterOption(topic.name, String(topic.id)));
-      });
-      var hasKeep = Array.prototype.some.call(filter.options, function (o) { return o.value === keep; });
-      if (!hasKeep && keep !== "" && keepLabel) {
-        filter.appendChild(filterOption(keepLabel, keep));
-        hasKeep = true;
-      }
-      if (hasKeep) {
-        filter.value = keep;
-      } else {
-        selectedTopic = "";
-        filter.value = "";
-      }
+      var keep = selectedTopic;
+      var keepOption = topicOptions.find(function (item) { return item.value === keep; });
+      topicOptions = [{ value: "", label: "All topics" }].concat((topics || []).map(function (topic) {
+        return { value: String(topic.id), label: topic.name };
+      }));
+      if (keep && !topicOptions.some(function (item) { return item.value === keep; }) && keepOption) { topicOptions.push(keepOption); }
+      setUISelectItems(filter, topicOptions);
+      if (topicOptions.some(function (item) { return item.value === keep; })) { filter.value = keep; }
+      else { selectedTopic = ""; filter.value = ""; }
     }
     function drawItems() {
       rows.textContent = "";
@@ -1477,8 +1807,9 @@
       }
       loadDetail();
     }
-    filter.addEventListener("change", function () {
-      selectedTopic = filter.value;
+    filter.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      selectedTopic = String(event.detail.value || "");
       status.setAttribute("role", "status");
       fetchList(true);
     });
@@ -1498,38 +1829,45 @@
   function projectView(pg) {
     page.className = "";
     page.textContent = "";
-    var tabs = el("div", "tabs"), content = el("div", "project-content");
-    tabs.setAttribute("role", "tablist");
-    var active = "files", mounted = {};
+    var tabs = el("ui-tabs", "project-tabs");
+    var list = el("ui-tabs-list", "tabs");
+    var content = el("div", "project-content");
+    var active = "files", mounted = {}, panels = {};
     function show(which) {
       active = which;
-      tabs.querySelectorAll("button").forEach(function (b) {
-        var on = b.getAttribute("data-view") === which;
-        b.classList.toggle("on", on);
-        b.setAttribute("aria-selected", on ? "true" : "false");
-      });
-      Object.keys(mounted).forEach(function (k) { mounted[k].hidden = k !== which; });
+      if (tabs.value !== which) { tabs.value = which; }
+      Object.keys(mounted).forEach(function (key) { mounted[key].hidden = key !== which; });
       if (!mounted[which]) {
         var pane = el("div", "view-pane");
         pane.hidden = which !== active;
         mounted[which] = pane;
-        content.appendChild(pane);
+        panels[which].appendChild(pane);
         if (which === "files") { fileBrowser(pg.title || "Project", pane); }
         else if (which === "changes") { changesView(pane); }
         else { configPage(pane); }
       }
       setBack(viewBack.get(mounted[which]));
     }
-    [{key:"files",label:"Files"},{key:"changes",label:"Changes"},{key:"config",label:"Config"}].forEach(function (v) {
-      var b = el("button", "", v.label);
-      b.type = "button";
-      b.setAttribute("role", "tab");
-      b.setAttribute("data-view", v.key);
-      b.addEventListener("click", function () { show(v.key); });
-      tabs.appendChild(b);
+    tabs.addEventListener("valuechange", function (event) {
+      if (event.detail.value) { show(event.detail.value); }
     });
+    [{key:"files",label:"Files"},{key:"changes",label:"Changes"},{key:"config",label:"Config"}].forEach(function (v) {
+      var tab = el("ui-tabs-tab", "");
+      tab.setAttribute("value", v.key);
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = v.label;
+      tab.appendChild(button);
+      list.appendChild(tab);
+      var panel = el("ui-tabs-panel", "");
+      panel.setAttribute("value", v.key);
+      panels[v.key] = panel;
+      content.appendChild(panel);
+    });
+    tabs.setAttribute("default-value", "files");
+    tabs.appendChild(list);
+    tabs.appendChild(content);
     page.appendChild(tabs);
-    page.appendChild(content);
     show("files");
   }
 
@@ -1610,7 +1948,7 @@
     Object.keys(acts).forEach(function (k) { if (acts[k].target === target) { delete acts[k]; } });
   }
   function actKey(a) {
-    return [a.op, a.pane || "", a.thread || "", a.agent || "", a.path || "", a.name || "", a.kind || "", a.on ? "1" : "0"].join("|");
+    return [a.op, a.pane || "", a.thread || "", a.conv || "", a.done_at || "", a.agent || "", a.path || "", a.name || "", a.kind || "", a.on ? "1" : "0"].join("|");
   }
 
   // post runs one action. The buttons in lock stay off while it runs.
@@ -1721,29 +2059,42 @@
     var boardRejected = Object.create(null);
 
     // --- the sticky head: paused banner, tabs, state filters ---
+    var panelTabs = el("ui-tabs", "control-tabs");
+    panelTabs.setAttribute("default-value", tab);
     var head = el("div", "ctl-head");
     var banner = el("div", "banner", "⏸ Typing is paused. Send /unpause in the chat to allow it again.");
     banner.hidden = true;
     banner.setAttribute("role", "status");
-    var seg = el("div", "segc");
-    seg.setAttribute("role", "tablist");
+    var seg = el("ui-tabs-list", "segc");
     seg.setAttribute("aria-label", "Panel");
-    var tabAgents = button("Agents", "", "");
-    var tabTopics = button("Topics", "", "");
-    var tabBoard = button("Board", "", "");
-    var tabNew = button("New agent", "", "");
-    var tabAutomations = button("Automations", "", "");
+    var tabAgents = document.createElement("button"); tabAgents.type = "button"; tabAgents.textContent = "Agents";
+    var tabTopics = document.createElement("button"); tabTopics.type = "button"; tabTopics.textContent = "Topics";
+    var tabBoard = document.createElement("button"); tabBoard.type = "button"; tabBoard.textContent = "Board";
+    var tabNew = document.createElement("button"); tabNew.type = "button"; tabNew.textContent = "New agent";
+    var tabAutomations = document.createElement("button"); tabAutomations.type = "button"; tabAutomations.textContent = "Automations";
     var count = el("span", "cnt", "");
     var tcount = el("span", "cnt", "");
     tabAgents.appendChild(count);
     tabTopics.appendChild(tcount);
-    [tabAgents, tabTopics, tabBoard, tabNew, tabAutomations].forEach(function (b) { b.setAttribute("role", "tab"); seg.appendChild(b); });
-    var chipsRow = el("div", "schips");
-    chipsRow.setAttribute("role", "group");
+    [[tabAgents, "agents"], [tabTopics, "topics"], [tabBoard, "board"], [tabNew, "new"], [tabAutomations, "automations"]].forEach(function (entry) {
+      var item = el("ui-tabs-tab", "");
+      item.setAttribute("value", entry[1]);
+      item.appendChild(entry[0]);
+      seg.appendChild(item);
+    });
+    var chipsRow = el("ui-toggle-group", "schips");
+    chipsRow.setAttribute("multiple", "");
     chipsRow.setAttribute("aria-label", "Filter by state");
     head.appendChild(banner);
     head.appendChild(seg);
     head.appendChild(chipsRow);
+    chipsRow.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      filters = {};
+      (event.detail.value || []).forEach(function (value) { filters[value] = true; });
+      hap("light");
+      drawAgents();
+    });
     header.appendChild(head);
 
     var errBar = el("div", "errbar", "");
@@ -1758,18 +2109,22 @@
     var automationView = el("section", "view-automations");
     automationView.setAttribute("aria-label", "Automations");
     page.appendChild(errBar);
-    page.appendChild(agentsView);
-    page.appendChild(topicsView);
-    page.appendChild(boardView);
-    page.appendChild(newView);
-    page.appendChild(automationView);
+    [["agents", agentsView], ["topics", topicsView], ["board", boardView], ["new", newView], ["automations", automationView]].forEach(function (entry) {
+      var panel = el("ui-tabs-panel", "");
+      panel.setAttribute("value", entry[0]);
+      panel.appendChild(entry[1]);
+      page.appendChild(panel);
+    });
+    var shell = document.getElementById("app-shell");
+    shell.insertBefore(panelTabs, header);
+    panelTabs.appendChild(header);
+    panelTabs.appendChild(page);
 
     // --- the Automations tab: explicit owner review, no background scripts ---
     var autoHead = el("div", "auto-head");
     autoHead.appendChild(el("h2", "auto-title", "Automations"));
     autoHead.appendChild(el("p", "auto-intro", "Review and manage durable reminders and Pi jobs. Drafts never run until you approve them."));
-    var autoFilter = el("div", "auto-filter");
-    autoFilter.setAttribute("role", "group");
+    var autoFilter = el("ui-toggle-group", "auto-filter");
     autoFilter.setAttribute("aria-label", "Filter automations");
     var autoForm = el("section", "auto-form");
     autoForm.setAttribute("aria-label", "Create or edit an automation");
@@ -1778,16 +2133,19 @@
     var autoName = el("input", "txt");
     autoName.type = "text"; autoName.maxLength = 120; autoName.autocomplete = "off";
     autoName.setAttribute("aria-label", "Automation name");
-    var autoAction = el("select", "sel");
-    [["reminder", "Reminder (no model call)"], ["pi", "Pi task (text-only, no tools)"]].forEach(function (x) {
-      var o = el("option", "", x[1]); o.value = x[0]; autoAction.appendChild(o);
-    });
-    var autoOrigin = el("select", "sel");
-    autoOrigin.setAttribute("aria-label", "Exact origin conversation");
-    var autoTrigger = el("select", "sel");
-    [["once", "One time"], ["interval", "Every N minutes"], ["weekdays", "Weekdays at a clock time"], ["event", "File ready event"]].forEach(function (x) {
-      var o = el("option", "", x[1]); o.value = x[0]; autoTrigger.appendChild(o);
-    });
+    var autoAction = uiSelect("sel", "", "Choose an action", [
+      { value: "reminder", label: "Reminder (no model call)" },
+      { value: "pi", label: "Pi task (text-only, no tools)" }
+    ]);
+    var autoOrigin = uiSelect("sel", "", "Choose a linked conversation", []);
+    var autoTrigger = uiSelect("sel", "", "Choose a trigger", [
+      { value: "once", label: "One time" },
+      { value: "interval", label: "Every N minutes" },
+      { value: "weekdays", label: "Weekdays at a clock time" },
+      { value: "event", label: "File ready event" }
+    ]);
+    autoAction.value = "reminder";
+    autoTrigger.value = "once";
     var autoAt = el("input", "txt"); autoAt.type = "datetime-local";
     var autoMinutes = el("input", "txt"); autoMinutes.type = "number"; autoMinutes.min = "1"; autoMinutes.max = "10080"; autoMinutes.value = "60";
     var autoPollMinutes = el("input", "txt"); autoPollMinutes.type = "number"; autoPollMinutes.min = "5"; autoPollMinutes.max = "1440"; autoPollMinutes.value = "5";
@@ -1802,9 +2160,7 @@
     autoText.setAttribute("aria-label", "Reminder text or Pi prompt");
     var autoOnceField, autoIntervalField, autoWeekField, autoEventField, autoExpiryField;
     function autoField(label, input) {
-      var l = el("label", "auto-field", label);
-      l.appendChild(input);
-      return l;
+      return uiField(label, input, "auto-field");
     }
     autoForm.appendChild(autoFormTitle);
     autoForm.appendChild(autoFormNote);
@@ -1848,13 +2204,10 @@
       return d && !isNaN(d.getTime()) ? d.toLocaleString() : "not set";
     }
     function autoSetOptions(select, rows, selected, placeholder) {
-      select.textContent = "";
-      var first = el("option", "", placeholder); first.value = ""; select.appendChild(first);
-      rows.forEach(function (row) {
-        var opt = el("option", "", row.label); opt.value = row.value; select.appendChild(opt);
-      });
-      if (selected && Array.prototype.some.call(select.options, function (o) { return o.value === selected; })) { select.value = selected; }
-      else if (select.options.length > 1) { select.selectedIndex = 1; }
+      select.setAttribute("placeholder", placeholder);
+      setUISelectItems(select, rows.map(function (row) { return { value: row.value, label: row.label }; }));
+      var exists = rows.some(function (row) { return row.value === selected; });
+      select.value = exists ? selected : rows.length ? rows[0].value : null;
     }
     function autoOriginKey(thread, conv, runtime) { return String(thread) + ":" + String(conv) + ":" + runtime; }
     function autoFillOrigins(preferred) {
@@ -1890,8 +2243,14 @@
       if (kind === "event" && autoAction.value !== "pi") { autoAction.value = "pi"; autoFillOrigins(); }
       autoAtLabel.textContent = kind === "interval" ? "First run (your local time)" : "Run at (your local time)";
     }
-    autoAction.addEventListener("change", function () { autoFillOrigins(); autoUpdateFields(); });
-    autoTrigger.addEventListener("change", autoUpdateFields);
+    autoAction.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      autoFillOrigins(); autoUpdateFields();
+    });
+    autoTrigger.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      autoUpdateFields();
+    });
     autoSave.addEventListener("click", function () {
       var picked = autoOrigin.value.split(":");
       if (picked.length !== 3 || !picked[0] || !picked[1] || !picked[2]) { toast({ ok: false, message: "Choose an exact origin conversation." }); return; }
@@ -1977,12 +2336,22 @@
     function autoFilterList() {
       autoFilter.textContent = "";
       [["all", "All"], ["draft", "Needs review"], ["active", "Active"], ["paused", "Paused"], ["finished", "Finished"]].forEach(function (x) {
-        var b = button(x[1], "chip" + (autoFilterValue === x[0] ? " on" : ""));
-        b.setAttribute("aria-pressed", autoFilterValue === x[0] ? "true" : "false");
-        b.addEventListener("click", function () { autoFilterValue = x[0]; autoFilterList(); drawAutomations(); });
-        autoFilter.appendChild(b);
+        var toggle = el("ui-toggle", "");
+        toggle.setAttribute("value", x[0]);
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip";
+        b.textContent = x[1];
+        toggle.appendChild(b);
+        autoFilter.appendChild(toggle);
       });
+      autoFilter.value = [autoFilterValue];
     }
+    autoFilter.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      autoFilterValue = event.detail.value && event.detail.value.length ? event.detail.value[0] : "all";
+      drawAutomations();
+    });
     autoFilterList();
     function autoRunSummary(run) {
       if (!run) { return "No runs yet."; }
@@ -2073,14 +2442,13 @@
     search.placeholder = "Search name, folder or agent";
     search.setAttribute("aria-label", "Search agents");
     search.autocomplete = "off";
-    var reload = button("↻", "ibtn", "Refresh now");
-    var groupSel = el("select", "sel");
-    groupSel.setAttribute("aria-label", "Group agents");
-    [["none", "No grouping"], ["state", "Group by state"], ["folder", "Group by folder"], ["session", "Group by Rex session"]].forEach(function (o) {
-      var op = el("option", "", o[1]);
-      op.value = o[0];
-      groupSel.appendChild(op);
-    });
+    var reload = button("Refresh", "btn small", "Refresh now");
+    var groupSel = uiSelect("sel", "Group agents", "Group agents", [
+      { value: "none", label: "No grouping" },
+      { value: "state", label: "Group by state" },
+      { value: "folder", label: "Group by folder" },
+      { value: "session", label: "Group by Rex session" }
+    ]);
     groupSel.value = group;
     var expandAll = button("Expand all", "chip");
     expandAll.hidden = true;
@@ -2102,7 +2470,12 @@
 
     search.addEventListener("input", function () { query = search.value.trim().toLowerCase(); drawAgents(); });
     reload.addEventListener("click", function () { hap("light"); refresh(); });
-    groupSel.addEventListener("change", function () { group = groupSel.value; save("rex-tg.panel.group", group === "none" ? null : group); drawAgents(); });
+    groupSel.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      group = String(event.detail.value || "none");
+      save("rex-tg.panel.group", group === "none" ? null : group);
+      drawAgents();
+    });
     expandAll.addEventListener("click", function () {
       hap("light");
       var shown = visible();
@@ -2135,7 +2508,7 @@
     });
     boardHeading.appendChild(boardBrowser);
     boardHead.appendChild(boardHeading);
-    boardHead.appendChild(el("p", "board-subtitle", "Inspect a linked session or send a prompt to that exact conversation. Live state refreshes every five seconds."));
+    boardHead.appendChild(el("p", "board-subtitle", "Open a linked conversation or send a prompt. Waiting needs your input. Done moves to Idle when you open Annotate."));
     var boardFilterField = el("ui-field", "board-filter-field");
     var boardFilterLabel = el("ui-field-label", "board-filter-label", "Filter by status");
     var boardFilterRoot = el("ui-radio-group", "board-filter");
@@ -2173,6 +2546,7 @@
     boardPromptBackdrop.hidden = true;
     var boardPromptContent = el("ui-dialog-content", "board-prompt-content");
     boardPromptContent.setAttribute("initial-focus", "#board-prompt-text");
+    boardPromptContent.setAttribute("keep-mounted", "");
     boardPromptContent.hidden = true;
     boardPromptContent.appendChild(el("ui-dialog-title", "board-prompt-title", "Send a prompt"));
     boardPromptContent.appendChild(el("ui-dialog-description", "board-prompt-description", "This message goes to the exact topic and conversation linked to this session."));
@@ -2185,7 +2559,7 @@
     boardPromptControl.setAttribute("auto-resize", "");
     boardPromptControl.setAttribute("submit-shortcut", "mod+enter");
     var boardPromptText = el("textarea", "board-prompt-text");
-    boardPromptText.id = "board-prompt-text";
+    controlElement(boardPromptText).id = "board-prompt-text";
     boardPromptText.rows = 6;
     boardPromptText.maxLength = 16000;
     boardPromptText.placeholder = "What should the agent do?";
@@ -2200,6 +2574,7 @@
     boardPromptForm.appendChild(boardPromptStatus);
     var boardPromptActions = el("div", "board-prompt-actions");
     var boardPromptSend = button("Send prompt", "btn primary");
+    boardPromptSend.setAttribute("data-agent-confirm", "Sends this prompt to the exact linked session.");
     boardPromptSend.type = "submit";
     var boardPromptClose = el("ui-dialog-close", "board-prompt-close");
     var boardPromptCancel = button("Cancel", "btn");
@@ -2216,12 +2591,10 @@
     var boardFilterOptions = [
       { value: "all", label: "All" },
       { value: "working", label: "Working" },
-      { value: "blocked", label: "Blocked" },
+      { value: "waiting", label: "Waiting" },
       { value: "idle", label: "Idle" },
       { value: "done", label: "Done" },
-      { value: "error", label: "Error" },
-      { value: "unknown", label: "Unknown" },
-      { value: "empty", label: "No state" }
+      { value: "attention", label: "Needs attention" }
     ];
     if (!boardFilterOptions.some(function (option) { return option.value === boardFilter; })) { boardFilter = "all"; }
     boardFilterRoot.setAttribute("default-value", boardFilter);
@@ -2244,12 +2617,11 @@
         drawBoard();
       }
     });
-    var boardGroupOrder = ["working", "blocked", "idle", "done", "error", "unknown", "empty"];
+    var boardGroupOrder = ["working", "waiting", "idle", "done", "attention"];
     var boardGroupLabel = {
-      working: "Working", blocked: "Blocked", idle: "Idle", done: "Done", error: "Error",
-      unknown: "Unknown", empty: "State unavailable"
+      working: "Working", waiting: "Waiting", idle: "Idle", done: "Done", attention: "Needs attention"
     };
-    var boardStateValues = ["working", "blocked", "idle", "done", "error"];
+    var boardStateValues = ["working", "blocked", "idle", "done"];
     function setBoardNotice(message) {
       boardNoticeText = message || "";
       boardNotice.textContent = boardNoticeText;
@@ -2280,13 +2652,17 @@
     }
     function boardStatus(agent) {
       var raw = typeof agent.rexState === "string" ? agent.rexState : "";
-      if (raw === "") { return "empty"; }
-      return boardStateValues.indexOf(raw) >= 0 ? raw : "unknown";
+      if (raw === "blocked") { return "waiting"; }
+      if (raw === "done" && agent.doneSeen === true) { return "idle"; }
+      return boardStateValues.indexOf(raw) >= 0 ? raw : "attention";
     }
     function boardStatusText(agent) {
       var raw = typeof agent.rexState === "string" ? agent.rexState : "";
+      if (raw === "blocked") { return "Waiting"; }
+      if (raw === "done" && agent.doneSeen === true) { return "Idle"; }
       if (raw === "") { return "State unavailable"; }
       if (raw === "unknown") { return "Unknown"; }
+      if (raw === "error") { return "Error"; }
       if (boardStateValues.indexOf(raw) >= 0) { return raw.charAt(0).toUpperCase() + raw.slice(1); }
       return "Unrecognized: " + raw;
     }
@@ -2298,7 +2674,7 @@
     }
     function boardCard(agent, pair) {
       var status = boardStatus(agent), titleText = boardTitle(agent);
-      var signature = JSON.stringify([pair.thread, pair.conv, titleText, agent.title, agent.agent, agent.folder, agent.rexState]);
+      var signature = JSON.stringify([pair.thread, pair.conv, titleText, agent.title, agent.agent, agent.folder, agent.rexState, status, agent.doneAt, agent.doneSeen]);
       var old = boardCards[pair.key];
       if (old && old.el.getAttribute("aria-busy") === "true") {
         if (!pendingBoardReturn()) { return old.el; }
@@ -2326,6 +2702,7 @@
       var annotate = button("Annotate", "btn small");
       annotate.type = "button";
       annotate.setAttribute("data-board-pair", pair.key);
+      annotate.setAttribute("aria-label", "Open Annotate for " + titleText);
       annotate.disabled = !!boardRejected[pair.key];
       annotate.addEventListener("click", function () { launchBoardCard(agent, pair, card); });
       var prompt = button("Prompt", "btn small primary");
@@ -2343,7 +2720,10 @@
     function drawBoard() {
       if (!state) { return; }
       var focusPair = "";
-      if (boardView.contains(document.activeElement)) { focusPair = document.activeElement.getAttribute("data-board-pair") || ""; }
+      if (boardView.contains(document.activeElement)) {
+        var focusedPair = document.activeElement.closest("[data-board-pair]");
+        focusPair = focusedPair ? focusedPair.getAttribute("data-board-pair") || "" : "";
+      }
       var linked = boardAgents();
       var seen = Object.create(null), groups = Object.create(null);
       boardGroupOrder.forEach(function (key) { groups[key] = []; });
@@ -2396,10 +2776,10 @@
       if (localBrowserMode) { query.set("local", "1"); }
       return location.pathname + "?" + query.toString() + (localBrowserMode ? "" : location.hash);
     }
-    function saveBoardReturn(pair) {
+    function saveBoardReturn(pair, notice) {
       try {
         sessionStorage.setItem("rex-tg.panel.board-return", JSON.stringify({
-          thread: pair.thread, conv: pair.conv, pair: pair.key, scrollY: window.scrollY, url: boardReturnURL()
+          thread: pair.thread, conv: pair.conv, pair: pair.key, scrollY: window.scrollY, url: boardReturnURL(), notice: notice || ""
         }));
       } catch (e) { /* browser history still returns to the Board */ }
     }
@@ -2408,6 +2788,7 @@
       var record = pendingBoardReturn();
       if (!record) { return; }
       try { sessionStorage.removeItem("rex-tg.panel.board-return"); } catch (e2) { /* restored on this render only */ }
+      if (record.notice) { setBoardNotice(record.notice); }
       var pair = boardPair({ topic: { thread: record.thread, conv: record.conv } });
       var y = typeof record.scrollY === "number" && isFinite(record.scrollY) ? Math.max(0, record.scrollY) : 0;
       window.requestAnimationFrame(function () {
@@ -2424,11 +2805,20 @@
       if (boardRejected[pair.key] || card.getAttribute("aria-busy") === "true") { return; }
       card.setAttribute("aria-busy", "true");
       Array.prototype.forEach.call(card.querySelectorAll("button"), function (b) { b.disabled = true; });
+      var boardSeenNotice = "";
       api("api/launch?go=annotate&t=" + encodeURIComponent(pair.thread) + "&conv=" + encodeURIComponent(pair.conv))
         .then(function (result) {
           if (!result.page) { throw new Error("No Annotate page was returned."); }
+          if (agent.rexState !== "done" || agent.doneSeen === true || !agent.doneAt) { return result; }
+          return post({ op: "board_seen", thread: Number(pair.thread), conv: Number(pair.conv), done_at: agent.doneAt }, card)
+            .then(function (marked) {
+              if (!marked.ok) { boardSeenNotice = "Annotate opened, but rex-tg could not mark this Done item as opened. Refresh the Board if it still appears under Done."; }
+              return result;
+            });
+        })
+        .then(function (result) {
           setBoardNotice("");
-          saveBoardReturn(pair);
+          saveBoardReturn(pair, boardSeenNotice);
           location.href = appURL({ p: result.page, from: "board" });
         })
         .catch(function (e) {
@@ -2671,10 +3061,11 @@
 
     // --- tabs and the Telegram buttons ---
     var tabBtns = [[tabAgents, "agents"], [tabTopics, "topics"], [tabBoard, "board"], [tabNew, "new"], [tabAutomations, "automations"]];
-    function setTab(t) {
+    function setTab(t, fromTabs) {
       if (t !== tab) { scrollAt[tab] = window.scrollY; }
       var changed = t !== tab;
       tab = t;
+      if (!fromTabs && panelTabs.value !== t) { panelTabs.value = t; }
       save("rex-tg.panel.tab", t === "agents" ? null : t);
       agentsView.hidden = t !== "agents";
       topicsView.hidden = t !== "topics";
@@ -2683,26 +3074,15 @@
       newView.hidden = t !== "new";
       automationView.hidden = t !== "automations";
       chipsRow.hidden = t !== "agents" || !state || !state.agents.length;
-      tabBtns.forEach(function (p) {
-        p[0].setAttribute("aria-selected", p[1] === t ? "true" : "false");
-        p[0].className = p[1] === t ? "on" : "";
-        p[0].tabIndex = p[1] === t ? 0 : -1;
-      });
       if (t === "new" && newPanel) { newPanel.shown(); }
       if (t === "automations") { drawAutomations(); }
       document.body.classList.toggle("on-new", t === "new");
       syncBack();
       if (changed) { window.scrollTo(0, scrollAt[t] || 0); }
     }
-    tabBtns.forEach(function (p) { p[0].addEventListener("click", function () { hap("light"); setTab(p[1]); }); });
-    seg.addEventListener("keydown", function (e) {
-      var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-      if (!d) { return; }
-      var i = 0;
-      tabBtns.forEach(function (p, k) { if (p[1] === tab) { i = k; } });
-      var n = tabBtns[(i + d + tabBtns.length) % tabBtns.length];
-      setTab(n[1]);
-      n[0].focus();
+    panelTabs.addEventListener("valuechange", function (event) {
+      var value = event.detail.value;
+      if (value && value !== tab) { hap("light"); setTab(value, true); }
     });
     window.addEventListener("pageshow", function (e) { if (e.persisted) { boardRetryDelay = 5000; refresh(true); } });
 
@@ -2718,43 +3098,36 @@
     // --- sheets ---
     function openSheet(label, build) {
       if (sheet) { sheet.close(); }
-      var prev = document.activeElement;
-      var scrim = el("div", "scrim");
-      var box = el("div", "sheet");
-      box.setAttribute("role", "dialog");
-      box.setAttribute("aria-modal", "true");
-      box.setAttribute("aria-label", label);
-      box.appendChild(el("div", "grip"));
-      var h = el("h3", "stitle", label);
-      box.appendChild(h);
-      scrim.appendChild(box);
-      function onKey(e) {
-        if (e.key === "Escape") { s.close(); return; }
-        if (e.key !== "Tab") { return; }
-        var f = Array.prototype.slice.call(box.querySelectorAll("button:not(:disabled), input, select"));
-        if (!f.length) { return; }
-        var first = f[0], last = f[f.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      var shell = uiDialogShell(label, "sheet");
+      var dialog = shell.dialog, box = shell.content;
+      var closing = false, closed = false;
+      function finish() {
+        if (closed) { return; }
+        closed = true;
+        if (dialog.parentNode) { dialog.parentNode.removeChild(dialog); }
+        document.removeEventListener("keydown", onKey);
+        if (sheet === s) { sheet = null; }
+        syncBack();
       }
+      function onKey(e) {
+        if (e.key !== "Tab" || !shortcut) { return; }
+        if (shortcut(e)) { e.preventDefault(); }
+      }
+      var shortcut = null;
       var s = {
         el: box,
         close: function () {
-          if (!scrim.parentNode) { return; }
-          scrim.parentNode.removeChild(scrim);
-          document.removeEventListener("keydown", onKey);
-          document.body.style.overflow = "";
-          if (sheet === s) { sheet = null; }
-          if (prev && prev.focus) { try { prev.focus(); } catch (e) { /* gone */ } }
-          syncBack();
+          if (closing || closed) { return; }
+          closing = true;
+          dialog.open = false;
         }
       };
-      scrim.addEventListener("click", function (e) { if (e.target === scrim) { s.close(); } });
+      dialog.addEventListener("openchange", function (event) { if (!event.detail.value) { finish(); } });
       document.addEventListener("keydown", onKey);
       build(box, s.close);
-      document.body.appendChild(scrim);
-      document.body.style.overflow = "hidden";
+      document.body.appendChild(dialog);
       sheet = s;
+      dialog.open = true;
       syncBack();
       var first = box.querySelector("input") || box.querySelector("button");
       if (first) { first.focus(); }
@@ -2818,15 +3191,18 @@
       chipsRow.textContent = "";
       kindOrder.forEach(function (k) {
         if (!n[k]) { return; }
-        var on = !!filters[k];
-        var b = button("", "sc k-" + k + (on ? " on" : ""));
+        var toggle = el("ui-toggle", "");
+        toggle.setAttribute("value", k);
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "sc k-" + k;
         b.appendChild(el("i", "dot", ""));
         b.appendChild(document.createTextNode(n[k] + " " + kindName[k]));
-        b.setAttribute("aria-pressed", on ? "true" : "false");
-        b.setAttribute("aria-label", n[k] + " " + kindName[k] + (on ? ", filter on" : ", filter"));
-        b.addEventListener("click", function () { hap("light"); if (filters[k]) { delete filters[k]; } else { filters[k] = true; } drawHead(); drawAgents(); });
-        chipsRow.appendChild(b);
+        b.setAttribute("aria-label", n[k] + " " + kindName[k]);
+        toggle.appendChild(b);
+        chipsRow.appendChild(toggle);
       });
+      chipsRow.value = Object.keys(filters);
       chipsRow.hidden = tab !== "agents" || !state.agents.length;
     }
 
@@ -3093,7 +3469,7 @@
     tsearch.placeholder = "Search topic, folder or agent";
     tsearch.setAttribute("aria-label", "Search topics");
     tsearch.autocomplete = "off";
-    var treload = button("↻", "ibtn", "Refresh now");
+    var treload = button("Refresh", "btn small", "Refresh now");
     var trow1 = el("div", "trow2");
     trow1.appendChild(tsearch);
     trow1.appendChild(treload);
@@ -3263,8 +3639,7 @@
       newView.appendChild(inner);
 
       inner.appendChild(el("h2", "sect", "Agent"));
-      var pickAgent = el("div", "acards");
-      pickAgent.setAttribute("role", "radiogroup");
+      var pickAgent = el("ui-radio-group", "acards");
       pickAgent.setAttribute("aria-label", "Agent");
       inner.appendChild(pickAgent);
 
@@ -3293,11 +3668,15 @@
       fin.placeholder = "Filter folders here";
       fin.setAttribute("aria-label", "Filter the folders here");
       fin.autocomplete = "off";
-      var hid = button("Hidden", "chip", "Show hidden folders");
-      hid.setAttribute("role", "switch");
-      hid.setAttribute("aria-checked", "false");
+      var hidToggle = el("ui-toggle", "");
+      var hid = document.createElement("button");
+      hid.type = "button";
+      hid.className = "chip";
+      hid.textContent = "Hidden";
+      hid.setAttribute("aria-label", "Show hidden folders");
+      hidToggle.appendChild(hid);
       etools.appendChild(fin);
-      etools.appendChild(hid);
+      etools.appendChild(hidToggle);
       var rowsBox = el("div", "frows");
       rowsBox.setAttribute("aria-live", "polite");
       var useBtn = button("Use this folder", "btn wide");
@@ -3311,6 +3690,7 @@
       var why = el("div", "hint");
       var startBar = el("div", "startbar");
       var startBtn = button("", "btn primary");
+      startBtn.setAttribute("data-agent-confirm", "Starts a new agent in Rex.");
       startBar.appendChild(startBtn);
       inner.appendChild(summary);
       inner.appendChild(why);
@@ -3357,16 +3737,23 @@
       function drawAgentPick() {
         pickAgent.textContent = "";
         starters().forEach(function (s) {
-          var on = s.key === agent;
-          var b = button("", "acard" + (on ? " on" : ""));
-          b.setAttribute("role", "radio");
-          b.setAttribute("aria-checked", on ? "true" : "false");
-          b.appendChild(el("span", "an", s.name));
-          b.addEventListener("click", function () { hap("light"); agent = s.key; drawAgentPick(); updateStart(); });
-          pickAgent.appendChild(b);
+          var label = el("label", "acard");
+          var radio = el("ui-radio", "");
+          radio.setAttribute("value", s.key);
+          radio.appendChild(el("ui-radio-indicator", ""));
+          label.appendChild(radio);
+          label.appendChild(el("span", "an", s.name));
+          pickAgent.appendChild(label);
         });
         if (!starters().length) { pickAgent.appendChild(el("div", "muted", "No agents can be started.")); }
+        pickAgent.value = agent || null;
       }
+      pickAgent.addEventListener("valuechange", function (event) {
+        if (event.detail.reason === "imperative") { return; }
+        hap("light");
+        agent = String(event.detail.value || "");
+        updateStart();
+      });
       function pick(f) {
         folder = { path: f.path, shown: f.shown };
         hap("light");
@@ -3405,7 +3792,11 @@
           }
           rlist.appendChild(row);
         });
-        if (!fs.length) { rlist.appendChild(el("div", "tnote", "No recent folders yet. Pick one below.")); }
+        if (!fs.length) {
+          var emptyFolders = el("div", "tnote", "No recent folders yet. Pick one below.");
+          emptyFolders.setAttribute("role", "listitem");
+          rlist.appendChild(emptyFolders);
+        }
         rmore.hidden = fs.length <= 6;
         rmore.textContent = showAllF ? "Show fewer" : "Show all (" + fs.length + ")";
         rmore.setAttribute("aria-expanded", showAllF ? "true" : "false");
@@ -3527,12 +3918,11 @@
       }
 
       fin.addEventListener("input", function () { fq = fin.value.trim(); if (list) { drawRows(list); } });
-      hid.addEventListener("click", function () {
+      hidToggle.addEventListener("pressedchange", function (event) {
+        if (event.detail.reason === "imperative") { return; }
         hap("light");
-        hidden = !hidden;
-        hid.className = "chip" + (hidden ? " on" : "");
-        hid.setAttribute("aria-checked", hidden ? "true" : "false");
-        load(list ? list.path : state.home.path, true);
+        hidden = !!event.detail.value;
+        load(list ? list.path : (state && state.home && state.home.path), true);
       });
       useBtn.addEventListener("click", function () { if (list) { pick(list); } });
 
@@ -3540,7 +3930,7 @@
         canUp: function () { return !!(list && list.parent); },
         up: function () { if (list && list.parent) { load(list.parent); } },
         shown: function () {
-          if (!loaded && state) { loaded = true; load(state.home.path); }
+          if (!loaded && state && state.home && state.home.path) { loaded = true; load(state.home.path); }
           updateStart();
         },
         // update takes a new state: it redraws only what changed, so the form stays as it is
@@ -3548,7 +3938,7 @@
           var s = JSON.stringify([state.starters, state.folders]);
           if (!agent || !starters().some(function (x) { return x.key === agent; })) { agent = starters().length ? starters()[0].key : null; }
           if (s !== sig) { sig = s; drawAgentPick(); drawChips(); }
-          if (tab === "new" && !loaded) { loaded = true; load(state.home.path); }
+          if (tab === "new" && !loaded && state && state.home && state.home.path) { loaded = true; load(state.home.path); }
           updateStart();
         }
       };
@@ -3568,7 +3958,7 @@
     function boardRefreshStatus(message, failed, loading) {
       var hideRetry = !failed && (!loading || boardRetry.hidden);
       // Do not drop keyboard focus when a successful refresh removes Retry.
-      if (hideRetry && document.activeElement === boardRetry) { boardTitleHeading.focus({ preventScroll: true }); }
+      if (hideRetry && document.activeElement === controlElement(boardRetry)) { boardTitleHeading.focus({ preventScroll: true }); }
       boardUpdateText.textContent = message;
       boardUpdate.hidden = !message;
       boardUpdate.classList.toggle("failed", failed);
@@ -3707,46 +4097,41 @@
 
   // sheetUI shows a bottom sheet. build(box, close) fills it; Back closes it.
   function sheetUI(label, build, onClose) {
-    var prev = document.activeElement, shortcut = null;
-    var scrim = el("div", "scrim");
-    var box = el("div", "sheet");
-    box.setAttribute("role", "dialog");
-    box.setAttribute("aria-modal", "true");
-    box.setAttribute("aria-label", label);
-    box.appendChild(el("div", "grip"));
-    box.appendChild(el("h2", "stitle", label));
-    scrim.appendChild(box);
-    var vv = window.visualViewport;
+    var shell = uiDialogShell(label, "sheet");
+    var dialog = shell.dialog, backdrop = shell.backdrop, box = shell.content;
+    var vv = window.visualViewport, shortcut = null, closed = false, closing = false, quietClose = false;
     function fit() {
       if (!vv) { return; }
-      scrim.style.height = vv.height + "px";
-      scrim.style.top = vv.offsetTop + "px";
-      scrim.style.bottom = "auto";
+      backdrop.style.height = vv.height + "px";
+      backdrop.style.top = vv.offsetTop + "px";
+      backdrop.style.bottom = "auto";
       box.style.maxHeight = Math.floor(vv.height * 0.9) + "px";
     }
     function onKey(e) {
-      if (e.key === "Escape") { close(); return; }
       if (!shortcut || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) { return; }
       if (shortcut(e)) { e.preventDefault(); }
     }
-    var closed = false;
-    function close(quiet) {
+    function finish() {
       if (closed) { return; }
       closed = true;
-      if (scrim.parentNode) { scrim.parentNode.removeChild(scrim); }
+      if (dialog.parentNode) { dialog.parentNode.removeChild(dialog); }
       document.removeEventListener("keydown", onKey);
       if (vv) { vv.removeEventListener("resize", fit); vv.removeEventListener("scroll", fit); }
-      document.body.style.overflow = "";
       setBack(null);
-      if (quiet !== true && prev && prev.focus) { try { prev.focus({ preventScroll: true }); } catch (e) { /* gone */ } }
-      if (quiet !== true && onClose) { onClose(); }
+      if (!quietClose && onClose) { onClose(); }
     }
-    scrim.addEventListener("click", function (e) { if (e.target === scrim) { close(); } });
+    function close(quiet) {
+      if (closing || closed) { return; }
+      closing = true;
+      quietClose = quiet === true;
+      dialog.open = false;
+    }
+    dialog.addEventListener("openchange", function (event) { if (!event.detail.value) { finish(); } });
     document.addEventListener("keydown", onKey);
     if (vv) { vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit); fit(); }
     build(box, close, function (handle) { shortcut = handle; });
-    document.body.appendChild(scrim);
-    document.body.style.overflow = "hidden";
+    document.body.appendChild(dialog);
+    dialog.open = true;
     setBack(close);
     return close;
   }
@@ -3976,13 +4361,11 @@
           q.setAttribute("aria-expanded", on ? "true" : "false");
         });
         box.appendChild(q);
-        var lab = el("label", "alabel", "Your note");
         var ta = el("textarea", "atxt");
-        ta.id = "note-text";
-        lab.setAttribute("for", "note-text");
+        var lab = uiField("Your note", ta, "alabel");
         ta.rows = 4;
         ta.value = existing ? existing.note : "";
-        ta.setAttribute("autocapitalize", "sentences");
+        controlElement(ta).setAttribute("autocapitalize", "sentences");
         box.appendChild(lab);
         var quick = el("div", "npresets");
         quick.setAttribute("role", "group");
@@ -4012,7 +4395,6 @@
           quick.appendChild(useExisting);
         }
         box.appendChild(quick);
-        box.appendChild(ta);
         var row = el("div", "srow");
         var sv = button("Save", "btn primary big");
         var del = button("Delete", "btn danger big");
@@ -4092,17 +4474,13 @@
         }
         box.appendChild(listBox);
 
-        var mlab = el("label", "alabel", "Message to the agent (optional)");
-        mlab.setAttribute("for", "note-msg");
         var mta = el("textarea", "atxt");
-        mta.id = "note-msg";
         mta.rows = 3;
         mta.value = msg;
+        var mlab = uiField("Message to the agent (optional)", mta, "alabel");
         box.appendChild(mlab);
-        box.appendChild(mta);
 
-        var seg2 = el("div", "segc stack");
-        seg2.setAttribute("role", "radiogroup");
+        var seg2 = el("ui-radio-group", "segc stack");
         seg2.setAttribute("aria-label", "How to send");
         box.appendChild(seg2);
         var hint = el("p", "shint", "");
@@ -4114,21 +4492,30 @@
         function canSend() { return !!(sorted().length || mta.value.trim()); }
         function sync() {
           go.textContent = busy ? "Sending…" : annotModeButton[mode];
+          if (mode === "send") {
+            go.setAttribute("data-agent-confirm", "Sends these notes to the exact linked conversation.");
+          } else {
+            go.removeAttribute("data-agent-confirm");
+          }
           go.disabled = busy || !canSend();
-          Array.prototype.forEach.call(seg2.children, function (b) {
-            var on = b.getAttribute("data-mode") === mode;
-            b.className = on ? "on" : "";
-            b.setAttribute("aria-checked", on ? "true" : "false");
-          });
+          seg2.value = mode;
           hint.textContent = mode === "send" && !sendPath() ? noSendText() : "";
         }
         (externalAnnotateMode ? ["copy"] : annotModes).forEach(function (m) {
-          var b = el("button", "", annotModeLabel[m]);
-          b.type = "button";
-          b.setAttribute("role", "radio");
-          b.setAttribute("data-mode", m);
-          b.addEventListener("click", function () { hap("light"); mode = m; if (!externalAnnotateMode) { save("rex-tg.annotate.mode", m === "send" ? null : m); } sync(); });
-          seg2.appendChild(b);
+          var option = el("label", "annot-mode");
+          var radio = el("ui-radio", "");
+          radio.setAttribute("value", m);
+          radio.appendChild(el("ui-radio-indicator", ""));
+          option.appendChild(radio);
+          option.appendChild(document.createTextNode(annotModeLabel[m]));
+          seg2.appendChild(option);
+        });
+        seg2.addEventListener("valuechange", function (event) {
+          if (event.detail.reason === "imperative") { return; }
+          hap("light");
+          mode = String(event.detail.value || "copy");
+          if (!externalAnnotateMode) { save("rex-tg.annotate.mode", mode === "send" ? null : mode); }
+          sync();
         });
         mta.addEventListener("input", function () { msg = mta.value; persist(); sync(); });
 
@@ -4283,7 +4670,7 @@
       function done() { toast({ ok: true, message: "Copied. Paste it in the topic." }); }
       // The hidden textarea copies inside the tap (iOS needs that); the
       // clipboard API is the second try.
-      var ta = document.createElement("textarea");
+      var ta = el("textarea", "");
       ta.value = text;
       ta.readOnly = true;
       ta.setAttribute("aria-hidden", "true");
@@ -4640,6 +5027,7 @@
     toolbar.appendChild(add);
     var batch = el("div", "template-batch");
     var sendSelected = button("Send selected (0)", "btn primary");
+    sendSelected.setAttribute("data-agent-confirm", "Sends the selected templates to the exact linked conversation.");
     var uncheckAll = button("Uncheck all", "btn");
     batch.appendChild(sendSelected);
     batch.appendChild(uncheckAll);
@@ -4700,7 +5088,7 @@
       else { selectedIDs.splice(index, 1); }
       hap("light");
       draw();
-      var next = list.querySelector('[data-template-select="' + template.id + '"]');
+      var next = list.querySelector('[data-template-select="' + template.id + '"] button');
       if (next) { next.focus(); }
     }
     function clearTemplateSelection() {
@@ -4759,31 +5147,25 @@
     function editTemplate(existing) {
       hap("light");
       sheetUI(existing ? "Edit template" : "New template", function (box, close) {
-        var nameLabel = el("label", "alabel", "Name");
         var name = el("input", "template-name");
         name.type = "text";
         name.maxLength = 80;
         name.autocomplete = "off";
         name.value = existing ? existing.name : "";
-        nameLabel.htmlFor = "template-name";
-        name.id = "template-name";
-        var textLabel = el("label", "alabel", "Message");
+        var nameField = uiField("Name", name, "alabel");
         var text = el("textarea", "atxt");
-        text.id = "template-text";
         text.rows = 7;
         text.maxLength = 16000;
         text.value = existing ? existing.text : "";
-        textLabel.htmlFor = "template-text";
+        var textField = uiField("Message", text, "alabel");
         var message = el("p", "shint", "This exact text is sent to the agent. Maximum 16,000 bytes.");
         var row = el("div", "srow");
         var saveButton = button("Save template", "btn primary big");
         var cancel = button("Cancel", "btn big");
         row.appendChild(saveButton);
         row.appendChild(cancel);
-        box.appendChild(nameLabel);
-        box.appendChild(name);
-        box.appendChild(textLabel);
-        box.appendChild(text);
+        box.appendChild(nameField);
+        box.appendChild(textField);
         box.appendChild(message);
         box.appendChild(row);
         if (existing) {
@@ -4962,19 +5344,24 @@
         heading.appendChild(title);
         var order = el("div", "template-order");
         var rank = selectionRank(t.id);
-        var selectLabel = rank
-          ? "Uncheck template " + t.name + " (selection order " + rank + ")"
-          : "Select template " + t.name;
-        var select = button("", "btn template-select", selectLabel);
-        select.title = selectLabel;
-        select.setAttribute("data-template-select", t.id);
-        select.setAttribute("aria-pressed", rank ? "true" : "false");
-        select.disabled = sending || reordering || !templatesReady;
+        var selectLabel = "Select template " + t.name;
+        var selectToggle = el("ui-toggle", "");
+        selectToggle.setAttribute("data-template-select", t.id);
+        selectToggle.pressed = !!rank;
+        selectToggle.disabled = sending || reordering || !templatesReady;
+        var select = document.createElement("button");
+        select.type = "button";
+        select.className = "btn template-select";
+        select.title = rank ? selectLabel + " (selection order " + rank + ")" : selectLabel;
+        select.setAttribute("aria-label", selectLabel);
         select.innerHTML = (rank
           ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>'
           : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>') + (rank ? "<span>" + rank + "</span>" : "");
-        select.addEventListener("click", function () { toggleTemplateSelection(t); });
-        order.appendChild(select);
+        selectToggle.appendChild(select);
+        selectToggle.addEventListener("pressedchange", function (event) {
+          if (event.detail.reason !== "imperative") { toggleTemplateSelection(t); }
+        });
+        order.appendChild(selectToggle);
         if (index < sharedCount) {
           [-1, 1].forEach(function (direction) {
             var up = direction < 0;
@@ -4993,6 +5380,7 @@
         var actions = el("div", "template-actions");
         var sendLabel = sending && pending && pending.text === t.text ? "Sending…" : pending && pending.text === t.text ? "Check send" : "Send to agent";
         var send = button(sendLabel, "btn primary");
+        send.setAttribute("data-agent-confirm", "Sends this template to the exact linked conversation.");
         send.disabled = !canSend || sending || reordering;
         if (!canSend) { send.title = "Sending needs your verified Tailscale login."; }
         send.addEventListener("click", function () { sendTemplate(t); });
@@ -5140,26 +5528,20 @@
             search.placeholder = "Filter models";
             search.setAttribute("aria-label", "Filter models");
             search.disabled = !!pending;
-            var select = el("select", "config-input");
-            select.setAttribute("aria-label", "Model");
+            var select = uiSelect("config-input", "Model", "Choose a model", []);
             select.disabled = !!pending;
             function filter() {
               var query = search.value.trim().toLowerCase();
-              select.textContent = "";
-              select.appendChild(el("option", "", "Choose a model"));
-              select.options[0].value = "";
               var visible = models.filter(function (model) { return model.toLowerCase().includes(query); });
-              visible.forEach(function (model) {
-                var option = el("option", "", model);
-                option.value = model;
-                option.selected = model === selected;
-                select.appendChild(option);
-              });
+              setUISelectItems(select, visible.map(function (model) {
+                return { value: model, label: model };
+              }));
               select.value = visible.indexOf(selected) < 0 ? "" : selected;
             }
             search.addEventListener("input", filter);
-            select.addEventListener("change", function () {
-              selected = select.value;
+            select.addEventListener("valuechange", function (event) {
+              if (event.detail.reason === "imperative") { return; }
+              selected = String(event.detail.value || "");
               selectedValues[item.name] = selected;
               syncSaveButton();
             });
@@ -5168,26 +5550,27 @@
             options.appendChild(select);
           }
         } else {
-          var choiceButtons = [];
+          var choiceGroup = el("ui-radio-group", "config-options");
+          choiceGroup.setAttribute("aria-label", item.title);
+          choiceGroup.disabled = !!pending;
           (item.choices || []).forEach(function (value) {
-            var b = button(value, "btn" + (value === selected ? " selected" : ""));
-            b.setAttribute("aria-pressed", value === selected ? "true" : "false");
-            b.disabled = !!pending;
-            b.addEventListener("click", function () {
-              if (pending) { return; }
-              selected = value;
-              selectedValues[item.name] = selected;
-              choiceButtons.forEach(function (choice) {
-                var active = choice.value === selected;
-                choice.classList.toggle("selected", active);
-                choice.setAttribute("aria-pressed", active ? "true" : "false");
-              });
-              syncSaveButton();
-            });
-            b.value = value;
-            choiceButtons.push(b);
-            options.appendChild(b);
+            var label = el("label", "btn");
+            var radio = el("ui-radio", "");
+            radio.setAttribute("value", value);
+            radio.appendChild(el("ui-radio-indicator", ""));
+            label.appendChild(radio);
+            label.appendChild(document.createTextNode(value));
+            choiceGroup.appendChild(label);
           });
+          choiceGroup.value = selected || null;
+          choiceGroup.addEventListener("valuechange", function (event) {
+            if (event.detail.reason === "imperative") { return; }
+            if (pending) { event.preventDefault(); return; }
+            selected = String(event.detail.value || "");
+            selectedValues[item.name] = selected;
+            syncSaveButton();
+          });
+          options.appendChild(choiceGroup);
         }
         if (item.free && item.name !== "model") {
           var input = el("input", "config-input");
@@ -5209,6 +5592,7 @@
         content.appendChild(el("p", "", "This agent has no model or effort settings."));
       } else {
         saveButton = button("Save", "btn primary wide");
+        saveButton.setAttribute("data-agent-confirm", "Changes the agent's model or effort settings.");
         saveButton.disabled = !!pending || dirtyChanges(state).length === 0;
         saveButton.addEventListener("click", function () { submit(false); });
         content.appendChild(saveButton);

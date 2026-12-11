@@ -45,22 +45,24 @@ type ControlState struct {
 
 // ControlAgent is an agent in a Rex pane.
 type ControlAgent struct {
-	Pane     int64         `json:"pane"`              // the pane's id in rex-tg
-	Name     string        `json:"name"`              // the name of its topic, or the one a topic would get
-	Label    string        `json:"label"`             // the pane's own name in Rex ("" for none)
-	Agent    string        `json:"agent"`             // "Claude Code", "pi", "Codex"
-	Emoji    string        `json:"emoji"`             // the state's emoji
-	State    string        `json:"state"`             // "working", "idle", "waiting for you", …
-	RexState string        `json:"rexState"`          // raw Rex state: idle, working, done, blocked, error, or unknown
-	Since    string        `json:"since,omitempty"`   // how long it has been in that state: "3m"
-	Folder   string        `json:"folder,omitempty"`  // its working folder, with ~ for the home folder
-	Title    string        `json:"title,omitempty"`   // the session's title, redacted
-	Session  string        `json:"session,omitempty"` // the Rex session the pane is in
-	Tab      string        `json:"tab,omitempty"`     // the name of the Rex tab the pane is in
-	Block    string        `json:"block"`             // the pane's id in Rex (OpNew's result names it)
-	Ready    bool          `json:"ready"`             // the session is known, so a topic can open
-	Mac      bool          `json:"mac,omitempty"`     // you work in the pane on the Mac
-	Topic    *ControlTopic `json:"topic,omitempty"`   // its topic, when it has one that is not closed
+	Pane     int64         `json:"pane"`               // the pane's id in rex-tg
+	Name     string        `json:"name"`               // the name of its topic, or the one a topic would get
+	Label    string        `json:"label"`              // the pane's own name in Rex ("" for none)
+	Agent    string        `json:"agent"`              // "Claude Code", "pi", "Codex"
+	Emoji    string        `json:"emoji"`              // the state's emoji
+	State    string        `json:"state"`              // "working", "idle", "waiting for you", …
+	RexState string        `json:"rexState"`           // raw Rex state: idle, working, done, blocked, error, or unknown
+	DoneAt   string        `json:"doneAt,omitempty"`   // Rex state timestamp that identifies this Done state
+	DoneSeen bool          `json:"doneSeen,omitempty"` // this exact topic/session was opened in Annotate
+	Since    string        `json:"since,omitempty"`    // how long it has been in that state: "3m"
+	Folder   string        `json:"folder,omitempty"`   // its working folder, with ~ for the home folder
+	Title    string        `json:"title,omitempty"`    // the session's title, redacted
+	Session  string        `json:"session,omitempty"`  // the Rex session the pane is in
+	Tab      string        `json:"tab,omitempty"`      // the name of the Rex tab the pane is in
+	Block    string        `json:"block"`              // the pane's id in Rex (OpNew's result names it)
+	Ready    bool          `json:"ready"`              // the session is known, so a topic can open
+	Mac      bool          `json:"mac,omitempty"`      // you work in the pane on the Mac
+	Topic    *ControlTopic `json:"topic,omitempty"`    // its topic, when it has one that is not closed
 }
 
 // ControlTopic is the topic of an agent.
@@ -131,6 +133,8 @@ const (
 	OpPage   = "page"   // Pane, Kind: a Mini App page of the agent's topic (PageScreen, PageFiles, PageChanges)
 	OpNew    = "new"    // Agent, Path: start an agent in a new Rex tab, like /new
 	OpUnlink = "unlink" // Thread: like /unlink in the topic
+	// OpBoardSeen marks the current exact topic/session as opened after Annotate.
+	OpBoardSeen = "board_seen"
 	// OpNotes: Thread, Text: send the notes of an Annotate or answer page.
 	// Only /api/annotate/send makes it, with the page's own thread.
 	OpNotes = "notes"
@@ -180,6 +184,7 @@ type ControlAction struct {
 	Kind         string                 `json:"kind,omitempty"`    // OpPage: PageScreen, PageFiles, or PageChanges
 	Text         string                 `json:"text,omitempty"`    // OpNotes/OpTemplateMessage: text to send as a chat message
 	Conv         int64                  `json:"conv,omitempty"`    // page-bound action: the page's current agent session
+	DoneAt       string                 `json:"done_at,omitempty"` // OpBoardSeen: Rex timestamp that identifies this Done state
 	Value        string                 `json:"value,omitempty"`   // OpConfig legacy single setting value
 	Changes      []ConfigChange         `json:"changes,omitempty"` // OpConfig: one Save may update model and effort
 	Automation   *automation.Definition `json:"automation,omitempty"`
@@ -261,6 +266,13 @@ func (a ControlAction) Check() error {
 	case OpUnlink:
 		if a.Thread <= 0 {
 			return errors.New("no topic")
+		}
+	case OpBoardSeen:
+		if a.Thread <= 0 || a.Conv <= 0 {
+			return errors.New("no topic or session")
+		}
+		if _, err := time.Parse(time.RFC3339Nano, a.DoneAt); err != nil {
+			return errors.New("no valid Done state")
 		}
 	case OpConfig:
 		if a.Thread <= 0 || a.Conv <= 0 {

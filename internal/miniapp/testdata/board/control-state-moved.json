@@ -4,6 +4,8 @@
   "agents": [
     {
       "title": "Synthetic API cache plan",
+      "name": "Synthetic API cache agent",
+      "pane": "fixture-pane-1",
       "agent": "pi",
       "folder": "/tmp/rex-tg-board-fixture/api",
       "state": "idle",
@@ -16,6 +18,8 @@
     },
     {
       "title": "Synthetic retry handling",
+      "name": "Synthetic retry agent",
+      "pane": "fixture-pane-2",
       "agent": "Claude Code",
       "folder": "/tmp/rex-tg-board-fixture/api",
       "state": "idle",
@@ -28,6 +32,8 @@
     },
     {
       "title": "Synthetic auth checks",
+      "name": "Synthetic auth agent",
+      "pane": "fixture-pane-3",
       "agent": "Codex",
       "folder": "/tmp/rex-tg-board-fixture/auth",
       "state": "waiting for you",
@@ -40,6 +46,8 @@
     },
     {
       "title": "Synthetic docs pass",
+      "name": "Synthetic docs agent",
+      "pane": "fixture-pane-4",
       "agent": "pi",
       "folder": "/tmp/rex-tg-board-fixture/docs",
       "state": "working",
@@ -52,6 +60,8 @@
     },
     {
       "title": "Synthetic done is separate",
+      "name": "Synthetic done agent",
+      "pane": "fixture-pane-5",
       "agent": "Claude Code",
       "folder": "/tmp/rex-tg-board-fixture/done",
       "state": "idle",
@@ -64,6 +74,8 @@
     },
     {
       "title": "Synthetic failing check",
+      "name": "Synthetic failing agent",
+      "pane": "fixture-pane-6",
       "agent": "Codex",
       "folder": "/tmp/rex-tg-board-fixture/error",
       "state": "error",
@@ -76,6 +88,8 @@
     },
     {
       "title": "Synthetic explicit unknown",
+      "name": "Synthetic unknown agent",
+      "pane": "fixture-pane-7",
       "agent": "pi",
       "folder": "/tmp/rex-tg-board-fixture/unknown",
       "state": "unknown",
@@ -88,6 +102,8 @@
     },
     {
       "title": "Synthetic empty state",
+      "name": "Synthetic empty agent",
+      "pane": "fixture-pane-8",
       "agent": "Claude Code",
       "folder": "/tmp/rex-tg-board-fixture/empty",
       "state": "",
@@ -100,6 +116,8 @@
     },
     {
       "title": "Synthetic moving session",
+      "name": "Synthetic moving agent",
+      "pane": "fixture-pane-9",
       "agent": "Codex",
       "folder": "/tmp/rex-tg-board-fixture/moving",
       "state": "done",
@@ -112,6 +130,8 @@
     },
     {
       "title": "Synthetic replacement session",
+      "name": "Synthetic stale agent",
+      "pane": "fixture-pane-10",
       "agent": "pi",
       "folder": "/tmp/rex-tg-board-fixture/stale",
       "state": "idle",
@@ -124,6 +144,8 @@
     },
     {
       "title": "Synthetic unlinked session",
+      "name": "Synthetic unlinked agent",
+      "pane": "fixture-pane-11",
       "agent": "pi",
       "folder": "/tmp/rex-tg-board-fixture/unlinked",
       "state": "working",

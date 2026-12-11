@@ -293,7 +293,7 @@ func TestBookmarkDetailUIConfirmsDeleteAndWiresSafeLinks(t *testing.T) {
 		`api("api/bookmark?id=" + encodeURIComponent(id) + "&bookmark=" + encodeURIComponent(String(bookmarkID)), { op: "delete" })`,
 		`remove.textContent = "Removing…"`,
 		`actionStatus.setAttribute("role", "alert")`,
-		`if (!hasKeep && keep !== "" && keepLabel)`,
+		`keep && !topicOptions.some(function (item) { return item.value === keep; }) && keepOption`,
 		`filter.focus({ preventScroll: true })`,
 		`window.scrollTo(0, y)`,
 		`fetchList(true, "This bookmark was removed elsewhere. Refreshing the list…", "This bookmark was removed elsewhere.")`,

@@ -19,6 +19,8 @@ class FixtureServer(ThreadingHTTPServer):
         self.fail_refresh = False
         self.launch_requests = []
         self.prompt_requests = []
+        self.seen_actions = []
+        self.done_seen = False
         self.slow_next_prompt = False
         self.local_redeems = []
         self.local_session_reads = []
@@ -55,6 +57,13 @@ class Handler(BaseHTTPRequestHandler):
             self.server.status_changed = True
             self.send_json({"changed": True})
             return
+        if path == "/test/state/reset-board":
+            self.server.phase = "initial"
+            self.server.status_changed = False
+            self.server.fail_refresh = False
+            self.server.done_seen = False
+            self.send_json({"reset": True})
+            return
         if path == "/test/state/refresh":
             self.server.fail_refresh = query.get("fail") == ["1"]
             self.send_json({"fail": self.server.fail_refresh})
@@ -67,6 +76,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/test/prompts":
             self.send_json(self.server.prompt_requests)
+            return
+        if path == "/test/seen-actions":
+            self.send_json(self.server.seen_actions)
             return
         if path == "/test/slow-next-prompt":
             self.server.slow_next_prompt = True
@@ -93,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(body, "text/html; charset=utf-8", headers={"Content-Security-Policy": csp, "Cache-Control": "no-store"})
             return
         if path == "/app.js":
-            self.send_bytes((ROOT / "app.js").read_bytes(), "text/javascript; charset=utf-8")
+            self.send_bytes((ROOT / "app.js").read_bytes(), "text/javascript; charset=utf-8", headers={"Cache-Control": "no-store"})
             return
         if path == "/ui-sdk-0.1.0-beta.24.js":
             self.send_bytes((ROOT / "third_party/ui-sdk-0.1.0-beta.24.js.gz").read_bytes(), "text/javascript; charset=utf-8", headers={"Content-Encoding": "gzip", "Cache-Control": "public, max-age=604800, immutable"})
@@ -105,11 +117,75 @@ class Handler(BaseHTTPRequestHandler):
             page_id = query.get("id", [""])[0]
             if page_id == "fixture-control":
                 self.send_json({"kind": "control", "title": "Synthetic Panel"})
+            elif page_id == "fixture-files":
+                self.send_json({"kind": "files", "title": "Synthetic files"})
+            elif page_id == "fixture-changes":
+                self.send_json({"kind": "changes", "title": "Synthetic changes"})
             elif page_id.startswith("fixture-annotate-"):
                 conv = page_id.rsplit("-", 1)[-1]
-                self.send_json({"kind": "annotate", "title": "Synthetic Annotate " + conv, "thread": 9100, "conv": int(conv)})
+                self.send_json({"kind": "annotate", "title": "Synthetic Annotate " + conv, "thread": 9100, "conv": int(conv), "can_send_notes": True})
             else:
                 self.send_json({"error": "Synthetic page not found."}, 404)
+            return
+        if path == "/api/files":
+            page_id = query.get("id", [""])[0]
+            file_path = query.get("path", [""])[0]
+            if page_id != "fixture-files":
+                self.send_json({"error": "Synthetic file page not found."}, 404)
+            elif file_path == "":
+                self.send_json({"entries": [
+                    {"name": "src", "dir": True},
+                    {"name": "README.md", "dir": False, "size": 64},
+                ]})
+            elif file_path == "src":
+                self.send_json({"entries": [
+                    {"name": "empty", "dir": True},
+                    {"name": "main.go", "dir": False, "size": 128},
+                    {"name": "nested", "dir": True},
+                ]})
+            elif file_path == "src/nested":
+                self.send_json({"entries": [
+                    {"name": "deeper", "dir": True},
+                    {"name": "nested.md", "dir": False, "size": 48},
+                ]})
+            elif file_path == "src/nested/deeper":
+                self.send_json({"entries": [
+                    {"name": "deep.txt", "dir": False, "size": 16},
+                ]})
+            elif file_path == "src/empty":
+                self.send_json({"entries": []})
+            elif file_path == "README.md":
+                self.send_json({"html": "<p>Synthetic README contents.</p>"})
+            elif file_path == "src/main.go":
+                self.send_json({"html": "<p>Synthetic main.go contents.</p>"})
+            else:
+                self.send_json({"error": "Synthetic file not found."}, 404)
+            return
+        if path == "/api/changes":
+            page_id = query.get("id", [""])[0]
+            file_path = query.get("path", [""])[0]
+            if page_id != "fixture-changes":
+                self.send_json({"error": "Synthetic changes page not found."}, 404)
+            elif file_path == "src/main.go":
+                self.send_json({"html": '<div class="fdiff"><p>Synthetic diff for src/main.go</p></div>'})
+            elif file_path:
+                self.send_json({"error": "Synthetic change not found."}, 404)
+            else:
+                self.send_json({
+                    "base": "head",
+                    "branch": "synthetic",
+                    "main": "main",
+                    "turn_at": "10:00",
+                    "at": "10:05",
+                    "total": 3,
+                    "added": 4,
+                    "removed": 3,
+                    "files": [
+                        {"path": "README.md", "status": "added", "added": 4, "removed": 0},
+                        {"path": "src/main.go", "status": "modified", "added": 2, "removed": 1},
+                        {"path": "src/old.go", "status": "deleted", "added": 0, "removed": 2},
+                    ],
+                })
             return
         if path == "/api/control":
             if self.headers.get("Cookie"):
@@ -123,6 +199,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.status_changed:
                 state["at"] = "10:10:10"
                 state["agents"][0]["rexState"] = "done"
+            state["agents"][4]["doneSeen"] = self.server.done_seen
             self.send_json(state)
             return
         if path == "/api/launch":
@@ -159,6 +236,16 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(size))
             self.server.local_redeems.append(payload.get("ticket", ""))
             self.send_json({"ok": True}, headers={"Set-Cookie": "rex-tg-local=" + FIXTURE_SESSION + "; Path=/; HttpOnly; SameSite=Strict"})
+            return
+        if request.path == "/api/control/do":
+            size = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(size))
+            self.server.seen_actions.append(payload)
+            if payload.get("op") == "board_seen" and payload.get("thread") == 9105 and payload.get("conv") == 505 and payload.get("done_at") == "2026-05-20T10:10:00Z":
+                self.server.done_seen = True
+                self.send_json({"ok": True, "message": "Marked as opened."})
+            else:
+                self.send_json({"ok": False, "message": "Synthetic Done binding mismatch."}, 409)
             return
         if request.path == "/api/annotate/send":
             size = int(self.headers.get("Content-Length", "0"))
