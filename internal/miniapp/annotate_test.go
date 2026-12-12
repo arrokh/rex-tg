@@ -295,13 +295,11 @@ func TestAnnotate(t *testing.T) {
 func TestAnnotateKeyboardNavigationAndReviewShortcut(t *testing.T) {
 	js, html := string(appJS), string(appHTML)
 	for _, want := range []string{
-		`document.addEventListener("keydown", function (ev) {
-      if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) { return; }`,
 		`var targets = page.querySelectorAll(".ans [data-bk]");`,
 		`var initialFocusPending = true, initialFocusAfterSheet = null;`,
 		`function focusInitialBlock(afterSheet) {`,
 		`var target = page.querySelector(".ans [data-bk]");`,
-		`if (document.querySelector(".scrim")) { return; }`,
+		`if (hasOpenSheet()) { return; }`,
 		`if (afterSheet && !target) { initialFocusAfterSheet = active; return; }`,
 		`var returnedFromSheet = initialFocusAfterSheet && active === initialFocusAfterSheet;`,
 		`if (initialFocusAfterSheet && !returnedFromSheet) { initialFocusAfterSheet = null; }`,
@@ -317,20 +315,25 @@ func TestAnnotateKeyboardNavigationAndReviewShortcut(t *testing.T) {
         wire(page, one);
         refreshBadges();
         focusInitialBlock();`,
-		`var direction = key === "j" ? 1 : key === "k" ? -1 : 0;`,
+		`function answerBlockShortcutEnabled() {`,
+		`shortcutAPI.registerShortcut("j", function () { moveAnswerBlock(1); }, { repeat: true, allowInInput: false, description: "Next answer block", when: answerBlockShortcutEnabled })`,
+		`shortcutAPI.registerShortcut("k", function () { moveAnswerBlock(-1); }, { repeat: true, allowInInput: false, description: "Previous answer block", when: answerBlockShortcutEnabled })`,
+		`var key = ev.key.toLowerCase(), direction = key === "j" ? 1 : key === "k" ? -1 : 0;`,
 		`var index = current ? Array.prototype.indexOf.call(targets, current) : -1;`,
 		`if (index < 0) { index = direction > 0 ? -1 : targets.length; }`,
-		`if (!direction || document.querySelector(".scrim")) { return; }`,
+		`if (!direction || hasOpenSheet()) { return; }`,
 		`next.focus();`,
 		`bar.setAttribute("role", "region");`,
 		`bar.setAttribute("aria-label", "Annotate controls");`,
 		`var navHint = el("span", "anavhint", "J / K move · Enter/Space note");`,
 		`bar.appendChild(navHint);`,
 		`e.setAttribute("aria-keyshortcuts", "j k Enter Space");`,
+		`review.setAttribute("aria-keyshortcuts", shortcutAPI.ariaKeyshortcuts("mod+shift+enter"));`,
 		`review.setAttribute("aria-keyshortcuts", "Meta+Shift+Enter Control+Shift+Enter");`,
+		`shortcutAPI.formatShortcut("mod+shift+enter")`,
+		`shortcutAPI.registerShortcut("mod+shift+enter", openReviewShortcut, {`,
 		`var reviewKeys = el("kbd", "review-keys", "⇧⌘↵");`,
 		`reviewKeys.setAttribute("aria-hidden", "true");`,
-		`if (document.querySelector(".scrim")) { return; }`,
 		`review.click();`,
 	} {
 		if !strings.Contains(js, want) {

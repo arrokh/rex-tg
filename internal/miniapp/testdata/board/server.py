@@ -11,6 +11,45 @@ FIXTURES = Path(__file__).resolve().parent
 FIXTURE_SESSION = "fixture-" + "session"
 
 
+def benchmark_state(server):
+    statuses = ["working", "blocked", "idle", "done", "error", "unknown", ""]
+    runtimes = ["pi", "Claude Code", "Codex"]
+    agents = []
+    for index in range(server.benchmark_sessions):
+        rex_state = statuses[index % len(statuses)]
+        if index == 0 and server.benchmark_moved:
+            rex_state = "blocked"
+        conv = 20000 + index + (50000 if index == 0 and server.benchmark_replaced else 0)
+        agent = {
+            "title": f"Synthetic benchmark task {index + 1}",
+            "name": f"Benchmark agent {index + 1}",
+            "pane": f"benchmark-pane-{index + 1}",
+            "agent": runtimes[index % len(runtimes)],
+            "folder": f"/tmp/rex-tg-board-benchmark/project-{index % 8}",
+            "state": "waiting" if rex_state == "blocked" else rex_state,
+            "rexState": rex_state,
+            "topic": {
+                "thread": 10000 + index,
+                "conv": conv,
+                "name": f"Benchmark topic {index + 1}",
+            },
+        }
+        if rex_state == "done":
+            agent["doneAt"] = "2026-12-09T10:00:00Z"
+            agent["doneSeen"] = False
+        agents.append(agent)
+    return {
+        "at": f"benchmark-{server.control_reads:04d}",
+        "paused": False,
+        "agents": agents,
+        "topics": [],
+        "automations": [],
+        "starters": [],
+        "folders": [],
+        "can_send_prompts": True,
+    }
+
+
 class FixtureServer(ThreadingHTTPServer):
     def __init__(self, address):
         super().__init__(address, Handler)
@@ -24,6 +63,11 @@ class FixtureServer(ThreadingHTTPServer):
         self.slow_next_prompt = False
         self.local_redeems = []
         self.local_session_reads = []
+        self.benchmark_sessions = 0
+        self.benchmark_moved = False
+        self.benchmark_replaced = False
+        self.automation_history = False
+        self.control_reads = 0
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -57,12 +101,73 @@ class Handler(BaseHTTPRequestHandler):
             self.server.status_changed = True
             self.send_json({"changed": True})
             return
+        if path == "/test/state/reset-run":
+            self.server.phase = "initial"
+            self.server.status_changed = False
+            self.server.fail_refresh = False
+            self.server.done_seen = False
+            self.server.slow_next_prompt = False
+            self.server.benchmark_sessions = 0
+            self.server.benchmark_moved = False
+            self.server.benchmark_replaced = False
+            self.server.automation_history = False
+            self.server.control_reads = 0
+            self.server.launch_requests = []
+            self.server.prompt_requests = []
+            self.server.seen_actions = []
+            self.server.local_redeems = []
+            self.server.local_session_reads = []
+            self.send_json({"reset": True})
+            return
         if path == "/test/state/reset-board":
             self.server.phase = "initial"
             self.server.status_changed = False
             self.server.fail_refresh = False
             self.server.done_seen = False
+            self.server.slow_next_prompt = False
+            self.server.benchmark_sessions = 0
+            self.server.benchmark_moved = False
+            self.server.benchmark_replaced = False
+            self.server.automation_history = False
             self.send_json({"reset": True})
+            return
+        if path == "/test/state/benchmark":
+            try:
+                count = int(query.get("n", ["0"])[0])
+            except ValueError:
+                count = 0
+            if count not in (10, 50, 200):
+                self.send_json({"error": "Choose 10, 50 or 200 sessions."}, 400)
+                return
+            self.server.phase = "initial"
+            self.server.status_changed = False
+            self.server.fail_refresh = False
+            self.server.done_seen = False
+            self.server.slow_next_prompt = False
+            self.server.benchmark_sessions = count
+            self.server.automation_history = False
+            self.server.benchmark_moved = False
+            self.server.benchmark_replaced = False
+            self.server.control_reads = 0
+            self.server.launch_requests = []
+            self.server.prompt_requests = []
+            self.server.seen_actions = []
+            self.send_json({"sessions": count})
+            return
+        if path == "/test/state/automation-history":
+            self.server.automation_history = True
+            self.send_json({"enabled": True})
+            return
+        if path == "/test/state/benchmark-move":
+            self.server.benchmark_moved = True
+            self.send_json({"moved": True})
+            return
+        if path == "/test/state/benchmark-replace":
+            self.server.benchmark_replaced = True
+            self.send_json({"replaced": True})
+            return
+        if path == "/test/control-reads":
+            self.send_json({"count": self.server.control_reads})
             return
         if path == "/test/state/refresh":
             self.server.fail_refresh = query.get("fail") == ["1"]
@@ -92,6 +197,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/test/smoke":
             body = (FIXTURES / "smoke.html").read_bytes()
+            self.send_bytes(body, "text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+            return
+        if path == "/test/benchmark":
+            body = (FIXTURES / "benchmark.html").read_bytes()
             self.send_bytes(body, "text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
             return
         if path == "/app":
@@ -188,18 +297,59 @@ class Handler(BaseHTTPRequestHandler):
                 })
             return
         if path == "/api/control":
+            self.server.control_reads += 1
             if self.headers.get("Cookie"):
                 self.server.local_session_reads.append(self.headers["Cookie"])
             if self.server.fail_refresh:
                 self.send_json({"error": "Synthetic refresh failure."}, 503)
                 return
-            filename = "control-state-moved.json" if self.server.phase == "moved" else "control-state.json"
-            state = json.loads((FIXTURES / filename).read_bytes())
+            if self.server.benchmark_sessions:
+                state = benchmark_state(self.server)
+            else:
+                filename = "control-state-moved.json" if self.server.phase == "moved" else "control-state.json"
+                state = json.loads((FIXTURES / filename).read_bytes())
+                if self.server.status_changed:
+                    state["at"] = "10:10:10"
+                    state["agents"][0]["rexState"] = "done"
+                state["agents"][4]["doneSeen"] = self.server.done_seen
+            if self.server.automation_history:
+                automation_id = "fixture-automation-history"
+                state["automations"] = [{
+                    "definition": {
+                        "id": automation_id,
+                        "revision": 1,
+                        "thread": 9101,
+                        "origin": 501,
+                        "runtime": "pi",
+                        "name": "Synthetic run history",
+                        "action": "reminder",
+                        "text": "Synthetic reminder; this fixture has no delivery side effects.",
+                        "trigger": {"kind": "once", "at": "2026-12-13T10:00:00Z"},
+                        "expires": "2026-12-14T10:00:00Z",
+                        "state": "active",
+                        "next": "2026-12-13T10:00:00Z",
+                    },
+                    "lastRun": {
+                        "id": "fixture-run-complete",
+                        "automation": automation_id,
+                        "revision": 1,
+                        "occurrence": "2026-12-11",
+                        "origin": 501,
+                        "state": "succeeded",
+                        "started": "2026-12-11T09:00:00Z",
+                        "result": "Synthetic reminder posted to its exact topic.",
+                    },
+                    "unknownRun": {
+                        "id": "fixture-run-unknown",
+                        "automation": automation_id,
+                        "revision": 1,
+                        "occurrence": "2026-12-12",
+                        "origin": 501,
+                        "state": "unknown",
+                        "started": "2026-12-12T09:00:00Z",
+                    },
+                }]
             state["can_send_prompts"] = True
-            if self.server.status_changed:
-                state["at"] = "10:10:10"
-                state["agents"][0]["rexState"] = "done"
-            state["agents"][4]["doneSeen"] = self.server.done_seen
             self.send_json(state)
             return
         if path == "/api/launch":

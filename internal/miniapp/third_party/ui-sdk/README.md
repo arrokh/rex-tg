@@ -1,6 +1,6 @@
 # UI SDK bundle
 
-The Mini App uses the locally served Web Components from `@ui-sdk/web` and the base layer from `@ui-sdk/core`. The bundle registers Button, Dialog, Field, Input, Radio, Select, Tabs, Textarea, Toggle, and Tree. It also exposes the UI agent factory. It is loaded from the Mini App's own origin; the browser does not fetch UI code from a CDN.
+The Mini App uses the locally served Web Components from `@ui-sdk/web` and the base layer from `@ui-sdk/core`. The bundle registers Alert Dialog, Button, Collapsible, Command, Dialog, Drawer, Field, Input, Progress, Radio, Resizable, Select, Tabs, Textarea, Timeline, Toggle, Toolbar, and Tree. It also exposes the UI agent factory, the confirmation helper, and keyboard shortcut utilities. It is loaded from the Mini App's own origin; the browser does not fetch UI code from a CDN.
 
 ## Provenance
 
@@ -28,6 +28,6 @@ The browser caches the script for a week. After rebuilding, set `?v=` in `../../
 
 The checked-in outputs are:
 
-- JavaScript: 410,836 bytes; SHA-256 `d9af836a1396a250cec29743eee322790421bb104603e66e51c37bf099b8f818`
-- Gzip JavaScript: 143,926 bytes; SHA-256 `e23db5e409aa7c0ecb49c30e6b1720fe4534f24da276b06daa00bb162fe27f74`
+- JavaScript: 509,453 bytes; SHA-256 `31cdaaf3e6deef131658040b46ceef6de5a0421eec2c4bc026030e44b5dd9d16`
+- Gzip JavaScript: 177,766 bytes; SHA-256 `a100117fc4afd0e680192a3b5d16066137128ff8597dc8008265b38cea88db88`
 - CSS: 283 bytes; SHA-256 `07f911e846b73d689e7822f2a7751d4c15403b7471ff0929d6c2bedeb1bdae81`
