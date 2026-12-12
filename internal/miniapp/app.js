@@ -7,6 +7,31 @@
 (function () {
   var tg = window.Telegram && window.Telegram.WebApp;
   if (tg) { tg.ready(); tg.expand(); }
+  function askUIAgent(message, signal) {
+    return new Promise(function (resolve) {
+      var settled = false;
+      function finish(ok) {
+        if (settled) { return; }
+        settled = true;
+        resolve(ok === true);
+      }
+      if (signal) {
+        if (signal.aborted) { finish(false); return; }
+        signal.addEventListener("abort", function () { finish(false); }, { once: true });
+      }
+      if (tg && typeof tg.showConfirm === "function") {
+        try { tg.showConfirm(message, finish); return; } catch (e) { /* use the browser confirmation */ }
+      }
+      finish(window.confirm(message));
+    });
+  }
+  if (typeof window.rexTgCreateUIAgent === "function") {
+    window.rexTgUIAgent = window.rexTgCreateUIAgent({
+      allow: function (step, context) {
+        return step.confirm ? askUIAgent(step.confirm, context.signal) : true;
+      }
+    });
+  }
   function updateSafeArea() {
     if (!tg) { return; }
     try {
@@ -51,7 +76,7 @@
   document.getElementById("reset").addEventListener("click", function () { setScale(1); });
   setScale(parseFloat(load("rex-tg.scale")) || 1);
 
-  // Telegram's own scheme, which the page follows until ☀/🌙 is tapped.
+  // Follow Telegram's scheme in a Mini App, or the system preference in a browser.
   function telegramDark() {
     if (tg && tg.colorScheme) { return tg.colorScheme === "dark"; }
     return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -60,20 +85,44 @@
     var t = root.getAttribute("data-theme");
     return t ? t === "dark" : telegramDark();
   }
+  function backgroundIsDark() {
+    var color = getComputedStyle(root).getPropertyValue("--bg").trim();
+    var hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
+    var channels;
+    if (hex) {
+      var value = hex[1];
+      channels = value.length === 3
+        ? value.split("").map(function (part) { return parseInt(part + part, 16); })
+        : [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)];
+    } else {
+      var rgb = color.match(/[0-9.]+/g);
+      if (!rgb || rgb.length < 3) { return isDark(); }
+      channels = rgb.slice(0, 3).map(Number);
+    }
+    var linear = channels.map(function (channel) {
+      var normalized = channel / 255;
+      return normalized <= 0.04045 ? normalized / 12.92 : Math.pow((normalized + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2] < 0.35;
+  }
   var themeButton = document.getElementById("theme");
   // The button shows what a tap gives: the sun in the dark, the moon in the light.
   var sunIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg>';
   var moonIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5 8.5 8.5 0 1 0 20.5 14.6z"/></svg>';
   function setTheme(t) {
-    if (t === "dark" || t === "light") { root.setAttribute("data-theme", t); } else { t = null; root.removeAttribute("data-theme"); }
-    save("rex-tg.theme", t);
+    var storedTheme = t === "dark" || t === "light" ? t : null;
+    if (storedTheme) { root.setAttribute("data-theme", storedTheme); }
+    else if (tg && tg.colorScheme) { root.removeAttribute("data-theme"); }
+    else { root.setAttribute("data-theme", telegramDark() ? "dark" : "light"); }
+    root.setAttribute("data-effective-theme", backgroundIsDark() ? "dark" : "light");
+    save("rex-tg.theme", storedTheme);
     themeButton.innerHTML = isDark() ? sunIcon : moonIcon; // constant icons
     themeButton.setAttribute("aria-label", isDark() ? "Light theme" : "Dark theme");
     if (tg && tg.setHeaderColor) {
       try {
         var bg = getComputedStyle(root).getPropertyValue("--bg").trim();
-        tg.setHeaderColor(t ? bg : "bg_color");
-        if (tg.setBackgroundColor) { tg.setBackgroundColor(t ? bg : "bg_color"); }
+        tg.setHeaderColor(storedTheme ? bg : "bg_color");
+        if (tg.setBackgroundColor) { tg.setBackgroundColor(storedTheme ? bg : "bg_color"); }
       } catch (e) { /* an older Telegram: only the page changes */ }
     }
     refreshMermaidTheme(page);
@@ -85,6 +134,12 @@
   });
   if (tg && tg.onEvent) { tg.onEvent("themeChanged", function () { setTheme(root.getAttribute("data-theme")); }); }
   setTheme(load("rex-tg.theme"));
+  var systemColorScheme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+  if (systemColorScheme && !(tg && tg.colorScheme)) {
+    var followSystemTheme = function () { if (!load("rex-tg.theme")) { setTheme(null); } };
+    if (systemColorScheme.addEventListener) { systemColorScheme.addEventListener("change", followSystemTheme); }
+    else if (systemColorScheme.addListener) { systemColorScheme.addListener(followSystemTheme); }
+  }
   var params = new URLSearchParams(location.search);
   var localBrowserMode = params.get("local") === "1";
   var localTicket = "";
@@ -206,11 +261,171 @@
     });
   }
 
+  function controlElement(component) { return component && component._nativeControl || component; }
+
+  function bridgeControl(wrapper, control, tag) {
+    wrapper._nativeControl = control;
+    var common = ["className", "classList", "textContent", "innerHTML", "hidden", "title", "tabIndex", "style", "dataset"];
+    var properties = tag === "button"
+      ? common.concat(["type", "value", "name", "form", "formAction", "formMethod", "formNoValidate", "formTarget", "accessKey"])
+      : common.concat(["type", "name", "placeholder", "autocomplete", "autocapitalize", "inputMode", "spellcheck", "disabled", "readOnly", "required", "min", "max", "step", "minLength", "maxLength", "pattern", "rows", "cols", "size", "multiple", "accept", "checked", "defaultValue", "defaultChecked", "selectionStart", "selectionEnd", "selectionDirection"]);
+    properties.forEach(function (name) {
+      if (name === "classList" || name === "style" || name === "dataset") {
+        Object.defineProperty(wrapper, name, { configurable: true, get: function () { return control[name]; } });
+      } else {
+        Object.defineProperty(wrapper, name, { configurable: true, get: function () { return control[name]; }, set: function (value) { control[name] = value; } });
+      }
+    });
+    if (tag === "button") {
+      Object.defineProperty(wrapper, "disabled", {
+        configurable: true,
+        get: function () { return wrapper.hasAttribute("disabled") || control.disabled; },
+        set: function (value) {
+          if (value) { Element.prototype.setAttribute.call(wrapper, "disabled", ""); }
+          else { Element.prototype.removeAttribute.call(wrapper, "disabled"); }
+          control.disabled = !!value;
+        }
+      });
+    }
+    var nativeSetAttribute = Element.prototype.setAttribute;
+    var nativeRemoveAttribute = Element.prototype.removeAttribute;
+    var nativeGetAttribute = Element.prototype.getAttribute;
+    var nativeHasAttribute = Element.prototype.hasAttribute;
+    wrapper.setAttribute = function (name, value) {
+      if (String(name).toLowerCase().indexOf("aria-") === 0) { control.setAttribute(name, value); return; }
+      if (tag === "button" && String(name).toLowerCase() === "disabled") { nativeSetAttribute.call(wrapper, name, value); control.disabled = true; return; }
+      nativeSetAttribute.call(wrapper, name, value);
+    };
+    wrapper.removeAttribute = function (name) {
+      if (String(name).toLowerCase().indexOf("aria-") === 0) { nativeRemoveAttribute.call(wrapper, name); control.removeAttribute(name); return; }
+      if (tag === "button" && String(name).toLowerCase() === "disabled") { nativeRemoveAttribute.call(wrapper, name); control.disabled = false; return; }
+      nativeRemoveAttribute.call(wrapper, name);
+    };
+    wrapper.getAttribute = function (name) {
+      if (String(name).toLowerCase().indexOf("aria-") === 0) { return control.getAttribute(name) || nativeGetAttribute.call(wrapper, name); }
+      return nativeGetAttribute.call(wrapper, name);
+    };
+    wrapper.hasAttribute = function (name) {
+      if (String(name).toLowerCase().indexOf("aria-") === 0) { return control.hasAttribute(name) || nativeHasAttribute.call(wrapper, name); }
+      return nativeHasAttribute.call(wrapper, name);
+    };
+    ["click", "focus", "blur", "select", "setSelectionRange", "setRangeText", "checkValidity", "reportValidity", "setCustomValidity", "stepUp", "stepDown"].forEach(function (name) {
+      if (typeof control[name] === "function") { wrapper[name] = control[name].bind(control); }
+    });
+    if (tag === "button") {
+      wrapper.appendChild = control.appendChild.bind(control);
+      wrapper.insertBefore = control.insertBefore.bind(control);
+      wrapper.removeChild = control.removeChild.bind(control);
+    }
+    return wrapper;
+  }
+
   function el(tag, cls, text) {
+    if (tag === "button" || tag === "input" || tag === "textarea") {
+      var wrapper = document.createElement(tag === "button" ? "ui-button" : tag === "input" ? "ui-input" : "ui-textarea");
+      var control = document.createElement(tag);
+      if (tag === "button") { control.type = "button"; }
+      if (cls) { control.className = cls; }
+      if (text !== undefined) { control.textContent = text; }
+      wrapper.appendChild(control);
+      return bridgeControl(wrapper, control, tag);
+    }
     var e = document.createElement(tag);
     if (cls) { e.className = cls; }
     if (text !== undefined) { e.textContent = text; }
     return e;
+  }
+
+  function uiField(label, control, cls) {
+    var field = el("ui-field", cls || "");
+    field.appendChild(el("ui-field-label", "", label));
+    field.appendChild(control);
+    return field;
+  }
+
+  function setUISelectItems(select, items) {
+    items = items || [];
+    select.items = items;
+    var content = select.querySelector(":scope > ui-select-content");
+    if (!content) { return; }
+    content.textContent = "";
+    function append(rows, parent) {
+      (rows || []).forEach(function (row) {
+        if (row && row.type === "separator") {
+          parent.appendChild(el("ui-select-separator", ""));
+          return;
+        }
+        if (row && row.type === "group") {
+          var group = el("ui-select-group", "");
+          group.appendChild(el("ui-select-group-label", "", row.label || ""));
+          append(row.items, group);
+          parent.appendChild(group);
+          return;
+        }
+        if (!row || row.value === undefined) { return; }
+        var item = el("ui-select-item", "");
+        item.setAttribute("value", String(row.value));
+        if (row.disabled) { item.setAttribute("disabled", ""); }
+        item.appendChild(document.createTextNode(row.label === undefined ? String(row.value) : String(row.label)));
+        item.appendChild(el("ui-select-item-indicator", ""));
+        parent.appendChild(item);
+      });
+    }
+    append(items, content);
+  }
+
+  function uiSelect(cls, label, placeholder, items) {
+    var select = el("ui-select", "");
+    select.setAttribute("placeholder", placeholder || "Choose an option");
+    if (label) { select.appendChild(el("ui-select-label", "sr-only", label)); }
+    var trigger = el("ui-select-trigger", "");
+    var triggerButton = document.createElement("button");
+    triggerButton.type = "button";
+    triggerButton.className = cls || "sel";
+    triggerButton.appendChild(el("ui-select-value", ""));
+    var chevron = el("span", "select-chevron");
+    chevron.setAttribute("aria-hidden", "true");
+    triggerButton.appendChild(chevron);
+    trigger.appendChild(triggerButton);
+    var content = el("ui-select-content", "");
+    select.appendChild(trigger);
+    select.appendChild(content);
+    setUISelectItems(select, items);
+    return select;
+  }
+
+  function uiDialogShell(label, cls) {
+    var dialog = el("ui-dialog", "");
+    var backdrop = el("ui-dialog-backdrop", "scrim");
+    backdrop.hidden = true;
+    var content = el("ui-dialog-content", cls || "sheet");
+    content.hidden = true;
+    content.appendChild(el("div", "grip"));
+    content.appendChild(el("ui-dialog-title", "stitle", label));
+    dialog.appendChild(backdrop);
+    dialog.appendChild(content);
+    return { dialog: dialog, backdrop: backdrop, content: content };
+  }
+
+  function uiDrawerShell(label, cls) {
+    var drawer = el("ui-drawer", "");
+    var backdrop = el("ui-drawer-backdrop", "drawer-scrim");
+    backdrop.hidden = true;
+    var content = el("ui-drawer-content", cls || "sheet");
+    content.setAttribute("initial-focus", "content");
+    content.hidden = true;
+    content.appendChild(el("div", "grip"));
+    content.appendChild(el("ui-drawer-title", "stitle", label));
+    var scroll = el("div", "drawer-scroll");
+    scroll.setAttribute("data-slot", "scroll");
+    content.appendChild(scroll);
+    drawer.appendChild(backdrop);
+    drawer.appendChild(content);
+    return { drawer: drawer, backdrop: backdrop, content: content, scroll: scroll };
+  }
+
+  function hasOpenSheet() {
+    return !!document.querySelector(".scrim, .drawer-scrim[data-open]");
   }
 
   // scrollTables puts each table of rendered text in its own box that
@@ -627,36 +842,53 @@
     return (n / 1000 / 1000).toFixed(1) + " MB";
   }
 
-  // treeRow is one row of a tree at a depth: a folder (with a chevron) or a
-  // file. lead is an element before the name (an icon or a badge).
-  function treeRow(depth, dir, name, lead) {
-    var row = el("div", "trow" + (dir ? " dir" : ""));
-    row.style.setProperty("--d", String(depth));
-    row.setAttribute("role", "treeitem");
-    row.setAttribute("aria-level", String(depth + 1));
-    row.tabIndex = 0;
-    row.appendChild(el("span", "chev", dir ? "›" : ""));
-    if (lead) { row.appendChild(lead); }
-    row.appendChild(el("span", "nm", name));
-    row.addEventListener("keydown", function (e) {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); row.click(); }
-    });
-    return row;
-  }
-
   // Project tabs keep their own back action while hidden.
   var viewBack = new WeakMap();
 
   // views makes the two views of a tree page: the list, and one item.
-  function views(mount) {
+  function views(mount, options) {
     mount = mount || page;
     mount.className = "";
     mount.textContent = "";
     var list = el("div", "view"), item = el("div", "view");
     item.hidden = true;
-    mount.appendChild(list);
-    mount.appendChild(item);
+    var split = null;
+    if (options && options.split) {
+      var layout = el("ui-resizable", "changes-split");
+      layout.setAttribute("auto-save-id", "rex-tg.changes.split");
+      var listPanel = el("ui-resizable-panel", "changes-list-panel");
+      listPanel.setAttribute("id", "changed-files-pane");
+      listPanel.setAttribute("default-size", "34");
+      listPanel.setAttribute("min-size", "22");
+      var handle = el("ui-resizable-handle", "changes-split-handle");
+      handle.setAttribute("aria-label", "Resize changed files and preview");
+      handle.hidden = true;
+      var itemPanel = el("ui-resizable-panel", "changes-item-panel");
+      itemPanel.setAttribute("id", "change-preview-pane");
+      itemPanel.setAttribute("default-size", "66");
+      itemPanel.setAttribute("min-size", "40");
+      listPanel.appendChild(list);
+      itemPanel.appendChild(item);
+      layout.appendChild(listPanel);
+      layout.appendChild(handle);
+      layout.appendChild(itemPanel);
+      mount.appendChild(layout);
+      split = { layout: layout, handle: handle, listPanel: listPanel, itemPanel: itemPanel };
+    } else {
+      mount.appendChild(list);
+      mount.appendChild(item);
+    }
     var scrollY = 0;
+    function syncSplit() {
+      if (!split) { return; }
+      var showingItem = !item.hidden;
+      split.listPanel.hidden = false;
+      split.itemPanel.hidden = !showingItem;
+      list.hidden = false;
+      item.hidden = !showingItem;
+      split.layout.toggleAttribute("data-detail-open", showingItem);
+      split.handle.hidden = !showingItem;
+    }
     function setViewBack(back) {
       viewBack.set(mount, back);
       if (!mount.hidden) { setBack(back); }
@@ -667,6 +899,7 @@
         if (!list.hidden) { scrollY = window.scrollY; }
         list.hidden = true;
         item.hidden = false;
+        syncSplit();
         window.scrollTo(0, 0);
         setViewBack(back);
       },
@@ -674,6 +907,7 @@
         item.hidden = true;
         item.textContent = "";
         list.hidden = false;
+        syncSplit();
         window.scrollTo(0, scrollY);
         setViewBack(null);
       }
@@ -875,119 +1109,236 @@
 
   function fileBrowser(rootTitle, mount, initialFile) {
     var v = views(mount);
-    var open = {}; // the folders that are open, by path
+    var open = {}, rootRequest = 0, rootReloading = false;
+    var directories = Object.create(null), files = Object.create(null), treeLoads = Object.create(null);
     var bar = el("div", "bar");
     var name = el("span", "status", rootTitle.replace(/^(?:📂|📁)\s*/, ""));
     var chips = el("div", "chips");
-    var collapse = chip("Collapse all"), reload = chip("↻", "Load again");
+    var collapse = chip("Collapse all"), reload = chip("Reload");
     chips.appendChild(collapse);
     chips.appendChild(reload);
     bar.appendChild(name);
     bar.appendChild(chips);
-    var tree = el("div", "tree");
-    tree.setAttribute("role", "tree");
+    var tree = null;
+    var treeNote = el("p", "tnote", "");
+    treeNote.setAttribute("role", "status");
+    treeNote.setAttribute("aria-live", "polite");
+    treeNote.hidden = true;
     v.list.appendChild(bar);
+    v.list.appendChild(treeNote);
+
+    function placeholder(path, label) {
+      var item = el("ui-tree-item", "");
+      item.setAttribute("value", "__rex_tg_status__:" + path);
+      item.setAttribute("disabled", "");
+      item.appendChild(el("ui-tree-item-label", "tree-note", label));
+      return item;
+    }
+
+    function appendEntry(entry, path, parent) {
+      var item = el("ui-tree-item", "");
+      item.setAttribute("value", path);
+      if (entry.dir) {
+        directories[path] = true;
+        item.setAttribute("branch", "");
+      } else {
+        files[path] = true;
+      }
+      var label = el("ui-tree-item-label", "tree-label");
+      if (entry.dir) {
+        var indicator = el("ui-tree-item-indicator", "");
+        indicator.appendChild(el("span", "chev", "›"));
+        label.appendChild(indicator);
+      }
+      label.appendChild(el("span", "ic" + (entry.dir ? " dir" : ""), ""));
+      label.appendChild(el("span", "nm", entry.name));
+      if (!entry.dir) { label.appendChild(el("span", "tmeta", size(entry.size))); }
+      item.appendChild(label);
+      parent.appendChild(item);
+      return item;
+    }
+
+    function syncFileFold() {
+      // The SDK can expand loaded branches, but does not fetch unopened ones.
+      collapse.hidden = !tree.querySelector("ui-tree-group");
+      collapse.textContent = Object.keys(open).length ? "Collapse all" : "Expand loaded";
+    }
+
+    function makeTree() {
+      var next = el("ui-tree", "tree");
+      next.setAttribute("mode", "none");
+      next.setAttribute("aria-label", "Files");
+      next.loadChildren = function (path, details) {
+        var signal = details.signal, request = rootRequest;
+        var pending = api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path))
+          .then(function (data) {
+            if (signal.aborted || request !== rootRequest) { return; }
+            var parent = Array.prototype.find.call(next.querySelectorAll("ui-tree-item"), function (item) {
+              return item.getAttribute("value") === path;
+            });
+            if (!parent) { return; }
+            var group = el("ui-tree-group", "");
+            if (data.note) {
+              treeNote.textContent = data.note;
+              treeNote.hidden = false;
+            }
+            (data.entries || []).forEach(function (entry) {
+              appendEntry(entry, path + "/" + entry.name, group);
+            });
+            if (!data.entries || data.entries.length === 0) {
+              group.appendChild(placeholder(path, "Empty folder"));
+            }
+            parent.appendChild(group);
+          })
+          .catch(function (error) {
+            if (!signal.aborted && request === rootRequest) {
+              treeNote.textContent = error.message || "This folder could not be loaded.";
+              treeNote.hidden = false;
+            }
+            throw error;
+          });
+        treeLoads[path] = pending;
+        pending.then(function () {
+          if (treeLoads[path] === pending) { delete treeLoads[path]; }
+        }, function () {
+          if (treeLoads[path] === pending) { delete treeLoads[path]; }
+        });
+        return pending;
+      };
+      next.addEventListener("expandedchange", function (event) {
+        if (next !== tree || rootReloading) { return; }
+        open = {};
+        (event.detail.value || []).forEach(function (path) { open[path] = true; });
+        syncFileFold();
+      });
+      next.addEventListener("action", function (event) {
+        var path = event.detail.value;
+        if (files[path]) { event.detail.waitUntil(showFile(path)); }
+      });
+      return next;
+    }
+    tree = makeTree();
     v.list.appendChild(tree);
 
-    function load(path, box, depth) {
-      box.textContent = "";
-      var wait = el("div", "tnote", "Loading…");
-      wait.style.setProperty("--d", String(depth));
-      box.appendChild(wait);
-      return api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path))
-        .then(function (d) {
-          box.textContent = "";
-          if (d.note) { var n = el("div", "tnote", d.note); n.style.setProperty("--d", String(depth)); box.appendChild(n); }
-          (d.entries || []).forEach(function (e) {
-            var p = path ? path + "/" + e.name : e.name;
-            var row = treeRow(depth, e.dir, e.name, el("span", "ic", e.dir ? "📁" : "📄"));
-            if (!e.dir) { row.appendChild(el("span", "tmeta", size(e.size))); }
-            box.appendChild(row);
-            if (!e.dir) {
-              row.addEventListener("click", function () { showFile(p); });
-              return;
-            }
-            var kids = el("div", "kids");
-            kids.setAttribute("role", "group");
-            kids.hidden = true;
-            box.appendChild(kids);
-            var loaded = false;
-            function toggle(on) {
-              row.classList.toggle("open", on);
-              row.setAttribute("aria-expanded", on ? "true" : "false");
-              row.firstChild.nextSibling.textContent = on ? "📂" : "📁";
-              kids.hidden = !on;
-              if (on) { open[p] = true; } else { delete open[p]; }
-              if (on && !loaded) { loaded = true; load(p, kids, depth + 1); }
-            }
-            row.setAttribute("aria-expanded", "false");
-            row.addEventListener("click", function () { toggle(!row.classList.contains("open")); });
-            if (open[p]) { toggle(true); }
+    function restoreOpenPaths(paths, index, request) {
+      if (request !== rootRequest) { return Promise.resolve(); }
+      if (index >= paths.length) { return Promise.resolve(); }
+      var path = paths[index];
+      if (!directories[path]) {
+        delete open[path];
+        return restoreOpenPaths(paths, index + 1, request);
+      }
+      tree.api.expand(path);
+      return Promise.resolve(treeLoads[path]).catch(function () {}).then(function () {
+        return restoreOpenPaths(paths, index + 1, request);
+      });
+    }
+
+    function finishRootRestore(request) {
+      if (request !== rootRequest) { return; }
+      open = {};
+      (tree.expanded || []).forEach(function (path) { open[path] = true; });
+      syncFileFold();
+      rootReloading = false;
+    }
+
+    function loadRoot() {
+      var request = ++rootRequest;
+      var restore = Object.keys(open).sort(function (a, b) {
+        return a.split("/").length - b.split("/").length;
+      });
+      rootReloading = true;
+      collapse.hidden = true;
+      treeLoads = Object.create(null);
+      directories = Object.create(null);
+      files = Object.create(null);
+      treeNote.hidden = false;
+      treeNote.textContent = "Loading…";
+      var previous = tree;
+      tree = makeTree();
+      previous.parentNode.replaceChild(tree, previous);
+      return api("api/files?id=" + encodeURIComponent(id) + "&path=")
+        .then(function (data) {
+          if (request !== rootRequest) { return; }
+          treeNote.hidden = !data.note;
+          treeNote.textContent = data.note || "";
+          (data.entries || []).forEach(function (entry) {
+            appendEntry(entry, entry.name, tree);
           });
-          if (!d.entries || d.entries.length === 0) {
-            var empty = el("div", "tnote", "Empty folder");
-            empty.style.setProperty("--d", String(depth));
-            box.appendChild(empty);
+          if (!data.entries || data.entries.length === 0) {
+            if (!data.note) { tree.appendChild(placeholder("", "Empty folder")); }
           }
+          return Promise.resolve().then(function () {
+            return restoreOpenPaths(restore, 0, request);
+          }).then(function () {
+            finishRootRestore(request);
+          });
         })
-        .catch(function (e) {
-          box.textContent = "";
-          var n = el("div", "tnote", e.message || "This folder could not be loaded.");
-          n.style.setProperty("--d", String(depth));
-          box.appendChild(n);
+        .catch(function (error) {
+          if (request !== rootRequest) { return; }
+          tree.textContent = "";
+          treeNote.hidden = false;
+          treeNote.textContent = error.message || "This folder could not be loaded.";
+          rootReloading = false;
         });
     }
 
-    function showFile(p) {
+    function showFile(path) {
       v.showItem(v.showList);
       var head = el("div", "itembar");
       var back = chip("‹ Files");
       back.addEventListener("click", v.showList);
       head.appendChild(back);
-      addExternalFileButton(head, p);
-      head.appendChild(el("code", "path", p));
+      addExternalFileButton(head, path);
+      head.appendChild(el("code", "path", path));
       v.item.appendChild(head);
       var body = el("div", "content", "");
       body.appendChild(el("p", "note", "Loading…"));
       v.item.appendChild(body);
-      api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(p))
-        .then(function (d) {
+      return api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path))
+        .then(function (data) {
           body.textContent = "";
-          if (d.note && !(canOpenExternalVideo && isVideoFile(p))) { body.appendChild(el("p", "note", d.note)); }
-          addVideoPreview(body, p);
-          if (d.html) {
-            var c = el("div", "");
-            c.innerHTML = d.html; // rendered and escaped by rex-tg
-            scrollTables(c);
-            renderMermaid(c);
-            wireFileMentions(c, p);
-            body.appendChild(c);
+          if (data.note && !(canOpenExternalVideo && isVideoFile(path))) { body.appendChild(el("p", "note", data.note)); }
+          addVideoPreview(body, path);
+          if (data.html) {
+            var content = el("div", "content");
+            content.innerHTML = data.html;
+            scrollTables(content);
+            renderMermaid(content);
+            wireFileMentions(content, path);
+            body.appendChild(content);
           }
         })
-        .catch(function (e) {
+        .catch(function (error) {
           body.textContent = "";
-          body.appendChild(el("p", "note", e.message || "This file could not be loaded."));
+          body.appendChild(el("p", "note", error.message || "This file could not be loaded."));
         });
     }
 
-    collapse.addEventListener("click", function () { open = {}; load("", tree, 0); });
-    reload.addEventListener("click", function () { load("", tree, 0); });
-    load("", tree, 0);
+    collapse.addEventListener("click", function () {
+      if (Object.keys(open).length) {
+        open = {};
+        tree.api.collapseAll();
+      } else {
+        tree.api.expandAll();
+      }
+    });
+    reload.addEventListener("click", loadRoot);
+    loadRoot();
     if (initialFile) { showFile(initialFile); }
   }
 
   // --- the changes of a repository ---
 
-  var statusLetter = { modified: "M", added: "A", deleted: "D", untracked: "U", type: "T", conflict: "!" };
   var statusName = {
-    modified: "Modified", added: "Added", deleted: "Deleted", untracked: "New, not tracked",
+    modified: "Modified", added: "Added", deleted: "Deleted", untracked: "Untracked",
     type: "Type changed", conflict: "Conflict"
   };
 
   function badge(status) {
-    var b = el("span", "badge " + status, statusLetter[status] || "?");
-    b.title = statusName[status] || status;
-    b.setAttribute("aria-label", statusName[status] || status);
+    var label = statusName[status] || status;
+    var b = el("span", "badge " + status, label);
+    b.title = label;
     return b;
   }
 
@@ -1028,7 +1379,7 @@
   }
 
   function changesView(mount) {
-    var v = views(mount);
+    var v = views(mount, { split: true });
     var bases = [
       { key: "head", label: "Uncommitted" },
       { key: "branch", label: "This branch" },
@@ -1036,43 +1387,66 @@
     ];
     // base "" lets rex-tg choose: the first of the three that shows changes.
     var base = "", order = [], shut = {}, asked = 0, shown = 0;
+    var directoryPaths = Object.create(null), indexByPath = Object.create(null), renderingTree = false;
     var wrapOn = load("rex-tg.wrap") === "1";
 
-    var tabs = el("div", "tabs");
-    tabs.setAttribute("role", "tablist");
+    var tabs = el("ui-radio-group", "tabs");
+    tabs.setAttribute("aria-label", "Compare changes against");
+    tabs.value = "auto";
     var tabButtons = {};
     bases.forEach(function (b) {
-      var t = el("button", "");
-      t.type = "button";
-      t.setAttribute("role", "tab");
-      t.appendChild(el("span", "", b.label));
-      t.appendChild(el("small", "", ""));
-      t.addEventListener("click", function () {
-        if (t.getAttribute("aria-disabled") === "true") {
-          var keep = sum.textContent;
-          sum.textContent = t.title;
-          setTimeout(function () { if (sum.textContent === t.title) { sum.textContent = keep; } }, 4000);
-          return;
-        }
-        base = b.key;
-        refresh();
-      });
-      tabButtons[b.key] = t;
-      tabs.appendChild(t);
+      var label = el("label", "change-tab");
+      var radio = el("ui-radio", "");
+      radio.setAttribute("value", b.key || "auto");
+      radio.appendChild(el("ui-radio-indicator", ""));
+      var hint = el("small", "", "");
+      label.appendChild(radio);
+      label.appendChild(el("span", "", b.label));
+      label.appendChild(hint);
+      tabButtons[b.key] = { radio: radio, hint: hint };
+      tabs.appendChild(label);
+    });
+    tabs.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      base = event.detail.value === "auto" ? "" : String(event.detail.value || "");
+      refresh();
     });
     var bar = el("div", "bar");
     var sum = el("span", "status", "Loading…");
     var chips = el("div", "chips");
-    var fold = chip("Collapse all"), reload = chip("↻", "Load again");
+    var fold = chip("Collapse all"), reload = chip("Reload");
     chips.appendChild(fold);
     chips.appendChild(reload);
     bar.appendChild(sum);
     bar.appendChild(chips);
-    var tree = el("div", "tree");
-    tree.setAttribute("role", "tree");
+    var tree = el("ui-tree", "tree");
+    tree.setAttribute("mode", "none");
+    tree.setAttribute("aria-label", "Changed files");
+    var treeNote = el("p", "tnote", "");
+    treeNote.setAttribute("role", "status");
+    treeNote.setAttribute("aria-live", "polite");
+    treeNote.hidden = true;
+    var emptyNote = el("p", "note empty", "");
+    emptyNote.hidden = true;
     v.list.appendChild(tabs);
     v.list.appendChild(bar);
+    v.list.appendChild(treeNote);
+    v.list.appendChild(emptyNote);
     v.list.appendChild(tree);
+    tree.addEventListener("expandedchange", function (event) {
+      if (renderingTree) { return; }
+      var expanded = Object.create(null);
+      (event.detail.value || []).forEach(function (path) { expanded[path] = true; });
+      shut = {};
+      Object.keys(directoryPaths).forEach(function (path) {
+        if (!expanded[path]) { shut[path] = true; }
+      });
+      syncFold(event.detail.value);
+    });
+    tree.addEventListener("action", function (event) {
+      var at = indexByPath[event.detail.value];
+      if (at !== undefined) { event.detail.waitUntil(showChange(at)); }
+    });
 
     function setTabs(l) {
       var hints = {
@@ -1080,14 +1454,13 @@
         branch: [l.main ? "vs " + l.main : "", "There is no main branch to compare with."],
         turn: [l.turn_at ? "at " + l.turn_at : "", "No turn of the agent was kept yet. rex-tg keeps one when [display] show_changes is on."]
       };
+      tabs.value = l.base || "auto";
       bases.forEach(function (b) {
-        var t = tabButtons[b.key], on = b.key === l.base;
+        var item = tabButtons[b.key];
         var avail = b.key === "head" || (b.key === "branch" ? !!l.main : !!l.turn_at);
-        t.classList.toggle("on", on);
-        t.setAttribute("aria-selected", on ? "true" : "false");
-        t.setAttribute("aria-disabled", avail ? "false" : "true");
-        t.title = avail ? "" : hints[b.key][1];
-        t.lastChild.textContent = hints[b.key][0] || (b.key === "head" ? "vs last commit" : "—");
+        item.radio.disabled = !avail;
+        item.radio.title = avail ? "" : hints[b.key][1];
+        item.hint.textContent = hints[b.key][0] || (b.key === "head" ? "vs last commit" : "—");
       });
     }
 
@@ -1100,49 +1473,80 @@
         text += l.total + (l.total === 1 ? " file" : " files") + " · +" + l.added + " −" + l.removed;
       }
       sum.textContent = text + (l.at ? " · " + l.at : "");
+      renderingTree = true;
       tree.textContent = "";
+      tree.items = [];
+      tree.expanded = [];
+      treeNote.textContent = l.note || "";
+      treeNote.hidden = !l.note;
+      emptyNote.hidden = true;
       order = [];
       order.base = l.base;
-      if (l.note) { tree.appendChild(el("div", "tnote", l.note)); }
+      directoryPaths = Object.create(null);
+      indexByPath = Object.create(null);
       if (!l.files || !l.files.length) {
         var none = { head: "Nothing is changed since the last commit.", branch: "This branch has no changes of its own.", turn: "The last turn changed no files." };
-        tree.appendChild(el("p", "note empty", none[l.base] || "No changes."));
+        emptyNote.textContent = none[l.base] || "No changes.";
+        emptyNote.hidden = false;
+        renderingTree = false;
+        syncFold();
         return;
       }
-      (function walk(n, box, depth) {
-        Object.keys(n.dirs).sort().forEach(function (k) {
-          var d = n.dirs[k];
-          var row = treeRow(depth, true, d.name, el("span", "ic", "📁"));
-          var kids = el("div", "kids");
-          kids.setAttribute("role", "group");
-          function set(on) {
-            row.classList.toggle("open", on);
-            row.setAttribute("aria-expanded", on ? "true" : "false");
-            row.firstChild.nextSibling.textContent = on ? "📂" : "📁";
-            kids.hidden = !on;
-            if (on) { delete shut[d.path]; } else { shut[d.path] = true; }
+      function renderNodes(node, parent) {
+        var data = [];
+        Object.keys(node.dirs).sort().forEach(function (key) {
+          var directory = node.dirs[key];
+          directoryPaths[directory.path] = true;
+          var item = el("ui-tree-item", "");
+          item.setAttribute("value", directory.path);
+          var label = el("ui-tree-item-label", "tree-label");
+          var indicator = el("ui-tree-item-indicator", "");
+          indicator.appendChild(el("span", "chev", "›"));
+          label.appendChild(indicator);
+          label.appendChild(el("span", "ic dir", ""));
+          label.appendChild(el("span", "nm", directory.name));
+          item.appendChild(label);
+          var group = el("ui-tree-group", "");
+          var children = renderNodes(directory, group);
+          item.appendChild(group);
+          parent.appendChild(item);
+          data.push({ value: directory.path, label: directory.name, children: children });
+        });
+        node.files.sort(function (a, b) { return a.name < b.name ? -1 : a.name > b.name ? 1 : 0; }).forEach(function (entry) {
+          var file = entry.f;
+          var at = order.length;
+          order.push(file);
+          indexByPath[file.path] = at;
+          var item = el("ui-tree-item", "");
+          item.setAttribute("value", file.path);
+          var label = el("ui-tree-item-label", "tree-label");
+          label.appendChild(badge(file.status));
+          label.appendChild(el("span", "nm", entry.name));
+          if (file.hidden) {
+            label.classList.add("hidden");
+            label.appendChild(el("span", "tmeta", "🔒"));
+          } else {
+            label.appendChild(counts(file.added, file.removed, file.binary));
           }
-          row.addEventListener("click", function () { set(!row.classList.contains("open")); syncFold(); });
-          box.appendChild(row);
-          box.appendChild(kids);
-          walk(d, kids, depth + 1);
-          set(!shut[d.path]);
+          if (file.status === "deleted") { label.classList.add("gone"); }
+          item.appendChild(label);
+          parent.appendChild(item);
+          data.push({ value: file.path, label: entry.name });
         });
-        n.files.sort(function (a, b) { return a.name < b.name ? -1 : a.name > b.name ? 1 : 0; }).forEach(function (x) {
-          var f = x.f, at = order.length;
-          order.push(f);
-          var row = treeRow(depth, false, x.name, badge(f.status));
-          if (f.hidden) { row.classList.add("hidden"); row.appendChild(el("span", "tmeta", "🔒")); } else { row.appendChild(counts(f.added, f.removed, f.binary)); }
-          if (f.status === "deleted") { row.classList.add("gone"); }
-          row.addEventListener("click", function () { showChange(at); });
-          box.appendChild(row);
-        });
-      })(buildTree(l.files), tree, 0);
+        return data;
+      }
+      var data = renderNodes(buildTree(l.files), tree);
+      tree.items = data;
+      tree.expanded = Object.keys(directoryPaths).filter(function (path) { return !shut[path]; });
+      renderingTree = false;
       syncFold();
     }
 
-    function syncFold() {
-      fold.textContent = tree.querySelector(".trow.dir.open") ? "Collapse all" : "Expand all";
+    function syncFold(expanded) {
+      // During expandedchange the getter still reports the previous state.
+      expanded = expanded || tree.expanded;
+      fold.hidden = !Object.keys(directoryPaths).length;
+      fold.textContent = expanded && expanded.length ? "Collapse all" : "Expand all";
     }
 
     function refresh() {
@@ -1161,7 +1565,14 @@
             return refresh();
           }
           sum.textContent = e.message || "Could not load the changes.";
+          renderingTree = true;
           tree.textContent = "";
+          tree.items = [];
+          tree.expanded = [];
+          treeNote.hidden = false;
+          treeNote.textContent = sum.textContent;
+          emptyNote.hidden = true;
+          renderingTree = false;
         });
     }
 
@@ -1210,7 +1621,7 @@
       });
       var url = "api/changes?id=" + encodeURIComponent(id) + "&base=" + encodeURIComponent(list.base) +
         "&path=" + encodeURIComponent(f.path) + (f.status === "untracked" ? "&new=1" : "");
-      api(url)
+      return api(url)
         .then(function (d) {
           if (mine !== shown || v.item.hidden) { return; } // another file was opened meanwhile
           body.textContent = "";
@@ -1232,10 +1643,14 @@
     }
 
     fold.addEventListener("click", function () {
-      var anyOpen = !!tree.querySelector(".trow.dir.open");
-      tree.querySelectorAll(".trow.dir").forEach(function (r) {
-        if (r.classList.contains("open") === anyOpen) { r.click(); }
-      });
+      if (tree.expanded && tree.expanded.length) {
+        shut = {};
+        Object.keys(directoryPaths).forEach(function (path) { shut[path] = true; });
+        tree.api.collapseAll();
+      } else {
+        shut = {};
+        tree.api.expandAll();
+      }
       syncFold();
     });
     reload.addEventListener("click", refresh);
@@ -1252,17 +1667,9 @@
     document.body.classList.add("bookmark-body");
     var v = views();
     page.className = "bookmarks";
-    var filterLabel = el("label", "bookmark-filter", "Source topic");
-    var filter = el("select", "bookmark-select");
-    filter.setAttribute("aria-label", "Filter bookmarks by source topic");
-    function filterOption(label, value) {
-      var option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      return option;
-    }
-    filter.appendChild(filterOption("All topics", ""));
-    filterLabel.appendChild(filter);
+    var filter = uiSelect("bookmark-select", "", "All topics", [{ value: "", label: "All topics" }]);
+    var filterLabel = uiField("Source topic", filter, "bookmark-filter");
+    var topicOptions = [{ value: "", label: "All topics" }];
     var openBrowser = button("Open in browser", "btn wide");
     openBrowser.hidden = !canOpenExternalBookmarks || externalBookmarksMode;
     openBrowser.setAttribute("aria-label", "Open bookmarks in an external browser");
@@ -1299,26 +1706,15 @@
       window.scrollTo(0, y);
     }
     function setTopics(topics) {
-      var keep = selectedTopic, keepLabel = "";
-      for (var i = 0; i < filter.options.length; i++) {
-        if (filter.options[i].value === keep) { keepLabel = filter.options[i].textContent; break; }
-      }
-      filter.textContent = "";
-      filter.appendChild(filterOption("All topics", ""));
-      (topics || []).forEach(function (topic) {
-        filter.appendChild(filterOption(topic.name, String(topic.id)));
-      });
-      var hasKeep = Array.prototype.some.call(filter.options, function (o) { return o.value === keep; });
-      if (!hasKeep && keep !== "" && keepLabel) {
-        filter.appendChild(filterOption(keepLabel, keep));
-        hasKeep = true;
-      }
-      if (hasKeep) {
-        filter.value = keep;
-      } else {
-        selectedTopic = "";
-        filter.value = "";
-      }
+      var keep = selectedTopic;
+      var keepOption = topicOptions.find(function (item) { return item.value === keep; });
+      topicOptions = [{ value: "", label: "All topics" }].concat((topics || []).map(function (topic) {
+        return { value: String(topic.id), label: topic.name };
+      }));
+      if (keep && !topicOptions.some(function (item) { return item.value === keep; }) && keepOption) { topicOptions.push(keepOption); }
+      setUISelectItems(filter, topicOptions);
+      if (topicOptions.some(function (item) { return item.value === keep; })) { filter.value = keep; }
+      else { selectedTopic = ""; filter.value = ""; }
     }
     function drawItems() {
       rows.textContent = "";
@@ -1477,8 +1873,9 @@
       }
       loadDetail();
     }
-    filter.addEventListener("change", function () {
-      selectedTopic = filter.value;
+    filter.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      selectedTopic = String(event.detail.value || "");
       status.setAttribute("role", "status");
       fetchList(true);
     });
@@ -1498,38 +1895,45 @@
   function projectView(pg) {
     page.className = "";
     page.textContent = "";
-    var tabs = el("div", "tabs"), content = el("div", "project-content");
-    tabs.setAttribute("role", "tablist");
-    var active = "files", mounted = {};
+    var tabs = el("ui-tabs", "project-tabs");
+    var list = el("ui-tabs-list", "tabs");
+    var content = el("div", "project-content");
+    var active = "files", mounted = {}, panels = {};
     function show(which) {
       active = which;
-      tabs.querySelectorAll("button").forEach(function (b) {
-        var on = b.getAttribute("data-view") === which;
-        b.classList.toggle("on", on);
-        b.setAttribute("aria-selected", on ? "true" : "false");
-      });
-      Object.keys(mounted).forEach(function (k) { mounted[k].hidden = k !== which; });
+      if (tabs.value !== which) { tabs.value = which; }
+      Object.keys(mounted).forEach(function (key) { mounted[key].hidden = key !== which; });
       if (!mounted[which]) {
         var pane = el("div", "view-pane");
         pane.hidden = which !== active;
         mounted[which] = pane;
-        content.appendChild(pane);
+        panels[which].appendChild(pane);
         if (which === "files") { fileBrowser(pg.title || "Project", pane); }
         else if (which === "changes") { changesView(pane); }
         else { configPage(pane); }
       }
       setBack(viewBack.get(mounted[which]));
     }
-    [{key:"files",label:"Files"},{key:"changes",label:"Changes"},{key:"config",label:"Config"}].forEach(function (v) {
-      var b = el("button", "", v.label);
-      b.type = "button";
-      b.setAttribute("role", "tab");
-      b.setAttribute("data-view", v.key);
-      b.addEventListener("click", function () { show(v.key); });
-      tabs.appendChild(b);
+    tabs.addEventListener("valuechange", function (event) {
+      if (event.detail.value) { show(event.detail.value); }
     });
+    [{key:"files",label:"Files"},{key:"changes",label:"Changes"},{key:"config",label:"Config"}].forEach(function (v) {
+      var tab = el("ui-tabs-tab", "");
+      tab.setAttribute("value", v.key);
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = v.label;
+      tab.appendChild(button);
+      list.appendChild(tab);
+      var panel = el("ui-tabs-panel", "");
+      panel.setAttribute("value", v.key);
+      panels[v.key] = panel;
+      content.appendChild(panel);
+    });
+    tabs.setAttribute("default-value", "files");
+    tabs.appendChild(list);
+    tabs.appendChild(content);
     page.appendChild(tabs);
-    page.appendChild(content);
     show("files");
   }
 
@@ -1566,6 +1970,12 @@
     }
     if (tg && tg.showConfirm) {
       try { tg.showConfirm(o.message, function (ok) { if (ok) { yes(); } }); return; } catch (e) { /* an older Telegram */ }
+    }
+    if (typeof window.rexTgConfirm === "function") {
+      window.rexTgConfirm({ title: o.title || "Confirm action", description: o.message || "", confirmLabel: o.ok || "Confirm" })
+        .then(function (ok) { if (ok) { yes(); } })
+        .catch(function () { if (window.confirm(o.message)) { yes(); } });
+      return;
     }
     if (window.confirm(o.message)) { yes(); }
   }
@@ -1610,7 +2020,7 @@
     Object.keys(acts).forEach(function (k) { if (acts[k].target === target) { delete acts[k]; } });
   }
   function actKey(a) {
-    return [a.op, a.pane || "", a.thread || "", a.agent || "", a.path || "", a.name || "", a.kind || "", a.on ? "1" : "0"].join("|");
+    return [a.op, a.pane || "", a.thread || "", a.conv || "", a.done_at || "", a.agent || "", a.path || "", a.name || "", a.kind || "", a.on ? "1" : "0"].join("|");
   }
 
   // post runs one action. The buttons in lock stay off while it runs.
@@ -1714,36 +2124,51 @@
     var starts = []; // agents being started: { block, label, at }
     var pulse = null; // the pane of a new agent to show
     var cards = {}; // by pane: { sig, el }
+    var agentGroupHeads = Object.create(null);
     var sheet = null, newPanel = null;
     var boardFilter = load("rex-tg.panel.board-filter") || "all";
     var boardCards = Object.create(null);
+    var boardColumns = Object.create(null), boardEmptyKey = "";
     var boardNoticeText = "", boardCheckingLink = false, refreshError = "";
     var boardRejected = Object.create(null);
 
     // --- the sticky head: paused banner, tabs, state filters ---
+    var panelTabs = el("ui-tabs", "control-tabs");
+    panelTabs.setAttribute("default-value", tab);
     var head = el("div", "ctl-head");
     var banner = el("div", "banner", "⏸ Typing is paused. Send /unpause in the chat to allow it again.");
     banner.hidden = true;
     banner.setAttribute("role", "status");
-    var seg = el("div", "segc");
-    seg.setAttribute("role", "tablist");
+    var seg = el("ui-tabs-list", "segc");
     seg.setAttribute("aria-label", "Panel");
-    var tabAgents = button("Agents", "", "");
-    var tabTopics = button("Topics", "", "");
-    var tabBoard = button("Board", "", "");
-    var tabNew = button("New agent", "", "");
-    var tabAutomations = button("Automations", "", "");
+    var tabAgents = document.createElement("button"); tabAgents.type = "button"; tabAgents.textContent = "Agents";
+    var tabTopics = document.createElement("button"); tabTopics.type = "button"; tabTopics.textContent = "Topics";
+    var tabBoard = document.createElement("button"); tabBoard.type = "button"; tabBoard.textContent = "Board";
+    var tabNew = document.createElement("button"); tabNew.type = "button"; tabNew.textContent = "New agent";
+    var tabAutomations = document.createElement("button"); tabAutomations.type = "button"; tabAutomations.textContent = "Automations";
     var count = el("span", "cnt", "");
     var tcount = el("span", "cnt", "");
     tabAgents.appendChild(count);
     tabTopics.appendChild(tcount);
-    [tabAgents, tabTopics, tabBoard, tabNew, tabAutomations].forEach(function (b) { b.setAttribute("role", "tab"); seg.appendChild(b); });
-    var chipsRow = el("div", "schips");
-    chipsRow.setAttribute("role", "group");
+    [[tabAgents, "agents"], [tabTopics, "topics"], [tabBoard, "board"], [tabNew, "new"], [tabAutomations, "automations"]].forEach(function (entry) {
+      var item = el("ui-tabs-tab", "");
+      item.setAttribute("value", entry[1]);
+      item.appendChild(entry[0]);
+      seg.appendChild(item);
+    });
+    var chipsRow = el("ui-toggle-group", "schips");
+    chipsRow.setAttribute("multiple", "");
     chipsRow.setAttribute("aria-label", "Filter by state");
     head.appendChild(banner);
     head.appendChild(seg);
     head.appendChild(chipsRow);
+    chipsRow.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      filters = {};
+      (event.detail.value || []).forEach(function (value) { filters[value] = true; });
+      hap("light");
+      drawAgents();
+    });
     header.appendChild(head);
 
     var errBar = el("div", "errbar", "");
@@ -1758,18 +2183,22 @@
     var automationView = el("section", "view-automations");
     automationView.setAttribute("aria-label", "Automations");
     page.appendChild(errBar);
-    page.appendChild(agentsView);
-    page.appendChild(topicsView);
-    page.appendChild(boardView);
-    page.appendChild(newView);
-    page.appendChild(automationView);
+    [["agents", agentsView], ["topics", topicsView], ["board", boardView], ["new", newView], ["automations", automationView]].forEach(function (entry) {
+      var panel = el("ui-tabs-panel", "");
+      panel.setAttribute("value", entry[0]);
+      panel.appendChild(entry[1]);
+      page.appendChild(panel);
+    });
+    var shell = document.getElementById("app-shell");
+    shell.insertBefore(panelTabs, header);
+    panelTabs.appendChild(header);
+    panelTabs.appendChild(page);
 
     // --- the Automations tab: explicit owner review, no background scripts ---
     var autoHead = el("div", "auto-head");
     autoHead.appendChild(el("h2", "auto-title", "Automations"));
     autoHead.appendChild(el("p", "auto-intro", "Review and manage durable reminders and Pi jobs. Drafts never run until you approve them."));
-    var autoFilter = el("div", "auto-filter");
-    autoFilter.setAttribute("role", "group");
+    var autoFilter = el("ui-toggle-group", "auto-filter");
     autoFilter.setAttribute("aria-label", "Filter automations");
     var autoForm = el("section", "auto-form");
     autoForm.setAttribute("aria-label", "Create or edit an automation");
@@ -1778,16 +2207,19 @@
     var autoName = el("input", "txt");
     autoName.type = "text"; autoName.maxLength = 120; autoName.autocomplete = "off";
     autoName.setAttribute("aria-label", "Automation name");
-    var autoAction = el("select", "sel");
-    [["reminder", "Reminder (no model call)"], ["pi", "Pi task (text-only, no tools)"]].forEach(function (x) {
-      var o = el("option", "", x[1]); o.value = x[0]; autoAction.appendChild(o);
-    });
-    var autoOrigin = el("select", "sel");
-    autoOrigin.setAttribute("aria-label", "Exact origin conversation");
-    var autoTrigger = el("select", "sel");
-    [["once", "One time"], ["interval", "Every N minutes"], ["weekdays", "Weekdays at a clock time"], ["event", "File ready event"]].forEach(function (x) {
-      var o = el("option", "", x[1]); o.value = x[0]; autoTrigger.appendChild(o);
-    });
+    var autoAction = uiSelect("sel", "", "Choose an action", [
+      { value: "reminder", label: "Reminder (no model call)" },
+      { value: "pi", label: "Pi task (text-only, no tools)" }
+    ]);
+    var autoOrigin = uiSelect("sel", "", "Choose a linked conversation", []);
+    var autoTrigger = uiSelect("sel", "", "Choose a trigger", [
+      { value: "once", label: "One time" },
+      { value: "interval", label: "Every N minutes" },
+      { value: "weekdays", label: "Weekdays at a clock time" },
+      { value: "event", label: "File ready event" }
+    ]);
+    autoAction.value = "reminder";
+    autoTrigger.value = "once";
     var autoAt = el("input", "txt"); autoAt.type = "datetime-local";
     var autoMinutes = el("input", "txt"); autoMinutes.type = "number"; autoMinutes.min = "1"; autoMinutes.max = "10080"; autoMinutes.value = "60";
     var autoPollMinutes = el("input", "txt"); autoPollMinutes.type = "number"; autoPollMinutes.min = "5"; autoPollMinutes.max = "1440"; autoPollMinutes.value = "5";
@@ -1802,9 +2234,7 @@
     autoText.setAttribute("aria-label", "Reminder text or Pi prompt");
     var autoOnceField, autoIntervalField, autoWeekField, autoEventField, autoExpiryField;
     function autoField(label, input) {
-      var l = el("label", "auto-field", label);
-      l.appendChild(input);
-      return l;
+      return uiField(label, input, "auto-field");
     }
     autoForm.appendChild(autoFormTitle);
     autoForm.appendChild(autoFormNote);
@@ -1836,7 +2266,7 @@
     automationView.appendChild(autoFilter);
     automationView.appendChild(autoForm);
     automationView.appendChild(autoList);
-    var autoEdit = null, autoFilterValue = "all";
+    var autoEdit = null, autoFilterValue = "all", autoListKey = null;
     var autoAtLabel = autoOnceField.firstChild;
     var autoOriginTopics = [];
     function autoLocalValue(date) {
@@ -1848,13 +2278,10 @@
       return d && !isNaN(d.getTime()) ? d.toLocaleString() : "not set";
     }
     function autoSetOptions(select, rows, selected, placeholder) {
-      select.textContent = "";
-      var first = el("option", "", placeholder); first.value = ""; select.appendChild(first);
-      rows.forEach(function (row) {
-        var opt = el("option", "", row.label); opt.value = row.value; select.appendChild(opt);
-      });
-      if (selected && Array.prototype.some.call(select.options, function (o) { return o.value === selected; })) { select.value = selected; }
-      else if (select.options.length > 1) { select.selectedIndex = 1; }
+      select.setAttribute("placeholder", placeholder);
+      setUISelectItems(select, rows.map(function (row) { return { value: row.value, label: row.label }; }));
+      var exists = rows.some(function (row) { return row.value === selected; });
+      select.value = exists ? selected : rows.length ? rows[0].value : null;
     }
     function autoOriginKey(thread, conv, runtime) { return String(thread) + ":" + String(conv) + ":" + runtime; }
     function autoFillOrigins(preferred) {
@@ -1890,10 +2317,16 @@
       if (kind === "event" && autoAction.value !== "pi") { autoAction.value = "pi"; autoFillOrigins(); }
       autoAtLabel.textContent = kind === "interval" ? "First run (your local time)" : "Run at (your local time)";
     }
-    autoAction.addEventListener("change", function () { autoFillOrigins(); autoUpdateFields(); });
-    autoTrigger.addEventListener("change", autoUpdateFields);
+    autoAction.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      autoFillOrigins(); autoUpdateFields();
+    });
+    autoTrigger.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      autoUpdateFields();
+    });
     autoSave.addEventListener("click", function () {
-      var picked = autoOrigin.value.split(":");
+      var picked = (autoOrigin.value || "").split(":");
       if (picked.length !== 3 || !picked[0] || !picked[1] || !picked[2]) { toast({ ok: false, message: "Choose an exact origin conversation." }); return; }
       var kind = autoTrigger.value, trigger = { kind: kind }, expires = "";
       if (kind === "once" || kind === "interval") {
@@ -1977,25 +2410,40 @@
     function autoFilterList() {
       autoFilter.textContent = "";
       [["all", "All"], ["draft", "Needs review"], ["active", "Active"], ["paused", "Paused"], ["finished", "Finished"]].forEach(function (x) {
-        var b = button(x[1], "chip" + (autoFilterValue === x[0] ? " on" : ""));
-        b.setAttribute("aria-pressed", autoFilterValue === x[0] ? "true" : "false");
-        b.addEventListener("click", function () { autoFilterValue = x[0]; autoFilterList(); drawAutomations(); });
-        autoFilter.appendChild(b);
+        var toggle = el("ui-toggle", "");
+        toggle.setAttribute("value", x[0]);
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip";
+        b.textContent = x[1];
+        toggle.appendChild(b);
+        autoFilter.appendChild(toggle);
       });
+      autoFilter.value = [autoFilterValue];
     }
+    autoFilter.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      autoFilterValue = event.detail.value && event.detail.value.length ? event.detail.value[0] : "all";
+      drawAutomations();
+    });
     autoFilterList();
-    function autoRunSummary(run) {
-      if (!run) { return "No runs yet."; }
-      return autoStatus(run.state) + " · " + autoDate(run.started);
-    }
     function drawAutomations() {
       if (!automationView || automationView.hidden) { return; }
       autoFillOrigins();
-      autoList.textContent = "";
-      if (!state) { autoList.appendChild(el("p", "empty", "Loading automations…")); return; }
+      if (!state) {
+        autoListKey = null;
+        autoList.textContent = "";
+        autoList.appendChild(el("p", "empty", "Loading automations…"));
+        return;
+      }
       var items = (state.automations || []).filter(function (x) {
         return autoFilterValue === "all" || x.definition.state === autoFilterValue;
       });
+      // Polling must not close an unchanged review or steal Timeline focus.
+      var listKey = JSON.stringify([autoFilterValue, items]);
+      if (listKey === autoListKey) { return; }
+      autoListKey = listKey;
+      autoList.textContent = "";
       if (!items.length) {
         autoList.appendChild(el("p", "empty", autoFilterValue === "all" ? "No automations yet. Create a draft above." : "No automations in this group."));
         return;
@@ -2012,13 +2460,39 @@
         review.appendChild(el("summary", "", "Review exact prompt and delivery"));
         review.appendChild(el("p", "auto-prompt", def.text));
         review.appendChild(el("p", "auto-safety", def.action === "pi" ? "This prompt is the task input; Pi's system instructions still apply. No workspace files or tools are available. Results are stored for the exact origin; a relinked topic does not receive them." : "This reminder is stored and posted only to the exact originating conversation. It does not start an agent turn."));
+        var runRecords = [];
         if (item.lastRun) {
-          review.appendChild(el("p", "auto-run", autoRunSummary(item.lastRun)));
-          if (item.lastRun.result) { review.appendChild(el("pre", "auto-result", item.lastRun.result)); }
-        } else { review.appendChild(el("p", "auto-run", "No runs yet.")); }
-        if (item.unknownRun && (!item.lastRun || item.unknownRun.id !== item.lastRun.id)) {
-          review.appendChild(el("p", "auto-run", "Unresolved unknown outcome · " + autoDate(item.unknownRun.started)));
+          var unknownOutcome = item.lastRun.state === "unknown";
+          runRecords.push({
+            run: item.lastRun,
+            title: unknownOutcome ? "Unresolved unknown outcome" : "Latest recorded outcome: " + autoStatus(item.lastRun.state),
+            description: unknownOutcome ? "This occurrence may already have run. It will not be retried automatically." : item.lastRun.result || "No result text was stored."
+          });
         }
+        if (item.unknownRun && (!item.lastRun || item.unknownRun.id !== item.lastRun.id)) {
+          runRecords.push({ run: item.unknownRun, title: "Unresolved unknown outcome", description: "This occurrence may already have run. It will not be retried automatically." });
+        }
+        if (runRecords.length) {
+          runRecords.sort(function (a, b) { return new Date(a.run.started).getTime() - new Date(b.run.started).getTime(); });
+          review.appendChild(el("p", "auto-run-records-label", "Available run records · not a full history."));
+          var timeline = el("ui-timeline", "auto-run-timeline");
+          timeline.setAttribute("aria-label", "Available automation run records, not a full history");
+          runRecords.forEach(function (record, index) {
+            var run = record.run, event = el("ui-timeline-item", "");
+            event.setAttribute("value", String(run.id || "run-" + index));
+            event.appendChild(el("ui-timeline-marker", ""));
+            event.appendChild(el("ui-timeline-connector", ""));
+            event.appendChild(el("ui-timeline-title", "", record.title));
+            var time = el("ui-timeline-time", ""), date = el("time", "", autoDate(run.started));
+            var started = new Date(run.started);
+            if (!isNaN(started.getTime())) { date.setAttribute("datetime", started.toISOString()); }
+            time.appendChild(date);
+            event.appendChild(time);
+            event.appendChild(el("ui-timeline-description", "", record.description));
+            timeline.appendChild(event);
+          });
+          review.appendChild(timeline);
+        } else { review.appendChild(el("p", "auto-run", "No runs yet.")); }
         var actions = el("div", "auto-actions");
         if (def.state === "draft" || def.state === "paused") {
           var enable = button(def.state === "paused" ? "Resume" : "Approve & enable", "btn small");
@@ -2073,14 +2547,13 @@
     search.placeholder = "Search name, folder or agent";
     search.setAttribute("aria-label", "Search agents");
     search.autocomplete = "off";
-    var reload = button("↻", "ibtn", "Refresh now");
-    var groupSel = el("select", "sel");
-    groupSel.setAttribute("aria-label", "Group agents");
-    [["none", "No grouping"], ["state", "Group by state"], ["folder", "Group by folder"], ["session", "Group by Rex session"]].forEach(function (o) {
-      var op = el("option", "", o[1]);
-      op.value = o[0];
-      groupSel.appendChild(op);
-    });
+    var reload = button("Refresh", "btn small", "Refresh now");
+    var groupSel = uiSelect("sel", "Group agents", "Group agents", [
+      { value: "none", label: "No grouping" },
+      { value: "state", label: "Group by state" },
+      { value: "folder", label: "Group by folder" },
+      { value: "session", label: "Group by Rex session" }
+    ]);
     groupSel.value = group;
     var expandAll = button("Expand all", "chip");
     expandAll.hidden = true;
@@ -2102,7 +2575,12 @@
 
     search.addEventListener("input", function () { query = search.value.trim().toLowerCase(); drawAgents(); });
     reload.addEventListener("click", function () { hap("light"); refresh(); });
-    groupSel.addEventListener("change", function () { group = groupSel.value; save("rex-tg.panel.group", group === "none" ? null : group); drawAgents(); });
+    groupSel.addEventListener("valuechange", function (event) {
+      if (event.detail.reason === "imperative") { return; }
+      group = String(event.detail.value || "none");
+      save("rex-tg.panel.group", group === "none" ? null : group);
+      drawAgents();
+    });
     expandAll.addEventListener("click", function () {
       hap("light");
       var shown = visible();
@@ -2135,7 +2613,7 @@
     });
     boardHeading.appendChild(boardBrowser);
     boardHead.appendChild(boardHeading);
-    boardHead.appendChild(el("p", "board-subtitle", "Inspect a linked session or send a prompt to that exact conversation. Live state refreshes every five seconds."));
+    boardHead.appendChild(el("p", "board-subtitle", "Open a linked conversation or send a prompt. Waiting needs your input. Done moves to Idle when you open Annotate."));
     var boardFilterField = el("ui-field", "board-filter-field");
     var boardFilterLabel = el("ui-field-label", "board-filter-label", "Filter by status");
     var boardFilterRoot = el("ui-radio-group", "board-filter");
@@ -2148,12 +2626,18 @@
     var boardUpdate = el("div", "board-update");
     var boardUpdateText = el("span", "board-update-text", "Loading Board…");
     boardUpdateText.setAttribute("role", "status");
+    var boardProgress = el("ui-progress", "board-progress");
+    boardProgress.setAttribute("aria-label", "Refreshing Board");
+    boardProgress.appendChild(el("ui-progress-track", ""));
+    boardProgress.firstChild.appendChild(el("ui-progress-indicator", ""));
+    boardProgress.hidden = true;
     var boardRetry = button("Try again", "btn small");
     boardRetry.hidden = true;
     boardRetry.addEventListener("click", function () {
       if (boardRetry.getAttribute("aria-disabled") !== "true") { refresh(true); }
     });
     boardUpdate.appendChild(boardUpdateText);
+    boardUpdate.appendChild(boardProgress);
     boardUpdate.appendChild(boardRetry);
     var boardGrid = el("div", "board-grid");
     var boardEmpty = el("div", "empty");
@@ -2167,12 +2651,58 @@
     boardView.appendChild(boardEmpty);
     boardView.appendChild(boardFoot);
 
+    var commandDialog = el("ui-dialog", "command-dialog-root");
+    var commandTrigger = el("ui-dialog-trigger", "");
+    commandTrigger.setAttribute("shortcut", "mod+k");
+    var commandButton = document.createElement("button");
+    commandButton.type = "button";
+    commandButton.className = "command-launcher";
+    commandButton.setAttribute("aria-label", "Search agents, topics and views");
+    commandButton.appendChild(document.createTextNode("Search"));
+    var commandShortcut = el("ui-dialog-shortcut", "command-shortcut");
+    commandButton.appendChild(commandShortcut);
+    commandTrigger.appendChild(commandButton);
+    var commandBackdrop = el("ui-dialog-backdrop", "command-dialog-backdrop");
+    commandBackdrop.hidden = true;
+    var commandContent = el("ui-dialog-content", "command-dialog-content");
+    commandContent.setAttribute("initial-focus", "#panel-command-input");
+    commandContent.setAttribute("keep-mounted", "");
+    commandContent.hidden = true;
+    commandContent.appendChild(el("ui-dialog-title", "command-dialog-title", "Find an agent or view"));
+    commandContent.appendChild(el("ui-dialog-description", "command-dialog-description", "Navigation only. Selecting a session focuses its card; it does not open, reconnect or send."));
+    var commandRoot = el("ui-command", "command-root");
+    var commandInputWrap = el("ui-command-input", "command-input");
+    var commandInput = document.createElement("input");
+    commandInput.id = "panel-command-input";
+    commandInput.type = "search";
+    commandInput.setAttribute("aria-label", "Search agents, topics and views");
+    commandInput.placeholder = "Search agents, topics or views…";
+    commandInputWrap.appendChild(commandInput);
+    var commandEmpty = el("ui-command-empty", "command-empty", "No matching agents or views.");
+    var commandList = el("ui-command-list", "command-list");
+    var commandNavigation = el("ui-command-group", "");
+    commandNavigation.appendChild(el("ui-command-group-label", "", "Views"));
+    var commandSessions = el("ui-command-group", "");
+    commandSessions.appendChild(el("ui-command-group-label", "", "Agents and linked sessions"));
+    commandList.appendChild(commandNavigation);
+    commandList.appendChild(el("ui-command-separator", ""));
+    commandList.appendChild(commandSessions);
+    commandRoot.appendChild(commandInputWrap);
+    commandRoot.appendChild(commandEmpty);
+    commandRoot.appendChild(commandList);
+    commandContent.appendChild(commandRoot);
+    commandDialog.appendChild(commandTrigger);
+    commandDialog.appendChild(commandBackdrop);
+    commandDialog.appendChild(commandContent);
+    header.insertBefore(commandDialog, header.querySelector(".tools"));
+
     var boardPromptDialog = el("ui-dialog", "board-prompt-dialog");
     boardPromptDialog.setAttribute("presentation", "auto");
     var boardPromptBackdrop = el("ui-dialog-backdrop", "board-prompt-backdrop");
     boardPromptBackdrop.hidden = true;
     var boardPromptContent = el("ui-dialog-content", "board-prompt-content");
     boardPromptContent.setAttribute("initial-focus", "#board-prompt-text");
+    boardPromptContent.setAttribute("keep-mounted", "");
     boardPromptContent.hidden = true;
     boardPromptContent.appendChild(el("ui-dialog-title", "board-prompt-title", "Send a prompt"));
     boardPromptContent.appendChild(el("ui-dialog-description", "board-prompt-description", "This message goes to the exact topic and conversation linked to this session."));
@@ -2185,7 +2715,7 @@
     boardPromptControl.setAttribute("auto-resize", "");
     boardPromptControl.setAttribute("submit-shortcut", "mod+enter");
     var boardPromptText = el("textarea", "board-prompt-text");
-    boardPromptText.id = "board-prompt-text";
+    controlElement(boardPromptText).id = "board-prompt-text";
     boardPromptText.rows = 6;
     boardPromptText.maxLength = 16000;
     boardPromptText.placeholder = "What should the agent do?";
@@ -2200,6 +2730,7 @@
     boardPromptForm.appendChild(boardPromptStatus);
     var boardPromptActions = el("div", "board-prompt-actions");
     var boardPromptSend = button("Send prompt", "btn primary");
+    boardPromptSend.setAttribute("data-agent-confirm", "Sends this prompt to the exact linked session.");
     boardPromptSend.type = "submit";
     var boardPromptClose = el("ui-dialog-close", "board-prompt-close");
     var boardPromptCancel = button("Cancel", "btn");
@@ -2216,12 +2747,10 @@
     var boardFilterOptions = [
       { value: "all", label: "All" },
       { value: "working", label: "Working" },
-      { value: "blocked", label: "Blocked" },
+      { value: "waiting", label: "Waiting" },
       { value: "idle", label: "Idle" },
       { value: "done", label: "Done" },
-      { value: "error", label: "Error" },
-      { value: "unknown", label: "Unknown" },
-      { value: "empty", label: "No state" }
+      { value: "attention", label: "Needs attention" }
     ];
     if (!boardFilterOptions.some(function (option) { return option.value === boardFilter; })) { boardFilter = "all"; }
     boardFilterRoot.setAttribute("default-value", boardFilter);
@@ -2244,12 +2773,11 @@
         drawBoard();
       }
     });
-    var boardGroupOrder = ["working", "blocked", "idle", "done", "error", "unknown", "empty"];
+    var boardGroupOrder = ["working", "waiting", "idle", "done", "attention"];
     var boardGroupLabel = {
-      working: "Working", blocked: "Blocked", idle: "Idle", done: "Done", error: "Error",
-      unknown: "Unknown", empty: "State unavailable"
+      working: "Working", waiting: "Waiting", idle: "Idle", done: "Done", attention: "Needs attention"
     };
-    var boardStateValues = ["working", "blocked", "idle", "done", "error"];
+    var boardStateValues = ["working", "blocked", "idle", "done"];
     function setBoardNotice(message) {
       boardNoticeText = message || "";
       boardNotice.textContent = boardNoticeText;
@@ -2278,15 +2806,98 @@
       });
       return found;
     }
+    function commandItem(parent, value, label) {
+      var item = el("ui-command-item", "");
+      item.setAttribute("value", value);
+      item.textContent = label;
+      parent.appendChild(item);
+      return item;
+    }
+    function rebuildCommands() {
+      commandNavigation.textContent = "";
+      commandNavigation.appendChild(el("ui-command-group-label", "", "Views"));
+      commandItem(commandNavigation, "tab:agents", "Agents");
+      commandItem(commandNavigation, "tab:topics", "Topics");
+      commandItem(commandNavigation, "tab:board", "Agent Board");
+      commandSessions.textContent = "";
+      commandSessions.appendChild(el("ui-command-group-label", "", "Agents and linked sessions"));
+      (state && state.agents || []).forEach(function (agent) {
+        if (!agent.pane) { return; }
+        var name = agent.name || ("Pane " + agent.pane);
+        commandItem(commandSessions, "agent:" + String(agent.pane), name + " · " + (agent.agent || "agent") + " · pane " + agent.pane);
+      });
+      boardAgents().forEach(function (agent) {
+        var pair = boardPair(agent);
+        commandItem(commandSessions, "session:" + pair.key,
+          boardTitle(agent) + " · " + (agent.agent || "agent") + " · topic " + pair.thread + "/" + pair.conv);
+      });
+    }
+    commandDialog.addEventListener("openchange", function (event) {
+      if (event.detail.value) {
+        commandInput.value = "";
+        rebuildCommands();
+      }
+    });
+    commandRoot.addEventListener("action", function (event) {
+      var value = String(event.detail.value || "");
+      commandDialog.open = false;
+      if (value.indexOf("tab:") === 0) {
+        setTab(value.slice(4));
+        return;
+      }
+      if (value.indexOf("agent:") === 0) {
+        var pane = value.slice(6), agent = (state && state.agents || []).filter(function (row) { return String(row.pane) === pane; })[0];
+        if (!agent) { toast({ ok: false, message: "This agent is no longer in the loaded list. Refresh and search again." }); return; }
+        filters = {};
+        query = pane.toLowerCase();
+        search.value = query;
+        open[pane] = true;
+        setTab("agents");
+        drawHead();
+        drawAgents();
+        window.requestAnimationFrame(function () {
+          var card = cards[pane] && cards[pane].el;
+          if (card && card.isConnected) { card.scrollIntoView({ block: "center" }); var trigger = card.querySelector(".rowmain"); if (trigger) { trigger.focus({ preventScroll: true }); } }
+        });
+        return;
+      }
+      if (value.indexOf("session:") === 0) {
+        var key = value.slice(8);
+        refresh(true).then(function () {
+          var stillLinked = !refreshError && boardAgents().some(function (agent) { var pair = boardPair(agent); return pair && pair.key === key; });
+          if (!stillLinked) {
+            setTab("board");
+            setBoardNotice("This session link changed or could not be verified. Refresh the Board and choose the current card.");
+            return;
+          }
+          boardFilter = "all";
+          save("rex-tg.panel.board-filter", null);
+          boardFilterRoot.value = "all";
+          setBoardNotice("");
+          setTab("board");
+          drawBoard();
+          window.requestAnimationFrame(function () {
+            var entry = boardCards[key];
+            if (!entry || !boardGrid.contains(entry.el)) { return; }
+            entry.el.scrollIntoView({ block: "center" });
+            entry.el.focus({ preventScroll: true });
+          });
+        });
+      }
+    });
     function boardStatus(agent) {
       var raw = typeof agent.rexState === "string" ? agent.rexState : "";
-      if (raw === "") { return "empty"; }
-      return boardStateValues.indexOf(raw) >= 0 ? raw : "unknown";
+      if (raw === "blocked") { return "waiting"; }
+      if (raw === "done" && agent.doneSeen === true) { return "idle"; }
+      return boardStateValues.indexOf(raw) >= 0 ? raw : "attention";
     }
     function boardStatusText(agent) {
       var raw = typeof agent.rexState === "string" ? agent.rexState : "";
+      if (raw === "blocked") { return "Waiting"; }
+      if (raw === "done" && agent.doneSeen === true) { return "Idle"; }
       if (raw === "") { return "State unavailable"; }
       if (raw === "unknown") { return "Unknown"; }
+      if (raw === "error") { return "Error"; }
       if (boardStateValues.indexOf(raw) >= 0) { return raw.charAt(0).toUpperCase() + raw.slice(1); }
       return "Unrecognized: " + raw;
     }
@@ -2298,54 +2909,82 @@
     }
     function boardCard(agent, pair) {
       var status = boardStatus(agent), titleText = boardTitle(agent);
-      var signature = JSON.stringify([pair.thread, pair.conv, titleText, agent.title, agent.agent, agent.folder, agent.rexState]);
-      var old = boardCards[pair.key];
-      if (old && old.el.getAttribute("aria-busy") === "true") {
-        if (!pendingBoardReturn()) { return old.el; }
-        old.el.removeAttribute("aria-busy");
-        Array.prototype.forEach.call(old.el.querySelectorAll("button"), function (b) { b.disabled = !!boardRejected[pair.key]; });
+      var signature = JSON.stringify([pair.thread, pair.conv, titleText, agent.title, agent.agent, agent.folder, agent.rexState, status, agent.doneAt, agent.doneSeen]);
+      var entry = boardCards[pair.key];
+      if (entry && entry.el.getAttribute("aria-busy") === "true") {
+        if (!pendingBoardReturn()) { return entry.el; }
+        entry.el.removeAttribute("aria-busy");
       }
-      if (old && old.signature === signature) { return old.el; }
-      var card = el("div", "board-card board-tone-" + status);
-      card.id = "board-session-" + pair.thread + "-" + pair.conv;
-      card.tabIndex = -1;
-      card.setAttribute("role", "group");
-      card.setAttribute("data-board-pair", pair.key);
-      card.setAttribute("data-board-thread", pair.thread);
-      card.setAttribute("data-board-conv", pair.conv);
-      card.setAttribute("data-board-status", status);
-      card.setAttribute("aria-label", titleText + "; " + (agent.agent || "agent unavailable") + "; " + (agent.folder || "folder unavailable") + "; " + boardStatusText(agent));
-      card.appendChild(el("span", "board-card-name", titleText));
-      if (agent.title && agent.title !== titleText) { card.appendChild(el("span", "board-card-title", agent.title)); }
-      var meta = el("span", "board-card-meta");
-      meta.appendChild(el("span", "board-card-agent", agent.agent || "Agent unavailable"));
-      card.appendChild(meta);
-      card.appendChild(el("span", "board-card-folder", agent.folder || "Folder unavailable"));
-      card.appendChild(el("span", "board-card-state", boardStatusText(agent)));
-      var actions = el("div", "board-card-actions");
-      var annotate = button("Annotate", "btn small");
-      annotate.type = "button";
-      annotate.setAttribute("data-board-pair", pair.key);
-      annotate.disabled = !!boardRejected[pair.key];
-      annotate.addEventListener("click", function () { launchBoardCard(agent, pair, card); });
-      var prompt = button("Prompt", "btn small primary");
-      prompt.type = "button";
-      prompt.setAttribute("data-board-pair", pair.key);
-      prompt.setAttribute("aria-label", "Send a prompt to " + titleText);
-      prompt.disabled = !!boardRejected[pair.key];
-      prompt.addEventListener("click", function () { openBoardPrompt(agent, pair); });
-      actions.appendChild(annotate);
-      actions.appendChild(prompt);
-      card.appendChild(actions);
-      boardCards[pair.key] = { signature: signature, el: card };
-      return card;
+      if (!entry) {
+        var card = el("div", "board-card");
+        card.id = "board-session-" + pair.thread + "-" + pair.conv;
+        card.tabIndex = -1;
+        card.setAttribute("role", "group");
+        card.setAttribute("data-board-pair", pair.key);
+        var name = el("span", "board-card-name");
+        var title = el("span", "board-card-title");
+        var meta = el("span", "board-card-meta");
+        var runtime = el("span", "board-card-agent");
+        var folder = el("span", "board-card-folder");
+        var stateLabel = el("span", "board-card-state");
+        var actions = el("div", "board-card-actions");
+        var annotate = button("Annotate", "btn small");
+        annotate.type = "button";
+        annotate.setAttribute("data-board-action", "annotate");
+        var prompt = button("Prompt", "btn small primary");
+        prompt.type = "button";
+        prompt.setAttribute("data-board-action", "prompt");
+        entry = { signature: "", el: card, name: name, title: title, runtime: runtime, folder: folder, state: stateLabel, annotate: annotate, prompt: prompt, agent: agent, pair: pair };
+        annotate.addEventListener("click", function () { launchBoardCard(entry.agent, entry.pair, card); });
+        prompt.addEventListener("click", function () { openBoardPrompt(entry.agent, entry.pair); });
+        meta.appendChild(runtime);
+        actions.appendChild(annotate);
+        actions.appendChild(prompt);
+        card.appendChild(name);
+        card.appendChild(title);
+        card.appendChild(meta);
+        card.appendChild(folder);
+        card.appendChild(stateLabel);
+        card.appendChild(actions);
+        boardCards[pair.key] = entry;
+      }
+      entry.agent = agent;
+      entry.pair = pair;
+      // Busy and rejected states can change without a new display signature.
+      entry.annotate.disabled = !!boardRejected[pair.key];
+      entry.prompt.disabled = !!boardRejected[pair.key];
+      if (entry.signature === signature) { return entry.el; }
+      entry.el.className = "board-card board-tone-" + status;
+      entry.el.id = "board-session-" + pair.thread + "-" + pair.conv;
+      entry.el.setAttribute("data-board-thread", pair.thread);
+      entry.el.setAttribute("data-board-conv", pair.conv);
+      entry.el.setAttribute("data-board-status", status);
+      entry.el.setAttribute("aria-label", titleText + "; " + (agent.agent || "agent unavailable") + "; " + (agent.folder || "folder unavailable") + "; " + boardStatusText(agent));
+      entry.name.textContent = titleText;
+      entry.title.textContent = agent.title || "";
+      entry.title.hidden = !agent.title || agent.title === titleText;
+      entry.runtime.textContent = agent.agent || "Agent unavailable";
+      entry.folder.textContent = agent.folder || "Folder unavailable";
+      entry.state.textContent = boardStatusText(agent);
+      entry.annotate.setAttribute("data-board-pair", pair.key);
+      entry.annotate.setAttribute("aria-label", "Open Annotate for " + titleText);
+      entry.prompt.setAttribute("data-board-pair", pair.key);
+      entry.prompt.setAttribute("aria-label", "Send a prompt to " + titleText);
+      entry.signature = signature;
+      return entry.el;
     }
     function drawBoard() {
       if (!state) { return; }
-      var focusPair = "";
-      if (boardView.contains(document.activeElement)) { focusPair = document.activeElement.getAttribute("data-board-pair") || ""; }
+      var focused = null, active = document.activeElement;
+      if (boardView.contains(active)) {
+        var focusedCard = active.closest(".board-card[data-board-pair]");
+        if (focusedCard) {
+          var focusedAction = active.closest("[data-board-action]");
+          focused = { pair: focusedCard.getAttribute("data-board-pair"), action: focusedAction && focusedAction.getAttribute("data-board-action"), card: focusedCard };
+        }
+      }
       var linked = boardAgents();
-      var seen = Object.create(null), groups = Object.create(null);
+      var seen = Object.create(null), groups = Object.create(null), neededColumns = Object.create(null), neededCards = Object.create(null);
       boardGroupOrder.forEach(function (key) { groups[key] = []; });
       linked.forEach(function (agent) {
         var pair = boardPair(agent), status = boardStatus(agent);
@@ -2354,38 +2993,91 @@
       });
       Object.keys(boardCards).forEach(function (key) { if (!seen[key]) { delete boardCards[key]; } });
       Object.keys(boardRejected).forEach(function (key) { if (!seen[key]) { delete boardRejected[key]; } });
-      boardGrid.textContent = "";
+
       var visible = 0;
       boardGroupOrder.forEach(function (key) {
         var rows = groups[key];
         if (!rows.length) { return; }
         visible += rows.length;
-        var column = el("section", "board-column");
-        column.setAttribute("aria-label", boardGroupLabel[key] + ", " + rows.length + " sessions");
-        var h = el("div", "board-column-head board-tone-" + key);
-        h.appendChild(el("i", "board-tone-dot", ""));
-        h.appendChild(el("h3", "board-column-title", boardGroupLabel[key]));
-        h.appendChild(el("span", "board-column-count", String(rows.length)));
-        var cardsList = el("div", "board-cards");
-        rows.forEach(function (row) { cardsList.appendChild(boardCard(row.agent, row.pair)); });
-        column.appendChild(h);
-        column.appendChild(cardsList);
-        boardGrid.appendChild(column);
+        neededColumns[key] = true;
+        if (!boardColumns[key]) {
+          var column = el("section", "board-column");
+          var head = el("div", "board-column-head board-tone-" + key);
+          var dot = el("i", "board-tone-dot", "");
+          dot.setAttribute("aria-hidden", "true");
+          var title = el("h3", "board-column-title", boardGroupLabel[key]);
+          var count = el("span", "board-column-count", "");
+          var cards = el("div", "board-cards");
+          column.appendChild(head);
+          head.appendChild(dot);
+          head.appendChild(title);
+          head.appendChild(count);
+          column.appendChild(cards);
+          boardColumns[key] = { el: column, title: title, count: count, cards: cards };
+          column.setAttribute("data-board-column", key);
+        }
+        var entry = boardColumns[key];
+        entry.el.setAttribute("aria-label", boardGroupLabel[key] + ", " + rows.length + " sessions");
+        if (entry.count.textContent !== String(rows.length)) { entry.count.textContent = String(rows.length); }
+        rows.forEach(function (row) {
+          var card = boardCard(row.agent, row.pair);
+          neededCards[row.pair.key] = key;
+          row.el = card;
+        });
       });
-      boardEmpty.textContent = "";
-      boardEmpty.hidden = linked.length > 0 && visible > 0;
-      boardGrid.hidden = visible === 0;
-      if (!linked.length) {
-        boardEmpty.appendChild(el("div", "eico", "◌"));
-        boardEmpty.appendChild(el("div", "etitle", "No linked sessions"));
-        boardEmpty.appendChild(el("div", "ehint", "A session appears here when its Telegram topic is linked."));
-      } else if (!visible) {
-        boardEmpty.appendChild(el("div", "etitle", "No sessions match this status."));
-        boardEmpty.appendChild(el("div", "ehint", "Choose All to show every linked session."));
+
+      // Remove obsolete columns before ordering, so retained columns stay mounted.
+      boardGroupOrder.forEach(function (key) {
+        if (boardColumns[key] && !neededColumns[key]) { boardColumns[key].el.remove(); }
+      });
+      var nextColumn = boardGrid.firstElementChild;
+      boardGroupOrder.forEach(function (key) {
+        if (!neededColumns[key]) { return; }
+        var column = boardColumns[key].el;
+        if (column !== nextColumn) { boardGrid.insertBefore(column, nextColumn); }
+        nextColumn = column.nextElementSibling;
+      });
+      boardGroupOrder.forEach(function (key) {
+        var cards = boardColumns[key] && boardColumns[key].cards;
+        if (!cards) { return; }
+        Array.from(cards.children).forEach(function (card) {
+          if (neededCards[card.getAttribute("data-board-pair")] !== key) { card.remove(); }
+        });
+      });
+      boardGroupOrder.forEach(function (key) {
+        var rows = groups[key];
+        if (!rows.length) { return; }
+        var cards = boardColumns[key].cards, nextCard = cards.firstElementChild;
+        rows.forEach(function (row) {
+          if (row.el !== nextCard) { cards.insertBefore(row.el, nextCard); }
+          nextCard = row.el.nextElementSibling;
+        });
+      });
+
+      var emptyKey = !linked.length ? "unlinked" : !visible ? "filtered" : "";
+      if (boardEmptyKey !== emptyKey) {
+        boardEmptyKey = emptyKey;
+        boardEmpty.textContent = "";
+        if (emptyKey === "unlinked") {
+          boardEmpty.appendChild(el("div", "eico", "◌"));
+          boardEmpty.appendChild(el("div", "etitle", "No linked sessions"));
+          boardEmpty.appendChild(el("div", "ehint", "A session appears here when its Telegram topic is linked."));
+        } else if (emptyKey === "filtered") {
+          boardEmpty.appendChild(el("div", "etitle", "No sessions match this status."));
+          boardEmpty.appendChild(el("div", "ehint", "Choose All to show every linked session."));
+        }
       }
-      boardFoot.textContent = "Updated " + (state.at || "") + " · " + linked.length + " linked sessions";
-      if (focusPair && boardCards[focusPair] && boardGrid.contains(boardCards[focusPair].el)) {
-        try { boardCards[focusPair].el.focus({ preventScroll: true }); } catch (e) { /* card moved or disappeared */ }
+      boardEmpty.hidden = !emptyKey;
+      boardGrid.hidden = visible === 0;
+      var foot = "Updated " + (state.at || "") + " · " + linked.length + " linked sessions";
+      if (boardFoot.textContent !== foot) { boardFoot.textContent = foot; }
+      if (focused) {
+        var current = boardCards[focused.pair], target = current && (focused.action ? current.el.querySelector('[data-board-action="' + focused.action + '"]') : current.el);
+        if (target && boardGrid.contains(current.el) && !target.disabled) {
+          if (document.activeElement !== target) { try { target.focus({ preventScroll: true }); } catch (e) { /* focus is unavailable */ } }
+        } else if (!document.activeElement || document.activeElement === document.body || !boardView.contains(document.activeElement)) {
+          try { boardTitleHeading.focus({ preventScroll: true }); } catch (e2) { /* focus is unavailable */ }
+        }
       }
     }
     function boardReturnURL() {
@@ -2396,10 +3088,10 @@
       if (localBrowserMode) { query.set("local", "1"); }
       return location.pathname + "?" + query.toString() + (localBrowserMode ? "" : location.hash);
     }
-    function saveBoardReturn(pair) {
+    function saveBoardReturn(pair, notice) {
       try {
         sessionStorage.setItem("rex-tg.panel.board-return", JSON.stringify({
-          thread: pair.thread, conv: pair.conv, pair: pair.key, scrollY: window.scrollY, url: boardReturnURL()
+          thread: pair.thread, conv: pair.conv, pair: pair.key, scrollY: window.scrollY, url: boardReturnURL(), notice: notice || ""
         }));
       } catch (e) { /* browser history still returns to the Board */ }
     }
@@ -2408,6 +3100,7 @@
       var record = pendingBoardReturn();
       if (!record) { return; }
       try { sessionStorage.removeItem("rex-tg.panel.board-return"); } catch (e2) { /* restored on this render only */ }
+      if (record.notice) { setBoardNotice(record.notice); }
       var pair = boardPair({ topic: { thread: record.thread, conv: record.conv } });
       var y = typeof record.scrollY === "number" && isFinite(record.scrollY) ? Math.max(0, record.scrollY) : 0;
       window.requestAnimationFrame(function () {
@@ -2424,11 +3117,20 @@
       if (boardRejected[pair.key] || card.getAttribute("aria-busy") === "true") { return; }
       card.setAttribute("aria-busy", "true");
       Array.prototype.forEach.call(card.querySelectorAll("button"), function (b) { b.disabled = true; });
+      var boardSeenNotice = "";
       api("api/launch?go=annotate&t=" + encodeURIComponent(pair.thread) + "&conv=" + encodeURIComponent(pair.conv))
         .then(function (result) {
           if (!result.page) { throw new Error("No Annotate page was returned."); }
+          if (agent.rexState !== "done" || agent.doneSeen === true || !agent.doneAt) { return result; }
+          return post({ op: "board_seen", thread: Number(pair.thread), conv: Number(pair.conv), done_at: agent.doneAt }, card)
+            .then(function (marked) {
+              if (!marked.ok) { boardSeenNotice = "Annotate opened, but rex-tg could not mark this Done item as opened. Refresh the Board if it still appears under Done."; }
+              return result;
+            });
+        })
+        .then(function (result) {
           setBoardNotice("");
-          saveBoardReturn(pair);
+          saveBoardReturn(pair, boardSeenNotice);
           location.href = appURL({ p: result.page, from: "board" });
         })
         .catch(function (e) {
@@ -2671,10 +3373,11 @@
 
     // --- tabs and the Telegram buttons ---
     var tabBtns = [[tabAgents, "agents"], [tabTopics, "topics"], [tabBoard, "board"], [tabNew, "new"], [tabAutomations, "automations"]];
-    function setTab(t) {
+    function setTab(t, fromTabs) {
       if (t !== tab) { scrollAt[tab] = window.scrollY; }
       var changed = t !== tab;
       tab = t;
+      if (!fromTabs && panelTabs.value !== t) { panelTabs.value = t; }
       save("rex-tg.panel.tab", t === "agents" ? null : t);
       agentsView.hidden = t !== "agents";
       topicsView.hidden = t !== "topics";
@@ -2683,26 +3386,15 @@
       newView.hidden = t !== "new";
       automationView.hidden = t !== "automations";
       chipsRow.hidden = t !== "agents" || !state || !state.agents.length;
-      tabBtns.forEach(function (p) {
-        p[0].setAttribute("aria-selected", p[1] === t ? "true" : "false");
-        p[0].className = p[1] === t ? "on" : "";
-        p[0].tabIndex = p[1] === t ? 0 : -1;
-      });
-      if (t === "new" && newPanel) { newPanel.shown(); }
-      if (t === "automations") { drawAutomations(); }
+      if (t === "new" && newPanel) { newPanel.shown(); newPanel.update(); }
+      if (state && changed) { drawHead(); drawActiveTab(); }
       document.body.classList.toggle("on-new", t === "new");
       syncBack();
       if (changed) { window.scrollTo(0, scrollAt[t] || 0); }
     }
-    tabBtns.forEach(function (p) { p[0].addEventListener("click", function () { hap("light"); setTab(p[1]); }); });
-    seg.addEventListener("keydown", function (e) {
-      var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-      if (!d) { return; }
-      var i = 0;
-      tabBtns.forEach(function (p, k) { if (p[1] === tab) { i = k; } });
-      var n = tabBtns[(i + d + tabBtns.length) % tabBtns.length];
-      setTab(n[1]);
-      n[0].focus();
+    panelTabs.addEventListener("valuechange", function (event) {
+      var value = event.detail.value;
+      if (value && value !== tab) { hap("light"); setTab(value, true); }
     });
     window.addEventListener("pageshow", function (e) { if (e.persisted) { boardRetryDelay = 5000; refresh(true); } });
 
@@ -2718,43 +3410,36 @@
     // --- sheets ---
     function openSheet(label, build) {
       if (sheet) { sheet.close(); }
-      var prev = document.activeElement;
-      var scrim = el("div", "scrim");
-      var box = el("div", "sheet");
-      box.setAttribute("role", "dialog");
-      box.setAttribute("aria-modal", "true");
-      box.setAttribute("aria-label", label);
-      box.appendChild(el("div", "grip"));
-      var h = el("h3", "stitle", label);
-      box.appendChild(h);
-      scrim.appendChild(box);
-      function onKey(e) {
-        if (e.key === "Escape") { s.close(); return; }
-        if (e.key !== "Tab") { return; }
-        var f = Array.prototype.slice.call(box.querySelectorAll("button:not(:disabled), input, select"));
-        if (!f.length) { return; }
-        var first = f[0], last = f[f.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      var shell = uiDialogShell(label, "sheet");
+      var dialog = shell.dialog, box = shell.content;
+      var closing = false, closed = false;
+      function finish() {
+        if (closed) { return; }
+        closed = true;
+        if (dialog.parentNode) { dialog.parentNode.removeChild(dialog); }
+        document.removeEventListener("keydown", onKey);
+        if (sheet === s) { sheet = null; }
+        syncBack();
       }
+      function onKey(e) {
+        if (e.key !== "Tab" || !shortcut) { return; }
+        if (shortcut(e)) { e.preventDefault(); }
+      }
+      var shortcut = null;
       var s = {
         el: box,
         close: function () {
-          if (!scrim.parentNode) { return; }
-          scrim.parentNode.removeChild(scrim);
-          document.removeEventListener("keydown", onKey);
-          document.body.style.overflow = "";
-          if (sheet === s) { sheet = null; }
-          if (prev && prev.focus) { try { prev.focus(); } catch (e) { /* gone */ } }
-          syncBack();
+          if (closing || closed) { return; }
+          closing = true;
+          dialog.open = false;
         }
       };
-      scrim.addEventListener("click", function (e) { if (e.target === scrim) { s.close(); } });
+      dialog.addEventListener("openchange", function (event) { if (!event.detail.value) { finish(); } });
       document.addEventListener("keydown", onKey);
       build(box, s.close);
-      document.body.appendChild(scrim);
-      document.body.style.overflow = "hidden";
+      document.body.appendChild(dialog);
       sheet = s;
+      dialog.open = true;
       syncBack();
       var first = box.querySelector("input") || box.querySelector("button");
       if (first) { first.focus(); }
@@ -2815,19 +3500,24 @@
       var n = {};
       state.agents.forEach(function (a) { var k = stateKind(a.state); n[k] = (n[k] || 0) + 1; });
       Object.keys(filters).forEach(function (k) { if (!n[k]) { delete filters[k]; } });
+      chipsRow.hidden = tab !== "agents" || !state.agents.length;
+      if (tab !== "agents") { return; }
       chipsRow.textContent = "";
       kindOrder.forEach(function (k) {
         if (!n[k]) { return; }
-        var on = !!filters[k];
-        var b = button("", "sc k-" + k + (on ? " on" : ""));
+        var toggle = el("ui-toggle", "");
+        toggle.setAttribute("value", k);
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "sc k-" + k;
         b.appendChild(el("i", "dot", ""));
         b.appendChild(document.createTextNode(n[k] + " " + kindName[k]));
-        b.setAttribute("aria-pressed", on ? "true" : "false");
-        b.setAttribute("aria-label", n[k] + " " + kindName[k] + (on ? ", filter on" : ", filter"));
-        b.addEventListener("click", function () { hap("light"); if (filters[k]) { delete filters[k]; } else { filters[k] = true; } drawHead(); drawAgents(); });
-        chipsRow.appendChild(b);
+        b.setAttribute("aria-label", n[k] + " " + kindName[k]);
+        toggle.appendChild(b);
+        chipsRow.appendChild(toggle);
       });
-      chipsRow.hidden = tab !== "agents" || !state.agents.length;
+      chipsRow.value = Object.keys(filters);
+      chipsRow.hidden = !state.agents.length;
     }
 
     // --- the agent rows ---
@@ -2835,7 +3525,7 @@
       var any = Object.keys(filters).length > 0;
       if (any && !filters[stateKind(a.state)]) { return false; }
       if (query) {
-        var hay = [a.name, a.folder, a.agent, a.title, a.session, a.label].join(" ").toLowerCase();
+        var hay = [a.name, a.folder, a.agent, a.title, a.session, a.label, a.pane].join(" ").toLowerCase();
         if (hay.indexOf(query) < 0) { return false; }
       }
       return true;
@@ -2846,12 +3536,10 @@
     function tag(text, cls) { return el("span", "tag" + (cls ? " " + cls : ""), text); }
 
     function applyOpen(c, pane) {
+      var disclosure = c.querySelector("ui-collapsible");
+      if (!disclosure) { return; }
       var on = !!open[pane];
-      var rowBtn = c.querySelector(".rowmain");
-      var det = c.querySelector(".cdetail");
-      if (!rowBtn || !det) { return; }
-      rowBtn.setAttribute("aria-expanded", on ? "true" : "false");
-      det.hidden = !on;
+      disclosure.open = on;
       c.classList.toggle("open", on);
     }
 
@@ -2861,12 +3549,12 @@
       var nm = a.name || ("Pane " + a.pane);
       var did = "d" + a.pane;
 
-      // the compact row: a button that opens the details, and a topic shortcut
+      var details = el("ui-collapsible", "agent-details");
       var top = el("div", "ctop");
-      var rowBtn = el("button", "rowmain");
+      var detailTrigger = el("ui-collapsible-trigger", "");
+      var rowBtn = document.createElement("button");
       rowBtn.type = "button";
-      rowBtn.setAttribute("aria-controls", did);
-      rowBtn.setAttribute("aria-expanded", "false");
+      rowBtn.className = "rowmain";
       rowBtn.appendChild(el("span", "cemoji", a.emoji || "•"));
       var mid = el("span", "cmid");
       mid.appendChild(el("span", "cname", nm));
@@ -2875,20 +3563,18 @@
       mid.appendChild(el("span", "cstate", st));
       rowBtn.appendChild(mid);
       rowBtn.appendChild(el("span", "chev", "›"));
-      top.appendChild(rowBtn);
+      detailTrigger.appendChild(rowBtn);
+      top.appendChild(detailTrigger);
       if (a.topic || a.ready) {
         var sc = button(a.topic ? "↗" : "＋", "ibtn small", a.topic ? "Open or reconnect the topic of " + nm : "Connect " + nm + " to Telegram in a new topic");
         sc.addEventListener("click", function () { openAgentTopic(a.pane, c, refresh); });
         top.appendChild(sc);
       }
-      c.appendChild(top);
+      details.appendChild(top);
 
-      // the details
-      var det = el("div", "cdetail");
+      var det = el("ui-collapsible-panel", "cdetail");
       det.id = did;
-      det.setAttribute("role", "region");
-      det.setAttribute("aria-label", "Details of " + nm);
-      det.hidden = true;
+      det.setAttribute("keep-mounted", "");
       var where = [a.agent, a.folder].filter(Boolean).join(" · ");
       if (where) { det.appendChild(el("div", "cmeta", where)); }
       if (a.title) { det.appendChild(el("div", "ctitle", a.title)); }
@@ -2942,12 +3628,13 @@
         acts2.appendChild(ul);
       }
       det.appendChild(acts2);
-      c.appendChild(det);
+      details.appendChild(det);
+      c.appendChild(details);
 
-      rowBtn.addEventListener("click", function () {
-        hap("light");
-        if (open[a.pane]) { delete open[a.pane]; } else { open[a.pane] = true; }
-        applyOpen(c, a.pane);
+      rowBtn.addEventListener("click", function () { hap("light"); });
+      details.addEventListener("openchange", function (event) {
+        if (event.detail.value) { open[a.pane] = true; } else { delete open[a.pane]; }
+        c.classList.toggle("open", !!event.detail.value);
         syncExpandAll();
       });
       applyOpen(c, a.pane);
@@ -3048,16 +3735,21 @@
         });
         if (group === "state") { gs.sort(function (x, y) { return x.order - y.order; }); }
         gs.forEach(function (g) {
-          var h = el("h3", "ghead");
-          h.appendChild(el("span", "", g.label));
-          h.appendChild(el("span", "gcount", String(g.items.length)));
-          nodes.push(h);
+          var key = group + ":" + g.key, heading = agentGroupHeads[key];
+          if (!heading) {
+            var h = el("h3", "ghead"), label = el("span", ""), count = el("span", "gcount");
+            h.appendChild(label);
+            h.appendChild(count);
+            heading = agentGroupHeads[key] = { el: h, label: label, count: count };
+          }
+          heading.label.textContent = g.label;
+          heading.count.textContent = String(g.items.length);
+          nodes.push(heading.el);
           g.items.forEach(function (a) { nodes.push(cardFor(a)); });
         });
       }
       var keep = document.activeElement && cardsBox.contains(document.activeElement) ? document.activeElement : null;
-      cardsBox.textContent = "";
-      starts.forEach(function (sx) { cardsBox.appendChild(startRow(sx)); });
+      var wanted = starts.map(startRow);
       if (!state.agents.length && !starts.length) {
         var e = el("div", "empty");
         e.appendChild(el("div", "eico", "🛰"));
@@ -3066,20 +3758,28 @@
         var go = button("New agent", "btn primary");
         go.addEventListener("click", function () { setTab("new"); });
         e.appendChild(go);
-        cardsBox.appendChild(e);
-      } else if (!list.length && !state.agents.length) {
-        // only the starting rows
-      } else if (!list.length) {
+        wanted.push(e);
+      } else if (list.length) {
+        Array.prototype.push.apply(wanted, nodes);
+      } else if (state.agents.length) {
         var e2 = el("div", "empty");
         e2.appendChild(el("div", "etitle", "No agent matches."));
         var clear = button("Clear filters", "btn");
         clear.addEventListener("click", function () { filters = {}; query = ""; search.value = ""; drawHead(); drawAgents(); });
         e2.appendChild(clear);
-        cardsBox.appendChild(e2);
-      } else {
-        nodes.forEach(function (n) { cardsBox.appendChild(n); });
+        wanted.push(e2);
       }
-      if (keep && keep.isConnected) { try { keep.focus({ preventScroll: true }); } catch (e) { /* gone */ } }
+      var cursor = cardsBox.firstElementChild;
+      wanted.forEach(function (node) {
+        if (node !== cursor) { cardsBox.insertBefore(node, cursor); }
+        cursor = node.nextElementSibling;
+      });
+      while (cursor) {
+        var next = cursor.nextElementSibling;
+        cursor.remove();
+        cursor = next;
+      }
+      if (keep && keep.isConnected && document.activeElement !== keep) { try { keep.focus({ preventScroll: true }); } catch (e3) { /* focus is unavailable */ } }
       showNew();
       syncExpandAll();
       foot.textContent = "Updated " + (state.at || "") + " · " + list.length + " of " + state.agents.length + " shown";
@@ -3093,7 +3793,7 @@
     tsearch.placeholder = "Search topic, folder or agent";
     tsearch.setAttribute("aria-label", "Search topics");
     tsearch.autocomplete = "off";
-    var treload = button("↻", "ibtn", "Refresh now");
+    var treload = button("Refresh", "btn small", "Refresh now");
     var trow1 = el("div", "trow2");
     trow1.appendChild(tsearch);
     trow1.appendChild(treload);
@@ -3263,8 +3963,7 @@
       newView.appendChild(inner);
 
       inner.appendChild(el("h2", "sect", "Agent"));
-      var pickAgent = el("div", "acards");
-      pickAgent.setAttribute("role", "radiogroup");
+      var pickAgent = el("ui-radio-group", "acards");
       pickAgent.setAttribute("aria-label", "Agent");
       inner.appendChild(pickAgent);
 
@@ -3293,11 +3992,15 @@
       fin.placeholder = "Filter folders here";
       fin.setAttribute("aria-label", "Filter the folders here");
       fin.autocomplete = "off";
-      var hid = button("Hidden", "chip", "Show hidden folders");
-      hid.setAttribute("role", "switch");
-      hid.setAttribute("aria-checked", "false");
+      var hidToggle = el("ui-toggle", "");
+      var hid = document.createElement("button");
+      hid.type = "button";
+      hid.className = "chip";
+      hid.textContent = "Hidden";
+      hid.setAttribute("aria-label", "Show hidden folders");
+      hidToggle.appendChild(hid);
       etools.appendChild(fin);
-      etools.appendChild(hid);
+      etools.appendChild(hidToggle);
       var rowsBox = el("div", "frows");
       rowsBox.setAttribute("aria-live", "polite");
       var useBtn = button("Use this folder", "btn wide");
@@ -3311,6 +4014,7 @@
       var why = el("div", "hint");
       var startBar = el("div", "startbar");
       var startBtn = button("", "btn primary");
+      startBtn.setAttribute("data-agent-confirm", "Starts a new agent in Rex.");
       startBar.appendChild(startBtn);
       inner.appendChild(summary);
       inner.appendChild(why);
@@ -3357,16 +4061,23 @@
       function drawAgentPick() {
         pickAgent.textContent = "";
         starters().forEach(function (s) {
-          var on = s.key === agent;
-          var b = button("", "acard" + (on ? " on" : ""));
-          b.setAttribute("role", "radio");
-          b.setAttribute("aria-checked", on ? "true" : "false");
-          b.appendChild(el("span", "an", s.name));
-          b.addEventListener("click", function () { hap("light"); agent = s.key; drawAgentPick(); updateStart(); });
-          pickAgent.appendChild(b);
+          var label = el("label", "acard");
+          var radio = el("ui-radio", "");
+          radio.setAttribute("value", s.key);
+          radio.appendChild(el("ui-radio-indicator", ""));
+          label.appendChild(radio);
+          label.appendChild(el("span", "an", s.name));
+          pickAgent.appendChild(label);
         });
         if (!starters().length) { pickAgent.appendChild(el("div", "muted", "No agents can be started.")); }
+        pickAgent.value = agent || null;
       }
+      pickAgent.addEventListener("valuechange", function (event) {
+        if (event.detail.reason === "imperative") { return; }
+        hap("light");
+        agent = String(event.detail.value || "");
+        updateStart();
+      });
       function pick(f) {
         folder = { path: f.path, shown: f.shown };
         hap("light");
@@ -3405,7 +4116,11 @@
           }
           rlist.appendChild(row);
         });
-        if (!fs.length) { rlist.appendChild(el("div", "tnote", "No recent folders yet. Pick one below.")); }
+        if (!fs.length) {
+          var emptyFolders = el("div", "tnote", "No recent folders yet. Pick one below.");
+          emptyFolders.setAttribute("role", "listitem");
+          rlist.appendChild(emptyFolders);
+        }
         rmore.hidden = fs.length <= 6;
         rmore.textContent = showAllF ? "Show fewer" : "Show all (" + fs.length + ")";
         rmore.setAttribute("aria-expanded", showAllF ? "true" : "false");
@@ -3527,12 +4242,11 @@
       }
 
       fin.addEventListener("input", function () { fq = fin.value.trim(); if (list) { drawRows(list); } });
-      hid.addEventListener("click", function () {
+      hidToggle.addEventListener("pressedchange", function (event) {
+        if (event.detail.reason === "imperative") { return; }
         hap("light");
-        hidden = !hidden;
-        hid.className = "chip" + (hidden ? " on" : "");
-        hid.setAttribute("aria-checked", hidden ? "true" : "false");
-        load(list ? list.path : state.home.path, true);
+        hidden = !!event.detail.value;
+        load(list ? list.path : (state && state.home && state.home.path), true);
       });
       useBtn.addEventListener("click", function () { if (list) { pick(list); } });
 
@@ -3540,27 +4254,33 @@
         canUp: function () { return !!(list && list.parent); },
         up: function () { if (list && list.parent) { load(list.parent); } },
         shown: function () {
-          if (!loaded && state) { loaded = true; load(state.home.path); }
+          if (!loaded && state && state.home && state.home.path) { loaded = true; load(state.home.path); }
           updateStart();
         },
         // update takes a new state: it redraws only what changed, so the form stays as it is
         update: function () {
+          if (tab !== "new") { return; }
           var s = JSON.stringify([state.starters, state.folders]);
           if (!agent || !starters().some(function (x) { return x.key === agent; })) { agent = starters().length ? starters()[0].key : null; }
           if (s !== sig) { sig = s; drawAgentPick(); drawChips(); }
-          if (tab === "new" && !loaded) { loaded = true; load(state.home.path); }
+          if (tab === "new" && !loaded && state && state.home && state.home.path) { loaded = true; load(state.home.path); }
           updateStart();
         }
       };
     }
 
+    function drawActiveTab() {
+      if (!state) { return; }
+      if (tab === "agents") { drawAgents(); }
+      else if (tab === "topics") { drawTopics(); }
+      else if (tab === "board") { drawBoard(); }
+      else if (tab === "automations") { drawAutomations(); }
+    }
+
     function render() {
       matchStarts();
       drawHead();
-      drawAgents();
-      drawTopics();
-      drawBoard();
-      drawAutomations();
+      drawActiveTab();
       if (!newPanel) { newPanel = buildNew(); setTab(tab); }
       newPanel.update();
     }
@@ -3568,9 +4288,10 @@
     function boardRefreshStatus(message, failed, loading) {
       var hideRetry = !failed && (!loading || boardRetry.hidden);
       // Do not drop keyboard focus when a successful refresh removes Retry.
-      if (hideRetry && document.activeElement === boardRetry) { boardTitleHeading.focus({ preventScroll: true }); }
+      if (hideRetry && document.activeElement === controlElement(boardRetry)) { boardTitleHeading.focus({ preventScroll: true }); }
       boardUpdateText.textContent = message;
-      boardUpdate.hidden = !message;
+      boardProgress.hidden = !loading;
+      boardUpdate.hidden = !message && !loading;
       boardUpdate.classList.toggle("failed", failed);
       boardRetry.hidden = hideRetry;
       if (loading) { boardRetry.setAttribute("aria-disabled", "true"); }
@@ -3581,9 +4302,9 @@
     function refresh(manual) {
       clearTimeout(timer);
       var mine = ++asked;
-      if (manual === true) {
+      if (manual === true || !state) {
         boardRetryDelay = 5000;
-        boardRefreshStatus("Refreshing Board…", false, true);
+        boardRefreshStatus(state ? "Refreshing Board…" : "Loading Board…", false, true);
       }
       return api("api/control?id=" + encodeURIComponent(id), undefined, 12000)
         .then(function (s) {
@@ -3707,46 +4428,35 @@
 
   // sheetUI shows a bottom sheet. build(box, close) fills it; Back closes it.
   function sheetUI(label, build, onClose) {
-    var prev = document.activeElement, shortcut = null;
-    var scrim = el("div", "scrim");
-    var box = el("div", "sheet");
-    box.setAttribute("role", "dialog");
-    box.setAttribute("aria-modal", "true");
-    box.setAttribute("aria-label", label);
-    box.appendChild(el("div", "grip"));
-    box.appendChild(el("h2", "stitle", label));
-    scrim.appendChild(box);
-    var vv = window.visualViewport;
-    function fit() {
-      if (!vv) { return; }
-      scrim.style.height = vv.height + "px";
-      scrim.style.top = vv.offsetTop + "px";
-      scrim.style.bottom = "auto";
-      box.style.maxHeight = Math.floor(vv.height * 0.9) + "px";
-    }
+    var shell = uiDrawerShell(label, "sheet drawer-sheet");
+    var drawer = shell.drawer, box = shell.scroll;
+    var shortcut = null, closed = false, closing = false, quietClose = false;
     function onKey(e) {
-      if (e.key === "Escape") { close(); return; }
-      if (!shortcut || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) { return; }
+      if (!shortcut || e.defaultPrevented || e.isComposing || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) { return; }
+      // Portaled dialogs must not invoke the sheet's send shortcuts.
+      var path = typeof e.composedPath === "function" ? e.composedPath() : null;
+      if (path ? path.indexOf(drawer) < 0 : !drawer.contains(e.target)) { return; }
       if (shortcut(e)) { e.preventDefault(); }
     }
-    var closed = false;
-    function close(quiet) {
+    function finish() {
       if (closed) { return; }
       closed = true;
-      if (scrim.parentNode) { scrim.parentNode.removeChild(scrim); }
+      if (drawer.parentNode) { drawer.parentNode.removeChild(drawer); }
       document.removeEventListener("keydown", onKey);
-      if (vv) { vv.removeEventListener("resize", fit); vv.removeEventListener("scroll", fit); }
-      document.body.style.overflow = "";
       setBack(null);
-      if (quiet !== true && prev && prev.focus) { try { prev.focus({ preventScroll: true }); } catch (e) { /* gone */ } }
-      if (quiet !== true && onClose) { onClose(); }
+      if (!quietClose && onClose) { onClose(); }
     }
-    scrim.addEventListener("click", function (e) { if (e.target === scrim) { close(); } });
+    function close(quiet) {
+      if (closing || closed) { return; }
+      closing = true;
+      quietClose = quiet === true;
+      drawer.open = false;
+    }
+    drawer.addEventListener("openchange", function (event) { if (!event.detail.value) { finish(); } });
     document.addEventListener("keydown", onKey);
-    if (vv) { vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit); fit(); }
     build(box, close, function (handle) { shortcut = handle; });
-    document.body.appendChild(scrim);
-    document.body.style.overflow = "hidden";
+    document.body.appendChild(drawer);
+    drawer.open = true;
     setBack(close);
     return close;
   }
@@ -3889,7 +4599,7 @@
     // After a sheet closes, defer only while its opener remains focused.
     function focusInitialBlock(afterSheet) {
       if (!initialFocusPending) { return; }
-      if (document.querySelector(".scrim")) { return; }
+      if (hasOpenSheet()) { return; }
       var active = document.activeElement;
       var target = page.querySelector(".ans [data-bk]");
       if (afterSheet && !target) { initialFocusAfterSheet = active; return; }
@@ -3954,7 +4664,7 @@
       var pagePosition = { x: window.pageXOffset || scrollRoot.scrollLeft || 0, y: window.pageYOffset || scrollRoot.scrollTop || 0 };
       function restorePagePosition() {
         function restore() {
-          if (document.querySelector(".scrim")) { return; }
+          if (hasOpenSheet()) { return; }
           var current = window.pageYOffset || scrollRoot.scrollTop || 0;
           if (Math.abs(current - pagePosition.y) > 1) {
             window.scrollTo(pagePosition.x, pagePosition.y);
@@ -3976,13 +4686,11 @@
           q.setAttribute("aria-expanded", on ? "true" : "false");
         });
         box.appendChild(q);
-        var lab = el("label", "alabel", "Your note");
         var ta = el("textarea", "atxt");
-        ta.id = "note-text";
-        lab.setAttribute("for", "note-text");
+        var lab = uiField("Your note", ta, "alabel");
         ta.rows = 4;
         ta.value = existing ? existing.note : "";
-        ta.setAttribute("autocapitalize", "sentences");
+        controlElement(ta).setAttribute("autocapitalize", "sentences");
         box.appendChild(lab);
         var quick = el("div", "npresets");
         quick.setAttribute("role", "group");
@@ -4012,7 +4720,6 @@
           quick.appendChild(useExisting);
         }
         box.appendChild(quick);
-        box.appendChild(ta);
         var row = el("div", "srow");
         var sv = button("Save", "btn primary big");
         var del = button("Delete", "btn danger big");
@@ -4092,17 +4799,13 @@
         }
         box.appendChild(listBox);
 
-        var mlab = el("label", "alabel", "Message to the agent (optional)");
-        mlab.setAttribute("for", "note-msg");
         var mta = el("textarea", "atxt");
-        mta.id = "note-msg";
         mta.rows = 3;
         mta.value = msg;
+        var mlab = uiField("Message to the agent (optional)", mta, "alabel");
         box.appendChild(mlab);
-        box.appendChild(mta);
 
-        var seg2 = el("div", "segc stack");
-        seg2.setAttribute("role", "radiogroup");
+        var seg2 = el("ui-radio-group", "segc stack");
         seg2.setAttribute("aria-label", "How to send");
         box.appendChild(seg2);
         var hint = el("p", "shint", "");
@@ -4114,21 +4817,30 @@
         function canSend() { return !!(sorted().length || mta.value.trim()); }
         function sync() {
           go.textContent = busy ? "Sending…" : annotModeButton[mode];
+          if (mode === "send") {
+            go.setAttribute("data-agent-confirm", "Sends these notes to the exact linked conversation.");
+          } else {
+            go.removeAttribute("data-agent-confirm");
+          }
           go.disabled = busy || !canSend();
-          Array.prototype.forEach.call(seg2.children, function (b) {
-            var on = b.getAttribute("data-mode") === mode;
-            b.className = on ? "on" : "";
-            b.setAttribute("aria-checked", on ? "true" : "false");
-          });
+          seg2.value = mode;
           hint.textContent = mode === "send" && !sendPath() ? noSendText() : "";
         }
         (externalAnnotateMode ? ["copy"] : annotModes).forEach(function (m) {
-          var b = el("button", "", annotModeLabel[m]);
-          b.type = "button";
-          b.setAttribute("role", "radio");
-          b.setAttribute("data-mode", m);
-          b.addEventListener("click", function () { hap("light"); mode = m; if (!externalAnnotateMode) { save("rex-tg.annotate.mode", m === "send" ? null : m); } sync(); });
-          seg2.appendChild(b);
+          var option = el("label", "annot-mode");
+          var radio = el("ui-radio", "");
+          radio.setAttribute("value", m);
+          radio.appendChild(el("ui-radio-indicator", ""));
+          option.appendChild(radio);
+          option.appendChild(document.createTextNode(annotModeLabel[m]));
+          seg2.appendChild(option);
+        });
+        seg2.addEventListener("valuechange", function (event) {
+          if (event.detail.reason === "imperative") { return; }
+          hap("light");
+          mode = String(event.detail.value || "copy");
+          if (!externalAnnotateMode) { save("rex-tg.annotate.mode", mode === "send" ? null : mode); }
+          sync();
         });
         mta.addEventListener("input", function () { msg = mta.value; persist(); sync(); });
 
@@ -4256,16 +4968,28 @@
         setTimeout(function () { try { mta.focus(); } catch (e) { /* none */ } }, 30);
       }, function () { reviewClose = null; focusInitialBlock(true); });
     }
-    review.setAttribute("aria-keyshortcuts", "Meta+Shift+Enter Control+Shift+Enter");
+    var shortcutAPI = window.rexTgShortcuts;
+    if (shortcutAPI) {
+      reviewKeys.textContent = shortcutAPI.formatShortcut("mod+shift+enter");
+      review.setAttribute("aria-keyshortcuts", shortcutAPI.ariaKeyshortcuts("mod+shift+enter"));
+    } else { review.setAttribute("aria-keyshortcuts", "Meta+Shift+Enter Control+Shift+Enter"); }
     review.addEventListener("click", reviewSheet);
-    document.addEventListener("keydown", function (ev) {
-      if (externalAnswerMode || ev.defaultPrevented || ev.isComposing || ev.key !== "Enter" || !ev.shiftKey || !(ev.metaKey || ev.ctrlKey) || ev.altKey) { return; }
-      if (document.querySelector(".scrim")) { return; }
-      var target = ev.target;
-      if (target.closest && target.closest("input,textarea,select,[contenteditable]:not([contenteditable='false'])")) { return; }
-      ev.preventDefault();
-      review.click();
-    });
+    function openReviewShortcut() { review.click(); }
+    if (shortcutAPI && shortcutAPI.registerShortcut) {
+      var stopReviewShortcut = shortcutAPI.registerShortcut("mod+shift+enter", openReviewShortcut, {
+        allowInInput: false, description: "Review notes", when: function () { return !externalAnswerMode && !hasOpenSheet(); }
+      });
+      window.addEventListener("pagehide", stopReviewShortcut, { once: true });
+    } else {
+      document.addEventListener("keydown", function (ev) {
+        if (externalAnswerMode || ev.defaultPrevented || ev.isComposing || ev.key !== "Enter" || !ev.shiftKey || !(ev.metaKey || ev.ctrlKey) || ev.altKey) { return; }
+        if (hasOpenSheet()) { return; }
+        var target = ev.target;
+        if (target.closest && target.closest("input,textarea,select,[contenteditable]:not([contenteditable='false'])")) { return; }
+        ev.preventDefault();
+        review.click();
+      });
+    }
 
     // The server advertises direct sending only when this page has a current
     // signed identity or a key paired with the owner's Tailscale login.
@@ -4283,7 +5007,7 @@
       function done() { toast({ ok: true, message: "Copied. Paste it in the topic." }); }
       // The hidden textarea copies inside the tap (iOS needs that); the
       // clipboard API is the second try.
-      var ta = document.createElement("textarea");
+      var ta = el("textarea", "");
       ta.value = text;
       ta.readOnly = true;
       ta.setAttribute("aria-hidden", "true");
@@ -4392,22 +5116,36 @@
       return null;
     }
 
-    document.addEventListener("keydown", function (ev) {
-      if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) { return; }
-      var key = ev.key.toLowerCase();
-      var direction = key === "j" ? 1 : key === "k" ? -1 : 0;
-      if (!direction || document.querySelector(".scrim")) { return; }
-      if (ev.target.closest && ev.target.closest("a,button,input,textarea,select,[contenteditable]:not([contenteditable='false'])")) { return; }
-      var current = blockOf(ev.target, page);
+    function answerBlockShortcutEnabled() {
+      var active = document.activeElement;
+      return document.body.classList.contains("annot") && !hasOpenSheet() &&
+        !(active && active.closest && active.closest("a,button,input,textarea,select,[contenteditable]:not([contenteditable='false'])"));
+    }
+    function moveAnswerBlock(direction) {
+      if (!answerBlockShortcutEnabled()) { return; }
+      var active = document.activeElement;
+      var current = blockOf(active, page);
       var targets = page.querySelectorAll(".ans [data-bk]");
       if (!targets.length) { return; }
       var index = current ? Array.prototype.indexOf.call(targets, current) : -1;
       if (index < 0) { index = direction > 0 ? -1 : targets.length; }
       var next = targets[index + direction];
-      if (!next) { return; }
-      ev.preventDefault();
-      next.focus();
-    });
+      if (next) { next.focus(); }
+    }
+    if (shortcutAPI && shortcutAPI.registerShortcut) {
+      var stopNextBlock = shortcutAPI.registerShortcut("j", function () { moveAnswerBlock(1); }, { repeat: true, allowInInput: false, description: "Next answer block", when: answerBlockShortcutEnabled });
+      var stopPreviousBlock = shortcutAPI.registerShortcut("k", function () { moveAnswerBlock(-1); }, { repeat: true, allowInInput: false, description: "Previous answer block", when: answerBlockShortcutEnabled });
+      window.addEventListener("pagehide", function () { stopNextBlock(); stopPreviousBlock(); }, { once: true });
+    } else {
+      document.addEventListener("keydown", function (ev) {
+        if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) { return; }
+        var key = ev.key.toLowerCase(), direction = key === "j" ? 1 : key === "k" ? -1 : 0;
+        if (!direction || hasOpenSheet()) { return; }
+        if (ev.target.closest && ev.target.closest("a,button,input,textarea,select,[contenteditable]:not([contenteditable='false'])")) { return; }
+        moveAnswerBlock(direction);
+        if (document.activeElement !== ev.target) { ev.preventDefault(); }
+      });
+    }
 
     function openBlock(e) {
       var b = e._bk;
@@ -4640,6 +5378,7 @@
     toolbar.appendChild(add);
     var batch = el("div", "template-batch");
     var sendSelected = button("Send selected (0)", "btn primary");
+    sendSelected.setAttribute("data-agent-confirm", "Sends the selected templates to the exact linked conversation.");
     var uncheckAll = button("Uncheck all", "btn");
     batch.appendChild(sendSelected);
     batch.appendChild(uncheckAll);
@@ -4700,7 +5439,7 @@
       else { selectedIDs.splice(index, 1); }
       hap("light");
       draw();
-      var next = list.querySelector('[data-template-select="' + template.id + '"]');
+      var next = list.querySelector('[data-template-select="' + template.id + '"] button');
       if (next) { next.focus(); }
     }
     function clearTemplateSelection() {
@@ -4759,31 +5498,25 @@
     function editTemplate(existing) {
       hap("light");
       sheetUI(existing ? "Edit template" : "New template", function (box, close) {
-        var nameLabel = el("label", "alabel", "Name");
         var name = el("input", "template-name");
         name.type = "text";
         name.maxLength = 80;
         name.autocomplete = "off";
         name.value = existing ? existing.name : "";
-        nameLabel.htmlFor = "template-name";
-        name.id = "template-name";
-        var textLabel = el("label", "alabel", "Message");
+        var nameField = uiField("Name", name, "alabel");
         var text = el("textarea", "atxt");
-        text.id = "template-text";
         text.rows = 7;
         text.maxLength = 16000;
         text.value = existing ? existing.text : "";
-        textLabel.htmlFor = "template-text";
+        var textField = uiField("Message", text, "alabel");
         var message = el("p", "shint", "This exact text is sent to the agent. Maximum 16,000 bytes.");
         var row = el("div", "srow");
         var saveButton = button("Save template", "btn primary big");
         var cancel = button("Cancel", "btn big");
         row.appendChild(saveButton);
         row.appendChild(cancel);
-        box.appendChild(nameLabel);
-        box.appendChild(name);
-        box.appendChild(textLabel);
-        box.appendChild(text);
+        box.appendChild(nameField);
+        box.appendChild(textField);
         box.appendChild(message);
         box.appendChild(row);
         if (existing) {
@@ -4962,19 +5695,24 @@
         heading.appendChild(title);
         var order = el("div", "template-order");
         var rank = selectionRank(t.id);
-        var selectLabel = rank
-          ? "Uncheck template " + t.name + " (selection order " + rank + ")"
-          : "Select template " + t.name;
-        var select = button("", "btn template-select", selectLabel);
-        select.title = selectLabel;
-        select.setAttribute("data-template-select", t.id);
-        select.setAttribute("aria-pressed", rank ? "true" : "false");
-        select.disabled = sending || reordering || !templatesReady;
+        var selectLabel = "Select template " + t.name;
+        var selectToggle = el("ui-toggle", "");
+        selectToggle.setAttribute("data-template-select", t.id);
+        selectToggle.pressed = !!rank;
+        selectToggle.disabled = sending || reordering || !templatesReady;
+        var select = document.createElement("button");
+        select.type = "button";
+        select.className = "btn template-select";
+        select.title = rank ? selectLabel + " (selection order " + rank + ")" : selectLabel;
+        select.setAttribute("aria-label", selectLabel);
         select.innerHTML = (rank
           ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>'
           : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>') + (rank ? "<span>" + rank + "</span>" : "");
-        select.addEventListener("click", function () { toggleTemplateSelection(t); });
-        order.appendChild(select);
+        selectToggle.appendChild(select);
+        selectToggle.addEventListener("pressedchange", function (event) {
+          if (event.detail.reason !== "imperative") { toggleTemplateSelection(t); }
+        });
+        order.appendChild(selectToggle);
         if (index < sharedCount) {
           [-1, 1].forEach(function (direction) {
             var up = direction < 0;
@@ -4993,6 +5731,7 @@
         var actions = el("div", "template-actions");
         var sendLabel = sending && pending && pending.text === t.text ? "Sending…" : pending && pending.text === t.text ? "Check send" : "Send to agent";
         var send = button(sendLabel, "btn primary");
+        send.setAttribute("data-agent-confirm", "Sends this template to the exact linked conversation.");
         send.disabled = !canSend || sending || reordering;
         if (!canSend) { send.title = "Sending needs your verified Tailscale login."; }
         send.addEventListener("click", function () { sendTemplate(t); });
@@ -5140,26 +5879,20 @@
             search.placeholder = "Filter models";
             search.setAttribute("aria-label", "Filter models");
             search.disabled = !!pending;
-            var select = el("select", "config-input");
-            select.setAttribute("aria-label", "Model");
+            var select = uiSelect("config-input", "Model", "Choose a model", []);
             select.disabled = !!pending;
             function filter() {
               var query = search.value.trim().toLowerCase();
-              select.textContent = "";
-              select.appendChild(el("option", "", "Choose a model"));
-              select.options[0].value = "";
               var visible = models.filter(function (model) { return model.toLowerCase().includes(query); });
-              visible.forEach(function (model) {
-                var option = el("option", "", model);
-                option.value = model;
-                option.selected = model === selected;
-                select.appendChild(option);
-              });
+              setUISelectItems(select, visible.map(function (model) {
+                return { value: model, label: model };
+              }));
               select.value = visible.indexOf(selected) < 0 ? "" : selected;
             }
             search.addEventListener("input", filter);
-            select.addEventListener("change", function () {
-              selected = select.value;
+            select.addEventListener("valuechange", function (event) {
+              if (event.detail.reason === "imperative") { return; }
+              selected = String(event.detail.value || "");
               selectedValues[item.name] = selected;
               syncSaveButton();
             });
@@ -5168,26 +5901,27 @@
             options.appendChild(select);
           }
         } else {
-          var choiceButtons = [];
+          var choiceGroup = el("ui-radio-group", "config-options");
+          choiceGroup.setAttribute("aria-label", item.title);
+          choiceGroup.disabled = !!pending;
           (item.choices || []).forEach(function (value) {
-            var b = button(value, "btn" + (value === selected ? " selected" : ""));
-            b.setAttribute("aria-pressed", value === selected ? "true" : "false");
-            b.disabled = !!pending;
-            b.addEventListener("click", function () {
-              if (pending) { return; }
-              selected = value;
-              selectedValues[item.name] = selected;
-              choiceButtons.forEach(function (choice) {
-                var active = choice.value === selected;
-                choice.classList.toggle("selected", active);
-                choice.setAttribute("aria-pressed", active ? "true" : "false");
-              });
-              syncSaveButton();
-            });
-            b.value = value;
-            choiceButtons.push(b);
-            options.appendChild(b);
+            var label = el("label", "btn");
+            var radio = el("ui-radio", "");
+            radio.setAttribute("value", value);
+            radio.appendChild(el("ui-radio-indicator", ""));
+            label.appendChild(radio);
+            label.appendChild(document.createTextNode(value));
+            choiceGroup.appendChild(label);
           });
+          choiceGroup.value = selected || null;
+          choiceGroup.addEventListener("valuechange", function (event) {
+            if (event.detail.reason === "imperative") { return; }
+            if (pending) { event.preventDefault(); return; }
+            selected = String(event.detail.value || "");
+            selectedValues[item.name] = selected;
+            syncSaveButton();
+          });
+          options.appendChild(choiceGroup);
         }
         if (item.free && item.name !== "model") {
           var input = el("input", "config-input");
@@ -5209,6 +5943,7 @@
         content.appendChild(el("p", "", "This agent has no model or effort settings."));
       } else {
         saveButton = button("Save", "btn primary wide");
+        saveButton.setAttribute("data-agent-confirm", "Changes the agent's model or effort settings.");
         saveButton.disabled = !!pending || dirtyChanges(state).length === 0;
         saveButton.addEventListener("click", function () { submit(false); });
         content.appendChild(saveButton);

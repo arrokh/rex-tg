@@ -1,5 +1,27 @@
 import "@ui-sdk/core/layer.css"
+import { createAgent } from "@ui-sdk/web/agent"
+import "@ui-sdk/web/alert-dialog"
+import "@ui-sdk/web/button"
+import "@ui-sdk/web/collapsible"
+import "@ui-sdk/web/command"
 import "@ui-sdk/web/dialog"
+import "@ui-sdk/web/drawer"
 import "@ui-sdk/web/field"
+import "@ui-sdk/web/input"
+import "@ui-sdk/web/progress"
 import "@ui-sdk/web/radio"
+import "@ui-sdk/web/resizable"
+import "@ui-sdk/web/select"
+import "@ui-sdk/web/tabs"
 import "@ui-sdk/web/textarea"
+import "@ui-sdk/web/timeline"
+import "@ui-sdk/web/toolbar"
+import "@ui-sdk/web/toggle"
+import "@ui-sdk/web/tree"
+import { confirm as confirmWithUI } from "@ui-sdk/web/alert-dialog"
+import { ariaKeyshortcuts, formatShortcut, registerShortcut } from "@ui-sdk/web"
+import "@ui-sdk/web/overlays"
+
+window.rexTgCreateUIAgent = createAgent
+window.rexTgConfirm = confirmWithUI
+window.rexTgShortcuts = { ariaKeyshortcuts, formatShortcut, registerShortcut }

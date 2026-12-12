@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Board refresh benchmark</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px; color: #20242b; background: #f5f7fa; font: 14px/1.45 system-ui, sans-serif; }
+  h1 { margin: 0 0 6px; font-size: 18px; }
+  #status { margin: 0 0 10px; color: #4d5664; }
+  #result { max-width: 900px; margin: 0; padding: 12px; overflow-wrap: anywhere; white-space: pre-wrap; border-radius: 8px; background: white; }
+  #app { display: block; width: 100%; height: 820px; border: 0; border-radius: 10px; background: white; }
+  @media (max-width: 640px) { body { padding: 4px; } #app { height: 780px; border-radius: 0; } }
+</style>
+</head>
+<body>
+<h1>Board refresh benchmark</h1>
+<p id="status" role="status">Starting synthetic session benchmark…</p>
+<pre id="result">Waiting…</pre>
+<iframe id="app" title="Synthetic Rex-TG Board"></iframe>
+<script>
+(function () {
+  "use strict";
+  var params = new URLSearchParams(location.search);
+  var count = Number(params.get("n")), width = Number(params.get("width"));
+  var status = document.getElementById("status"), output = document.getElementById("result"), frame = document.getElementById("app");
+  function assert(value, message) { if (!value) { throw new Error(message); } }
+  function waitFor(predicate, message, timeout) {
+    var start = Date.now();
+    return new Promise(function (resolve, reject) {
+      function check() {
+        try {
+          if (predicate()) { resolve(); return; }
+          if (Date.now() - start > (timeout || 12000)) { reject(new Error("Timed out waiting for " + message)); return; }
+          setTimeout(check, 25);
+        } catch (error) { reject(error); }
+      }
+      check();
+    });
+  }
+  function delayFrame() {
+    return new Promise(function (resolve) {
+      frame.contentWindow.requestAnimationFrame(function () { frame.contentWindow.requestAnimationFrame(resolve); });
+    });
+  }
+  async function readCount() {
+    return fetch("/test/control-reads", { cache: "no-store" }).then(function (response) { return response.json(); }).then(function (result) { return result.count; });
+  }
+  async function refresh() {
+    var before = await readCount(), started = frame.contentWindow.performance.now();
+    frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("online"));
+    await waitForAsync(function () { return readCount().then(function (value) { return value > before; }); }, "a control refresh");
+    await waitFor(function () {
+      var progress = frame.contentDocument.querySelector(".board-progress");
+      return progress && progress.hidden;
+    }, "Board refresh completion");
+    await delayFrame();
+    return frame.contentWindow.performance.now() - started;
+  }
+  function waitForAsync(predicate, message) {
+    var start = Date.now();
+    return new Promise(function (resolve, reject) {
+      async function check() {
+        try {
+          if (await predicate()) { resolve(); return; }
+          if (Date.now() - start > 12000) { reject(new Error("Timed out waiting for " + message)); return; }
+          setTimeout(check, 25);
+        } catch (error) { reject(error); }
+      }
+      check();
+    });
+  }
+  function removedCardCount(node) {
+    if (!node || node.nodeType !== 1) { return 0; }
+    return node.matches(".board-card") ? 1 : 0;
+  }
+  async function run() {
+    try {
+      assert([10, 50, 200].indexOf(count) >= 0, "Choose 10, 50 or 200 sessions.");
+      assert([390, 1280].indexOf(width) >= 0, "Choose a 390px or 1280px viewport.");
+      document.documentElement.style.width = width + "px";
+      document.body.style.width = width + "px";
+      frame.style.width = width + "px";
+      await fetch("/test/state/benchmark?n=" + count, { cache: "no-store" }).then(function (response) {
+        if (!response.ok) { throw new Error("Could not configure the benchmark fixture."); }
+        return response.json();
+      });
+      localStorage.setItem("rex-tg.panel.board-filter", "all");
+      localStorage.removeItem("rex-tg.panel.tab");
+      frame.src = "/app?p=fixture-control&mock_tg=1&tab=board&benchmark=" + count;
+      await waitFor(function () {
+        var doc = frame.contentDocument;
+        return doc && doc.querySelector(".board-grid") && doc.querySelectorAll(".board-card").length === count;
+      }, count + " synthetic Board cards");
+      var doc = frame.contentDocument, grid = doc.querySelector(".board-grid"), viewWidth = doc.defaultView.innerWidth;
+      assert(viewWidth === width, "Expected iframe viewport " + width + "px, got " + viewWidth + "px.");
+      var cardsRemoved = 0, observer = new doc.defaultView.MutationObserver(function (records) {
+        records.forEach(function (record) {
+          Array.prototype.forEach.call(record.removedNodes, function (node) { cardsRemoved += removedCardCount(node); });
+        });
+      });
+      observer.observe(grid, { childList: true, subtree: true });
+      var longTasks = [], PerfObserver = doc.defaultView.PerformanceObserver;
+      if (PerfObserver && (!PerfObserver.supportedEntryTypes || PerfObserver.supportedEntryTypes.indexOf("longtask") >= 0)) {
+        try {
+          var longTaskObserver = new PerfObserver(function (list) { list.getEntries().forEach(function (entry) { longTasks.push(entry.duration); }); });
+          longTaskObserver.observe({ type: "longtask", buffered: true });
+        } catch (_error) { /* Long Task API is optional in Lightpanda and some Safari builds. */ }
+      }
+      var focusWrapper = doc.querySelector('[data-board-pair="10000:20000"] [data-board-action="annotate"]');
+      var focusedAction = focusWrapper && focusWrapper.querySelector("button");
+      assert(focusedAction, "The first synthetic card has no Annotate action.");
+      focusedAction.focus();
+      var durations = [];
+      for (var i = 0; i < 10; i++) {
+        durations.push(await refresh());
+        assert(doc.querySelectorAll(".board-card").length === count, "A no-change refresh changed the card count.");
+      }
+      await delayFrame();
+      var unchangedDetachedCards = cardsRemoved;
+      var focusPreserved = doc.activeElement === focusedAction;
+      await fetch("/test/state/benchmark-move", { cache: "no-store" });
+      var movedDuration = await refresh();
+      var focusAfterMove = doc.activeElement === focusedAction;
+      var movedCard = doc.querySelector('[data-board-pair="10000:20000"]');
+      var movedStatus = movedCard && movedCard.getAttribute("data-board-status");
+      var detachAfterMove = cardsRemoved - unchangedDetachedCards;
+      await fetch("/test/state/benchmark-replace", { cache: "no-store" });
+      var replacementDuration = await refresh();
+      var oldPairPresent = !!doc.querySelector('[data-board-pair="10000:20000"]');
+      var replacementCard = doc.querySelector('[data-board-pair="10000:70000"]');
+      var replacementPresent = !!replacementCard;
+      var detachAfterReplace = cardsRemoved - unchangedDetachedCards - detachAfterMove;
+      observer.disconnect();
+      var sorted = durations.slice().sort(function (a, b) { return a - b; });
+      var median = sorted[Math.floor(sorted.length / 2)];
+      var p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)];
+      var result = {
+        sessions: count,
+        viewportWidth: viewWidth,
+        noChangeRefreshes: durations.length,
+        medianRefreshMs: Number(median.toFixed(2)),
+        p95RefreshMs: Number(p95.toFixed(2)),
+        noChangeCardDetaches: unchangedDetachedCards,
+        exactActionFocusPreserved: focusPreserved,
+        statusMove: { durationMs: Number(movedDuration.toFixed(2)), status: movedStatus, cardDetaches: detachAfterMove, exactActionFocusPreserved: focusAfterMove },
+        replacedSession: { durationMs: Number(replacementDuration.toFixed(2)), oldPairRemoved: !oldPairPresent, newPairPresent: replacementPresent, cardDetaches: detachAfterReplace },
+        longTaskCount: longTasks.length,
+        maxLongTaskMs: longTasks.length ? Number(Math.max.apply(Math, longTasks).toFixed(2)) : null,
+        longTaskApiAvailable: !!PerfObserver
+      };
+      assert(unchangedDetachedCards === 0, "An unchanged poll detached " + unchangedDetachedCards + " session cards.");
+      assert(focusPreserved, "The unchanged poll did not preserve exact action focus.");
+      assert(movedStatus === "waiting", "The status change was not applied to its exact session.");
+      assert(focusAfterMove, "Changing one session's status did not preserve focus on its exact action.");
+      assert(detachAfterMove <= 1, "A one-session status change detached " + detachAfterMove + " session cards.");
+      assert(detachAfterReplace <= 1, "Replacing one session pair detached " + detachAfterReplace + " session cards.");
+      assert(!oldPairPresent && replacementPresent, "The replaced topic/conversation pair was not reconciled exactly.");
+      output.textContent = JSON.stringify(result, null, 2);
+      status.textContent = "PASS — " + count + " sessions at " + width + "px";
+      document.documentElement.setAttribute("data-result", "pass");
+      window.benchmarkResult = result;
+    } catch (error) {
+      output.textContent = error && error.stack || String(error);
+      status.textContent = "FAIL — " + (error && error.message || String(error));
+      document.documentElement.setAttribute("data-result", "fail");
+      window.benchmarkError = status.textContent;
+    }
+    window.benchmarkDone = true;
+  }
+  run();
+})();
+</script>
+</body>
+</html>

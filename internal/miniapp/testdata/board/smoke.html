@@ -22,6 +22,18 @@
   var result = document.getElementById("result");
   var log = document.getElementById("log");
 
+  async function checkSheet(doc, selector, label) {
+    var win = doc.defaultView;
+    await waitFor(function () {
+      var sheet = doc.querySelector(selector);
+      if (!sheet) { return false; }
+      var rect = sheet.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.top >= -1 && rect.left >= -1 &&
+        Math.abs(rect.left + rect.right - win.innerWidth) <= 2 && Math.abs(rect.bottom - win.innerHeight) <= 1;
+    }, label + " at the bottom center");
+    report(true, label + " is centered along the bottom edge");
+  }
+
   function report(ok, message) {
     if (!ok) { throw new Error("Assertion failed: " + message); }
     log.textContent += "PASS " + message + "\n";
@@ -43,6 +55,22 @@
   }
   function appDocument() { return frame.contentDocument; }
   function boardCards() { return Array.prototype.slice.call(appDocument().querySelectorAll(".board-card")); }
+  async function controlReads() { return fetch("/test/control-reads", { cache: "no-store" }).then(function (response) { return response.json(); }).then(function (value) { return value.count; }); }
+  async function waitForControlRead(target, message) {
+    var started = Date.now();
+    while (Date.now() - started < 8000) {
+      if (await controlReads() >= target) { return; }
+      await new Promise(function (resolve) { setTimeout(resolve, 25); });
+    }
+    throw new Error("Timed out waiting for " + message);
+  }
+  async function refreshAndWait() {
+    var before = await controlReads();
+    frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("online"));
+    await waitForControlRead(before + 1, "control refresh");
+    await waitFor(function () { var progress = appDocument().querySelector(".board-progress"); return progress && progress.hidden; }, "refresh to finish");
+    await new Promise(function (resolve) { frame.contentWindow.requestAnimationFrame(function () { frame.contentWindow.requestAnimationFrame(resolve); }); });
+  }
   function currentQuery() { return new URL(frame.contentWindow.location.href).searchParams; }
   function filter(value) {
     var radio = appDocument().querySelector('.board-filter-item ui-radio[value="' + value + '"]');
@@ -52,8 +80,12 @@
 
   async function run() {
     try {
+      await fetch("/test/state/reset-run", { cache: "no-store" });
       localStorage.removeItem("rex-tg.panel.board-filter");
       localStorage.removeItem("rex-tg.panel.tab");
+      localStorage.removeItem("rex-tg.annotate.mode");
+      localStorage.removeItem("rex-tg.annotate.fixture-annotate-505");
+      localStorage.removeItem("rex-tg.annotate.fixture-annotate-607");
       sessionStorage.removeItem("rex-tg.key");
       sessionStorage.removeItem("rex-tg.panel.board-return");
     } catch (e) { /* a clean browser profile starts empty */ }
@@ -88,7 +120,19 @@
     var cards = boardCards();
     var statuses = cards.map(function (card) { return card.getAttribute("data-board-status"); });
     report(statuses.filter(function (value) { return value === "working"; }).length === 4, "working Rex states remain in the working column");
-    report(["blocked", "idle", "done", "error", "unknown", "empty"].every(function (value) { return statuses.indexOf(value) >= 0; }), "blocked, idle, done, error, unknown, and empty states stay distinct");
+    report(["waiting", "idle", "done", "attention"].every(function (value) { return statuses.indexOf(value) >= 0; }) &&
+      statuses.filter(function (value) { return value === "attention"; }).length === 3,
+      "blocked maps to Waiting and errors, unknown, and missing states map to Needs attention");
+    report(["Error", "Unknown", "State unavailable"].every(function (label) {
+      return cards.some(function (card) { return card.querySelector(".board-card-state").textContent === label; });
+    }), "Needs attention cards retain the specific Rex state for diagnosis");
+    var columnCounts = Object.create(null);
+    Array.prototype.forEach.call(doc.querySelectorAll(".board-column"), function (column) {
+      columnCounts[column.querySelector(".board-column-title").textContent] = Number(column.querySelector(".board-column-count").textContent);
+    });
+    report(columnCounts.Working === 4 && columnCounts.Waiting === 1 && columnCounts.Idle === 1 &&
+      columnCounts.Done === 1 && columnCounts["Needs attention"] === 3,
+      "column counts use the five simplified Board statuses");
     var apiFolderCards = cards.filter(function (card) {
       return card.querySelector(".board-card-folder").textContent === "/tmp/rex-tg-board-fixture/api";
     });
@@ -98,7 +142,17 @@
     var grid = doc.querySelector(".board-grid");
     var columns = doc.defaultView.getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length;
     report(doc.defaultView.getComputedStyle(grid).display === "grid", "Board cards use the responsive grid layout");
+    var shell = doc.getElementById("app-shell"), shellBox = shell.getBoundingClientRect();
+    if (doc.documentElement.clientWidth >= 700) {
+      report(shellBox.width <= 1180.5 && shellBox.left > 0 && doc.defaultView.getComputedStyle(shell).borderRadius !== "0px",
+        "iPad and desktop views use a centered, bounded Mini App container");
+    } else {
+      report(doc.defaultView.getComputedStyle(shell).borderRadius === "0px", "phone views keep the full-width, unframed layout");
+    }
     report(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth, "the Board fits without horizontal scrolling");
+    var firstAction = doc.querySelector(".board-card-actions .btn");
+    report(firstAction && parseFloat(doc.defaultView.getComputedStyle(firstAction).minHeight) >= 42,
+      "Board actions meet the touch-target minimum");
     if (doc.defaultView.innerWidth <= 640) {
       report(columns === 1, "phone-width Board layout uses one column");
     } else {
@@ -118,7 +172,9 @@
     var focusStyle = doc.defaultView.getComputedStyle(workingItem);
     report(focusStyle.outlineStyle !== "none" && parseFloat(focusStyle.outlineWidth) > 0, "keyboard focus receives a visible filter outline");
 
-    var expectedCounts = { working: 4, blocked: 1, idle: 1, done: 1, error: 1, unknown: 1, empty: 1 };
+    var expectedCounts = { working: 4, waiting: 1, idle: 1, done: 1, attention: 3 };
+    filter("all");
+    await waitFor(function () { return boardCards().length === 10; }, "all columns before filtering");
     for (var value of Object.keys(expectedCounts)) {
       filter(value);
       await waitFor(function () {
@@ -127,13 +183,125 @@
           return card.getAttribute("data-board-status") === value;
         });
       }, "filter " + value);
-      report(true, "filter " + value + " shows only matching sessions");
+      var columns = doc.querySelectorAll(".board-grid .board-column");
+      report(columns.length === 1 && columns[0].getAttribute("data-board-column") === value,
+        "filter " + value + " shows only the matching column and sessions");
     }
     filter("all");
     await waitFor(function () { return boardCards().length === 10; }, "all Board cards after clearing the filter");
 
+    var unchangedGrid = doc.querySelector(".board-grid"), detachedCards = 0;
+    var focusedActionWrapper = doc.querySelector('[data-board-pair="9101:501"] [data-board-action="annotate"]');
+    var focusedAction = focusedActionWrapper && focusedActionWrapper.querySelector("button");
+    function removedCardCount(node) {
+      if (!node || node.nodeType !== 1) { return 0; }
+      return (node.matches(".board-card") ? 1 : 0) + node.querySelectorAll(".board-card").length;
+    }
+    var unchangedObserver = new doc.defaultView.MutationObserver(function (records) {
+      records.forEach(function (record) { Array.prototype.forEach.call(record.removedNodes, function (node) { detachedCards += removedCardCount(node); }); });
+    });
+    unchangedObserver.observe(unchangedGrid, { childList: true, subtree: true });
+    var originalName = unchangedGrid.querySelector(".board-card-name").firstChild;
+    focusedAction.focus();
+    await refreshAndWait();
+    unchangedObserver.disconnect();
+    report(originalName && originalName.isConnected, "an unchanged Board refresh keeps card text nodes");
+    report(detachedCards === 0, "an unchanged Board refresh detaches no session cards");
+    report(doc.activeElement === focusedAction, "an unchanged Board refresh preserves focus on the exact Annotate action");
+
+    var commandButton = doc.querySelector(".command-launcher");
+    report(!!commandButton && commandButton.getAttribute("aria-label") === "Search agents, topics and views" &&
+      commandButton.getAttribute("aria-keyshortcuts").indexOf("Meta+K") >= 0,
+      "the command palette has a visible, named launcher and platform shortcut");
+    commandButton.click();
+    await waitFor(function () { return doc.querySelector(".command-dialog-content[data-open]"); }, "the command palette");
+    var commandItem = doc.querySelector('ui-command-item[value="session:9101:501"]');
+    report(!!commandItem && commandItem.textContent.indexOf("9101/501") >= 0,
+      "linked session commands identify the exact topic and conversation");
+    var requestsBeforePalette = await fetch("/test/requests").then(function (response) { return response.json(); });
+    var readsBeforePalette = await controlReads();
+    commandItem.click();
+    await waitForControlRead(readsBeforePalette + 1, "session command revalidation");
+    await waitFor(function () { return !doc.querySelector(".board-progress") || doc.querySelector(".board-progress").hidden; }, "session revalidation to finish");
+    await waitFor(function () { return doc.activeElement && doc.activeElement.id === "board-session-9101-501"; }, "command navigation focuses the matching Board card");
+    var requestsAfterPalette = await fetch("/test/requests").then(function (response) { return response.json(); });
+    report(requestsAfterPalette.length === requestsBeforePalette.length,
+      "session navigation revalidates its pair without opening or reconnecting it");
+
+    var agentConfirmations = [];
+    var uiAgent = doc.defaultView.rexTgCreateUIAgent({
+      allow: function (step) {
+        if (step.confirm) { agentConfirmations.push(step.confirm); return false; }
+        return true;
+      }
+    });
+    var agentEntries = uiAgent.snapshot().filter(function (entry) {
+      return !entry.offPage && entry.component !== "more" && entry.component !== "closed";
+    });
+    var agentLabels = agentEntries.map(function (entry) { return entry.label; });
+    report(agentLabels.every(Boolean), "every visible Board control has an agent-readable name");
+    report(agentLabels.filter(function (label) { return label.indexOf("Open Annotate for ") === 0; }).length === 10,
+      "each Annotate action is named for its exact session");
+    var agentFilter = await uiAgent.act({ steps: [{ ref: "Filter by status", action: "setValue", args: ["waiting"] }] });
+    await waitFor(function () { return boardCards().length === 1 && boardCards()[0].getAttribute("data-board-status") === "waiting"; }, "agent changes the Board filter");
+    report(agentFilter.ok, "the UI-SDK agent can change the Board filter");
+    await uiAgent.act({ steps: [{ ref: "Filter by status", action: "setValue", args: ["all"] }] });
+    await waitFor(function () { return boardCards().length === 10; }, "the agent restores all Board sessions");
+    var agentPromptResult = await uiAgent.act({ steps: [
+      { ref: "Send a prompt to Synthetic cache", action: "press" },
+      { ref: "Prompt", action: "setValue", args: ["Synthetic approval check"] },
+      { ref: "Send prompt", action: "press" }
+    ] });
+    var promptsBeforeHumanSend = await fetch("/test/prompts").then(function (response) { return response.json(); });
+    report(!agentPromptResult.ok && agentConfirmations.length === 1 &&
+      agentConfirmations[0].indexOf("Sends this prompt") >= 0 &&
+      promptsBeforeHumanSend.length === 0 && doc.querySelector(".board-prompt-content[data-open]"),
+      "the agent cannot send a prompt without owner approval");
+    await uiAgent.act({ steps: [{ ref: "Cancel", action: "press" }] });
+    await waitFor(function () { return !doc.querySelector(".board-prompt-content[data-open]"); }, "the agent closes the refused prompt");
+
+    var doneCard = doc.querySelector('[data-board-thread="9105"][data-board-conv="505"][data-board-status="done"]');
+    doneCard.querySelector(".board-card-actions button").click();
+    await waitFor(function () {
+      return currentQuery().get("p") === "fixture-annotate-505" &&
+        appDocument().body.textContent.indexOf("Synthetic history for session 505") >= 0;
+    }, "Annotate opens the Done session");
+    var annotateDoc = appDocument(), annotateConfirmations = [];
+    var annotateAgent = annotateDoc.defaultView.rexTgCreateUIAgent({
+      allow: function (step) {
+        if (step.confirm) { annotateConfirmations.push(step.confirm); return false; }
+        return true;
+      }
+    });
+    await annotateAgent.act({ steps: [{ ref: "Review", action: "press" }] });
+    await waitFor(function () {
+      var scrim = annotateDoc.querySelector(".drawer-scrim");
+      return scrim && !scrim.hidden;
+    }, "the Annotate review sheet");
+    await checkSheet(annotateDoc, ".drawer-sheet", "Review drawer");
+    var annotateMessage = annotateDoc.querySelector("ui-drawer textarea");
+    annotateMessage.value = "Synthetic Annotate approval check";
+    annotateMessage.dispatchEvent(new Event("input", { bubbles: true }));
+    var annotateSendResult = await annotateAgent.act({ steps: [{ ref: "Send to agent", action: "press" }] });
+    var annotateRequestsBeforeHumanSend = await fetch("/test/prompts").then(function (response) { return response.json(); });
+    report(!annotateSendResult.ok && annotateConfirmations.length === 1 &&
+      annotateConfirmations[0].indexOf("Sends these notes") >= 0 && annotateRequestsBeforeHumanSend.length === 0,
+      "the initial Annotate Send to agent action requires owner approval");
+    annotateDoc.querySelector("ui-drawer").open = false;
+    await waitFor(function () { return !annotateDoc.querySelector(".drawer-scrim") || annotateDoc.querySelector(".drawer-scrim").hidden; }, "the Annotate review sheet closes");
+    var seenActions = await fetch("/test/seen-actions").then(function (response) { return response.json(); });
+    report(seenActions.length === 1 && seenActions[0].op === "board_seen" && /^[0-9a-f]{32}$/.test(seenActions[0].act) &&
+      seenActions[0].thread === 9105 && seenActions[0].conv === 505 && seenActions[0].done_at === "2026-05-20T10:10:00Z",
+      "Annotate marks only the exact Done topic and session as opened");
+    appDocument().querySelector('.backlink[aria-label="Back to the Board"]').click();
+    await waitFor(function () {
+      return currentQuery().get("p") === "fixture-control" &&
+        appDocument().querySelector('[data-board-thread="9105"][data-board-conv="505"][data-board-status="idle"]');
+    }, "the opened Done session moves to Idle after returning to the Board");
+    doc = appDocument();
+
     var promptCard = doc.querySelector('[data-board-thread="9101"][data-board-conv="501"]');
-    promptCard.querySelector(".board-card-actions button:last-child").click();
+    promptCard.querySelector('.board-card-actions button[aria-label^="Send a prompt"]').click();
     await waitFor(function () { return doc.querySelector(".board-prompt-content[data-open]"); }, "the prompt dialog");
     var prompt = doc.querySelector(".board-prompt-text");
     prompt.value = "Check the cache retry test.";
@@ -149,12 +317,58 @@
       /^[0-9a-f]{32}$/.test(promptRequests[0].act) && promptRequests[0].text === "Check the cache retry test.",
       "Board prompt uses a durable ID and the exact Annotate session");
 
+    var agentsTab = doc.querySelector('.control-tabs ui-tabs-tab[value="agents"] button');
+    var boardTabAgain = doc.querySelector('.control-tabs ui-tabs-tab[value="board"] button');
+    var hiddenBoardCard = doc.querySelector('[data-board-thread="9101"][data-board-conv="501"]');
+    agentsTab.click();
     await fetch("/test/state/status");
+    await refreshAndWait();
+    report(hiddenBoardCard === doc.querySelector('[data-board-thread="9101"][data-board-conv="501"][data-board-status="working"]'),
+      "a successful poll updates state without rendering the hidden Board");
+    var movedCardDetaches = 0, statusObserver = new doc.defaultView.MutationObserver(function (records) {
+      records.forEach(function (record) { Array.prototype.forEach.call(record.removedNodes, function (node) { if (node.nodeType === 1 && node.matches(".board-card")) { movedCardDetaches++; } }); });
+    });
+    statusObserver.observe(doc.querySelector(".board-grid"), { childList: true, subtree: true });
+    boardTabAgain.click();
     await waitFor(function () {
-      var moved = doc.querySelector('[data-board-thread="9101"][data-board-status="done"]');
-      return moved && moved.closest(".board-column").querySelector(".board-column-title").textContent === "Done";
-    }, "scheduled refresh moves a card from Working to Done");
-    report(appDocument() === doc, "status refresh moves a card without reloading the Board");
+      var moved = doc.querySelector('[data-board-thread="9101"][data-board-conv="501"][data-board-status="done"]');
+      return moved && moved === hiddenBoardCard && moved.closest(".board-column").querySelector(".board-column-title").textContent === "Done";
+    }, "the active Board renders its latest polled session state without replacing the card");
+    await new Promise(function (resolve) { doc.defaultView.requestAnimationFrame(function () { doc.defaultView.requestAnimationFrame(resolve); }); });
+    statusObserver.disconnect();
+    report(movedCardDetaches === 1, "moving one card between columns detaches no unchanged session cards");
+    report(appDocument() === doc, "status refresh moves a card without reloading or replacing its Board node");
+
+    agentsTab.click();
+    var firstAgentRow = Array.prototype.find.call(doc.querySelectorAll(".rowmain"), function (row) { return row.textContent.indexOf("Synthetic API cache agent") >= 0; });
+    firstAgentRow.click();
+    await waitFor(function () { return doc.querySelector('button[aria-label="Unlink Synthetic API cache agent"]'); }, "the expanded agent disclosure");
+    doc.querySelector('button[aria-label="Rename Synthetic API cache agent"]').click();
+    await checkSheet(doc, "ui-dialog-content.sheet", "Rename sheet");
+    doc.activeElement.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await waitFor(function () { return !doc.querySelector("ui-dialog-content.sheet"); }, "closing Rename");
+    var unlinkTrigger = doc.querySelector('button[aria-label="Unlink Synthetic API cache agent"]');
+    var seenBeforeConfirm = await fetch("/test/seen-actions").then(function (response) { return response.json(); });
+    unlinkTrigger.focus();
+    unlinkTrigger.click();
+    await waitFor(function () { return doc.querySelector('ui-overlay-host [data-slot="alert-dialog-content"][data-open][role="alertdialog"]'); }, "the UI-SDK confirmation dialog");
+    var alertContent = doc.querySelector('ui-overlay-host [data-slot="alert-dialog-content"]');
+    var cancelAction = alertContent.querySelector('[data-slot="alert-dialog-close"]');
+    var confirmAction = alertContent.querySelector('ui-alert-dialog-close[value="confirm"] [data-slot="alert-dialog-close"]');
+    report(alertContent.getAttribute("aria-modal") === "true" && alertContent.getAttribute("aria-labelledby") &&
+      alertContent.getAttribute("aria-describedby") && cancelAction.textContent === "Cancel" && confirmAction.textContent === "Unlink",
+      "critical browser actions use a named modal with the least destructive choice first");
+    report(doc.activeElement === cancelAction, "the confirmation opens with focus on Cancel");
+    var cancelStyle = doc.defaultView.getComputedStyle(cancelAction), confirmStyle = doc.defaultView.getComputedStyle(confirmAction);
+    report(parseFloat(cancelStyle.minHeight) >= 42 && parseFloat(confirmStyle.minHeight) >= 42 && confirmStyle.backgroundColor !== cancelStyle.backgroundColor,
+      "confirmation actions have touch-sized, visually distinct buttons");
+    doc.activeElement.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await waitFor(function () { return !doc.querySelector('ui-overlay-host [data-slot="alert-dialog-content"][data-open]'); }, "Escape to close confirmation");
+    var seenAfterCancel = await fetch("/test/seen-actions").then(function (response) { return response.json(); });
+    report(seenAfterCancel.length === seenBeforeConfirm.length, "canceling the confirmation makes no control request");
+    report(doc.activeElement === unlinkTrigger, "closing the confirmation restores focus to its trigger");
+    boardTabAgain.click();
+    await waitFor(function () { return doc.querySelector('[data-board-thread="9101"][data-board-conv="501"]'); }, "returning to the Board after canceling");
 
     await fetch("/test/state/refresh?fail=1");
     var staleCard = doc.querySelector('[data-board-thread="9107"][data-board-conv="507"]');
@@ -178,8 +392,9 @@
     retry.click();
     await waitFor(function () {
       var notice = doc.querySelector(".board-message");
+      var update = doc.querySelector(".board-update");
       return notice && notice.textContent.indexOf("session link changed") >= 0 &&
-        doc.querySelector(".board-update").textContent.includes("Board refreshed.") &&
+        (update.hidden || update.textContent.includes("Board refreshed.")) &&
         doc.querySelector('[data-board-thread="9107"][data-board-conv="607"]') &&
         !doc.querySelector('[data-board-thread="9107"][data-board-conv="507"]');
     }, "stale-card refusal and refreshed current session");
@@ -193,13 +408,66 @@
     frame.style.height = "360px";
     frame.contentWindow.scrollTo(0, 140);
     var boardY = await waitFor(function () { return frame.contentWindow.scrollY >= 100 && frame.contentWindow.scrollY; }, "nonzero Board scroll");
+    var reviewStorageKey = "rex-tg.annotate.fixture-annotate-607";
+    localStorage.setItem(reviewStorageKey, JSON.stringify({ notes: [{
+      id: "fixture-review-note", item: 1, at: "Jan 2 10:00", ord: 0, ts: 1,
+      quote: "Synthetic answer", note: "A synthetic note for shortcut isolation."
+    }], msg: "" }));
     doc.querySelector('[data-board-thread="9107"][data-board-conv="607"] .board-card-actions button').click();
     await waitFor(function () {
       var query = currentQuery();
       return query.get("p") === "fixture-annotate-607" && query.get("from") === "board" &&
         appDocument().body.textContent.indexOf("Synthetic history for session 607") >= 0;
     }, "Annotate pinned to the current conversation");
-    report(!!appDocument().querySelector('.backlink[aria-label="Back to the Board"]'), "Board-launched Annotate provides a Board return action");
+    var annotateDoc = appDocument();
+    report(!!annotateDoc.querySelector('.backlink[aria-label="Back to the Board"]'), "Board-launched Annotate provides a Board return action");
+    var reviewTrigger = Array.prototype.find.call(annotateDoc.querySelectorAll(".abar button"), function (button) {
+      return button.textContent.indexOf("Review") >= 0;
+    });
+    reviewTrigger.click();
+    await waitFor(function () { return annotateDoc.querySelector('button[aria-label="Delete note 1"]'); }, "the Review drawer with its synthetic note");
+    annotateDoc.querySelector('button[aria-label="Delete note 1"]').click();
+    var confirmContent = await waitFor(function () {
+      return annotateDoc.querySelector('ui-overlay-host [data-slot="alert-dialog-content"][data-open][role="alertdialog"]');
+    }, "the note-delete confirmation");
+    var reviewSendBefore = await fetch("/test/prompts").then(function (r) { return r.json(); });
+    [{ metaKey: true }, { ctrlKey: true }].forEach(function (modifier) {
+      confirmContent.dispatchEvent(new annotateDoc.defaultView.KeyboardEvent("keydown", {
+        key: "Enter", metaKey: !!modifier.metaKey, ctrlKey: !!modifier.ctrlKey, bubbles: true, cancelable: true
+      }));
+    });
+    await new Promise(function (resolve) {
+      annotateDoc.defaultView.requestAnimationFrame(function () { annotateDoc.defaultView.requestAnimationFrame(resolve); });
+    });
+    var reviewSendAfter = await fetch("/test/prompts").then(function (r) { return r.json(); });
+    var reviewDrawer = annotateDoc.querySelector("ui-drawer");
+    var reviewShortcutSent = reviewSendAfter.length !== reviewSendBefore.length;
+    var cancelDelete = confirmContent.querySelector('[data-slot="alert-dialog-close"]');
+    if (cancelDelete) { cancelDelete.click(); }
+    await waitFor(function () { return !confirmContent.hasAttribute("data-open"); }, "canceling the note-delete confirmation");
+    var normalReviewSend = false;
+    if (!reviewShortcutSent && reviewDrawer && reviewDrawer.isConnected) {
+      var reviewMessage = reviewDrawer.querySelector(".drawer-scroll textarea");
+      reviewMessage.dispatchEvent(new annotateDoc.defaultView.KeyboardEvent("keydown", {
+        key: "Enter", metaKey: true, bubbles: true, cancelable: true
+      }));
+      for (var sendAttempt = 0; sendAttempt < 40; sendAttempt++) {
+        var normalSendRecords = await fetch("/test/prompts").then(function (r) { return r.json(); });
+        if (normalSendRecords.length > reviewSendAfter.length) {
+          var lastReviewSend = normalSendRecords[normalSendRecords.length - 1];
+          normalReviewSend = normalSendRecords.length === reviewSendAfter.length + 1 &&
+            lastReviewSend.page === "fixture-annotate-607" &&
+            lastReviewSend.text.indexOf("A synthetic note for shortcut isolation.") >= 0;
+          break;
+        }
+        await new Promise(function (resolve) { setTimeout(resolve, 25); });
+      }
+    }
+    if (reviewDrawer && reviewDrawer.isConnected && reviewDrawer.open) { reviewDrawer.open = false; }
+    await waitFor(function () { return !reviewDrawer || !reviewDrawer.open || !reviewDrawer.isConnected; }, "closing the Review drawer");
+    localStorage.removeItem(reviewStorageKey);
+    report(!reviewShortcutSent, "Meta+Enter and Control+Enter in a confirmation cannot send Review notes");
+    report(normalReviewSend, "Meta+Enter inside the Review drawer still sends exactly once");
     appDocument().querySelector('.backlink[aria-label="Back to the Board"]').click();
     await waitFor(function () {
       return currentQuery().get("p") === "fixture-control" &&
@@ -244,6 +512,7 @@
     }), "the other Board tab explains that a send is already in progress");
     secondFrame.remove();
 
+    await fetch("/test/state/reset-board");
     var previousDoc = appDocument();
     var localTicket = "a".repeat(64);
     frame.src = "/app?p=fixture-control&tab=board&local=1#rex-tg-local=" + localTicket;
@@ -259,9 +528,176 @@
     report(doc.querySelector(".board-heading button").hidden, "local Board does not offer the keyed Open in browser action");
     var localRedeems = await fetch("/test/local-redeems").then(function (r) { return r.json(); });
     report(localRedeems.length === 1 && localRedeems[0] === localTicket, "local Board redeems the ticket in a POST body");
+    var localDoneCard = doc.querySelector('[data-board-thread="9105"][data-board-conv="505"][data-board-status="done"]');
+    localDoneCard.querySelector(".board-card-actions button").click();
+    await waitFor(function () {
+      return currentQuery().get("p") === "fixture-annotate-505" &&
+        appDocument().body.textContent.indexOf("Synthetic history for session 505") >= 0;
+    }, "local Annotate opens the Done session");
+    var localSeenActions = await fetch("/test/seen-actions").then(function (response) { return response.json(); });
+    report(localSeenActions.length === 2 && localSeenActions[1].op === "board_seen" &&
+      localSeenActions[1].thread === 9105 && localSeenActions[1].conv === 505,
+      "loopback session cookie authorizes the exact Done marker action");
     var localReads = await fetch("/test/local-session-reads").then(function (r) { return r.json(); });
     report(localReads.length > 0 && localReads.every(function (cookie) { return cookie.indexOf("rex-tg-local=fixture-" + "session") >= 0; }),
       "local Board data reads use the redeemed same-origin session cookie");
+
+    var filesDoc = doc;
+    frame.src = "/app?p=fixture-files&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
+    await waitFor(function () {
+      return appDocument() !== filesDoc && appDocument().getElementById("title") &&
+        appDocument().getElementById("title").textContent === "Synthetic files" &&
+        appDocument().querySelector('ui-tree[aria-label="Files"] ui-tree-item[value="src"]');
+    }, "the SDK file tree");
+    doc = appDocument();
+    var fileTree = doc.querySelector('ui-tree[aria-label="Files"]');
+    var fileRoot = Array.prototype.filter.call(fileTree.children, function (child) { return child.localName === "ui-tree-item"; });
+    report(fileRoot.length === 2 && fileTree.getAttribute("mode") === "none",
+      "the file explorer uses the SDK tree with root files and folders");
+    report(doc.querySelector(".bar .chips button").hidden, "Files offers no empty expansion before a folder loads");
+    doc.querySelector('ui-tree-item[value="src"] > ui-tree-item-label').click();
+    await waitFor(function () {
+      return fileTree.expanded.indexOf("src") >= 0 &&
+        doc.querySelector('ui-tree-item[value="src/main.go"]') &&
+        doc.querySelector('ui-tree-item[value="src/nested"]');
+    }, "lazy loading a file-tree branch");
+    doc.querySelector('ui-tree-item[value="src/nested"] > ui-tree-item-label').click();
+    await waitFor(function () {
+      return fileTree.expanded.indexOf("src/nested") >= 0 &&
+        doc.querySelector('ui-tree-item[value="src/nested/deeper"]');
+    }, "lazy loading a nested file-tree branch");
+    doc.querySelector('ui-tree-item[value="src/nested/deeper"] > ui-tree-item-label').click();
+    await waitFor(function () {
+      return fileTree.expanded.indexOf("src/nested/deeper") >= 0 &&
+        doc.querySelector('ui-tree-item[value="src/nested/deeper/deep.txt"]');
+    }, "lazy loading a deeply nested file-tree branch");
+    var oldTree = fileTree;
+    Array.prototype.find.call(doc.querySelectorAll(".bar .chips button"), function (button) { return button.textContent === "Reload"; }).click();
+    await waitFor(function () {
+      fileTree = doc.querySelector('ui-tree[aria-label="Files"]');
+      return fileTree !== oldTree && ["src", "src/nested", "src/nested/deeper"].every(function (path) {
+        return fileTree.expanded.indexOf(path) >= 0;
+      }) && doc.querySelector('ui-tree-item[value="src/nested/deeper/deep.txt"]');
+    }, "Reload restores nested file-tree expansion");
+    report(fileTree.expanded.indexOf("src/nested/deeper") >= 0,
+      "Reload recreates the SDK tree and restores expanded nested folders");
+    doc.querySelector('ui-tree-item[value="src/main.go"] > ui-tree-item-label').click();
+    await waitFor(function () {
+      var path = doc.querySelector(".itembar code.path");
+      return path && path.textContent === "src/main.go" &&
+        doc.body.textContent.indexOf("Synthetic main.go contents.") >= 0;
+    }, "opening a file from the SDK tree");
+    doc.querySelector(".itembar button").click();
+    await waitFor(function () { return !doc.querySelector(".itembar"); }, "returning to the file tree");
+    doc.querySelector('ui-tree-item[value="src/empty"] > ui-tree-item-label').click();
+    await waitFor(function () {
+      return doc.querySelector('ui-tree-item[value^="__rex_tg_status__"]') &&
+        doc.querySelector('ui-tree-item[value^="__rex_tg_status__"]').textContent.indexOf("Empty folder") >= 0;
+    }, "an empty folder placeholder");
+    var fileFold = doc.querySelector(".bar .chips button");
+    fileFold.click();
+    await waitFor(function () { return fileTree.expanded.length === 0 && fileFold.textContent === "Expand loaded"; }, "collapsing the file tree");
+    fileFold.click();
+    await waitFor(function () { return fileTree.expanded.indexOf("src") >= 0 && fileFold.textContent === "Collapse all"; }, "expanding the file tree");
+    doc.querySelector('ui-tree-item[value="README.md"] > ui-tree-item-label').click();
+    await waitFor(function () {
+      var path = doc.querySelector(".itembar code.path");
+      return path && path.textContent === "README.md" &&
+        doc.body.textContent.indexOf("Synthetic README contents.") >= 0;
+    }, "opening a root file from the SDK tree");
+    report(true, "file-tree loading, empty folders, folding, and file actions work");
+
+    var changesDoc = doc;
+    frame.src = "/app?p=fixture-changes&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
+    await waitFor(function () {
+      return appDocument() !== changesDoc && appDocument().getElementById("title") &&
+        appDocument().getElementById("title").textContent === "Synthetic changes" &&
+        appDocument().querySelector('ui-tree[aria-label="Changed files"] ui-tree-item[value="src"]');
+    }, "the SDK changes tree");
+    doc = appDocument();
+    var changesTree = doc.querySelector('ui-tree[aria-label="Changed files"]');
+    report(changesTree.expanded.indexOf("src") >= 0 && changesTree.querySelector('ui-tree-item[value="src/main.go"]'),
+      "changed files render in an initially expanded SDK tree");
+    var changeFold = doc.querySelector(".bar .chips button");
+    var branch = changesTree.querySelector('ui-tree-item[value="src"] > ui-tree-item-label');
+    branch.click();
+    await waitFor(function () { return !changesTree.expanded.length && changeFold.textContent === "Expand all"; }, "the fold label after closing the last folder");
+    branch.click();
+    await waitFor(function () { return changesTree.expanded.length && changeFold.textContent === "Collapse all"; }, "the fold label after reopening a folder");
+    changeFold.click();
+    await waitFor(function () { return changesTree.expanded.length === 0 && changeFold.textContent === "Expand all"; }, "collapsing the changes tree");
+    changeFold.click();
+    await waitFor(function () { return changesTree.expanded.indexOf("src") >= 0; }, "expanding the changes tree");
+    doc.querySelector('ui-tree-item[value="src/main.go"] > ui-tree-item-label').click();
+    await waitFor(function () {
+      var path = doc.querySelector(".ftitle code.path");
+      return path && path.textContent === "src/main.go" &&
+        doc.body.textContent.indexOf("Synthetic diff for src/main.go") >= 0;
+    }, "opening a changed file");
+    var changedStatus = doc.querySelector(".ftitle .badge.modified");
+    report(changedStatus && changedStatus.textContent === "Modified" && !changedStatus.hasAttribute("aria-label"),
+      "file status badges expose their visible text without a generic-role label override");
+    report(true, "the changes tree folds, expands, and opens a diff");
+
+    var automationDoc = doc;
+    await fetch("/test/state/automation-history");
+    frame.src = "/app?p=fixture-control&tab=automations&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
+    await waitFor(function () {
+      return appDocument() !== automationDoc && appDocument().getElementById("title") &&
+        appDocument().getElementById("title").textContent === "Synthetic Panel" &&
+        appDocument().querySelector(".auto-form ui-select");
+    }, "the automation form selects");
+    doc = appDocument();
+    var historyCard = Array.prototype.find.call(doc.querySelectorAll(".auto-card"), function (card) {
+      return card.querySelector(".auto-card-title").textContent === "Synthetic run history";
+    });
+    report(!!historyCard, "automation history fixture renders a synthetic automation card");
+    var historyDetails = historyCard && historyCard.querySelector("details");
+    if (historyDetails) { historyDetails.open = true; }
+    var timeline = historyCard && historyCard.querySelector('ui-timeline[aria-label="Available automation run records, not a full history"]');
+    var timelineItems = timeline && timeline.querySelectorAll("ui-timeline-item");
+    report(!!timeline && timelineItems.length === 2 && timeline.getAttribute("role") === "list" &&
+      timelineItems[0].getAttribute("role") === "listitem" && timelineItems[0].getAttribute("value") === "fixture-run-complete" &&
+      timelineItems[0].querySelector("time[datetime]") && timelineItems[1].getAttribute("role") === "listitem" &&
+      timelineItems[1].getAttribute("value") === "fixture-run-unknown" &&
+      timelineItems[1].textContent.includes("will not be retried automatically"),
+      "Timeline uses list semantics, sorts available runs, labels machine-readable times, and warns on unknown outcomes");
+    if (timeline && timeline.api) {
+      timeline.api.focus("fixture-run-complete");
+      report(doc.activeElement === timelineItems[0], "Timeline focuses the requested run record");
+      timelineItems[0].dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      report(doc.activeElement === timelineItems[1], "ArrowDown moves focus between timeline records");
+      await refreshAndWait();
+      report(historyDetails.isConnected && historyDetails.open && doc.activeElement === timelineItems[1],
+        "an unchanged refresh preserves the expanded automation and Timeline focus");
+    } else { report(false, "Timeline exposes its keyboard focus controller"); }
+    var actionSelect = doc.querySelector(".auto-form ui-select");
+    var actionOptions = actionSelect.querySelectorAll("ui-select-item");
+    report(actionSelect.value === "reminder" && actionSelect.items.length === 2 && actionOptions.length === 2,
+      "dynamic UI-SDK Select items are composed and labeled");
+    actionSelect.querySelector("ui-select-trigger button").click();
+    await waitFor(function () { return actionSelect.open === true; }, "opening the automation action Select");
+    doc.querySelector('ui-select-item[value="pi"]').click();
+    await waitFor(function () { return actionSelect.value === "pi"; }, "selecting a UI-SDK option");
+    report(actionSelect.value === "pi", "Select item interaction updates the automation form");
+    var saveDraft = Array.prototype.find.call(doc.querySelectorAll(".auto-form button"), function (b) {
+      return b.textContent === "Save draft for review";
+    });
+    saveDraft.click();
+    await waitFor(function () {
+      return doc.querySelector(".toast.bad") && doc.querySelector(".toast.bad").textContent.includes("Choose an exact origin conversation.");
+    }, "validation when no linked automation origin is available");
+    var newAgentErrors = [];
+    doc.defaultView.addEventListener("error", function (event) { newAgentErrors.push(event.message || "uncaught error"); });
+    doc.querySelectorAll('[role="tab"]')[3].click();
+    await waitFor(function () {
+      var tab = doc.querySelectorAll('[role="tab"]')[3], folderList = doc.querySelector(".rlist[role=list]");
+      return tab.getAttribute("aria-selected") === "true" && folderList && folderList.firstElementChild;
+    }, "the New agent folder list");
+    var folderList = doc.querySelector(".rlist[role=list]");
+    report(newAgentErrors.length === 0 && folderList.firstElementChild.getAttribute("role") === "listitem",
+      "New agent handles an empty folder list without errors");
+
     result.dataset.result = "passed";
     result.textContent = "PASS — synthetic Board browser checks completed.";
   }

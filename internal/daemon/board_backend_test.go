@@ -85,6 +85,30 @@ func TestControlBoardAnnotateLaunchStaysOnExactConversation(t *testing.T) {
 	if card["rexState"] != "done" || card["state"] != "idle" {
 		t.Fatalf("raw/display state split: rexState=%v state=%v", card["rexState"], card["state"])
 	}
+	doneAt, ok := card["doneAt"].(string)
+	if !ok || doneAt == "" || card["doneSeen"] == true {
+		t.Fatalf("unopened Done state identity: doneAt=%v doneSeen=%v", card["doneAt"], card["doneSeen"])
+	}
+	markBody := fmt.Sprintf(`{"op":"board_seen","act":"%s","thread":%d,"conv":%d,"done_at":%q}`, strings.Repeat("a", 32), threadID, oldConv, doneAt)
+	code, marked := miniKeyCall(t, addr, http.MethodPost, "/api/control/do?id="+panelID, key, markBody)
+	if code != http.StatusOK || marked["ok"] != true {
+		t.Fatalf("mark exact Done session as opened: %d %v", code, marked)
+	}
+	card = agent(controlState()) // a separate read sees the durable marker
+	if card["doneSeen"] != true || card["doneAt"] != doneAt {
+		t.Fatalf("Done marker did not persist for the exact pair: %v", card)
+	}
+	seenKey := fmt.Sprintf("board_seen:%d:%d", threadID, oldConv)
+	if stored, exists, err := e.peek().Get(context.Background(), seenKey); err != nil || !exists || stored != doneAt {
+		t.Fatalf("durable Done marker: %q exists=%v err=%v", stored, exists, err)
+	}
+	e.setStatus("working", "")
+	e.waitPaneState("working")
+	staleBody := fmt.Sprintf(`{"op":"board_seen","act":"%s","thread":%d,"conv":%d,"done_at":%q}`, strings.Repeat("b", 32), threadID, oldConv, doneAt)
+	code, staleMark := miniKeyCall(t, addr, http.MethodPost, "/api/control/do?id="+panelID, key, staleBody)
+	if code != http.StatusOK || staleMark["ok"] != false {
+		t.Fatalf("stale Done marker after the agent resumed: %d %v", code, staleMark)
+	}
 
 	second := e.newPi("pi-board-second")
 	second.User("second prompt")
@@ -104,6 +128,10 @@ func TestControlBoardAnnotateLaunchStaysOnExactConversation(t *testing.T) {
 	newConv := int64(newTopic["conv"].(float64))
 	if newConv <= 0 || newConv == oldConv || card["folder"] != oldFolder {
 		t.Fatalf("second same-folder binding: old=%d new=%d folders=%v/%v", oldConv, newConv, oldFolder, card["folder"])
+	}
+	newSeenKey := fmt.Sprintf("board_seen:%d:%d", threadID, newConv)
+	if _, exists, err := e.peek().Get(context.Background(), newSeenKey); err != nil || exists {
+		t.Fatalf("old Done marker leaked to the replacement conversation: exists=%v err=%v", exists, err)
 	}
 
 	// A stale card must fail before it can create/retrieve an Annotate page or
