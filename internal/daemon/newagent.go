@@ -681,7 +681,7 @@ func (d *daemon) launchWith(token string, msg, chat, thread int64, a newAgent, d
 	}
 	started(st, "")
 	d.log.Info("new: agent started", "agent", a.key, "session", st.SessionID, "block", st.BlockID)
-	show("✅ Started " + name + " in " + where + ", in " + in + ".\nIts topic opens when " + name + " reports its session.")
+	show("✅ Started " + name + " in " + where + ", in " + in + ".\nRex pane: <code>" + esc(st.BlockID) + "</code>. Its topic opens when " + name + " reports its session.")
 	answers := make(chan startupAnswer, 1)
 	d.emit(evNewWaiting{token: token, answers: answers})
 	d.awaitAgent(chat, thread, a, st, token, answers)

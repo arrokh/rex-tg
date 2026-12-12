@@ -1063,17 +1063,19 @@ func (d *daemon) introCard(th store.Thread, conv store.Conversation, title strin
 		title = conv.NativeID
 	}
 	pane := ""
+	paneID := int64(0)
 	if p, ok, err := d.st.PaneByConversation(d.ctx, conv.ID); err == nil && ok {
-		pane = p.Label
+		pane = paneName(p.Label)
 		if pane == "" {
 			pane = p.Block
 		}
+		paneID = p.ID
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "🔗 <b>Linked:</b> %s", agentHTML(conv.Runtime, conv.CWD))
 	fmt.Fprintf(&b, "\nSession: %s", format.Escape(noAutoLink(format.Truncate(format.Redact(title), 100))))
 	if pane != "" {
-		fmt.Fprintf(&b, "\nPane: %s", format.Escape(pane))
+		fmt.Fprintf(&b, "\nRex: %s · pane #%d", format.Escape(noAutoLink(pane)), paneID)
 	}
 	if conv.CWD != "" {
 		fmt.Fprintf(&b, "\nFolder: <code>%s</code>", format.Escape(d.tildePath(conv.CWD)))

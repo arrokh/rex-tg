@@ -278,8 +278,52 @@ func (d *daemon) onCallback(u telegram.Update) {
 			return
 		}
 	case "at":
-		if id, ok := arg(1); ok && id > 0 {
-			d.attachAgentButton(u.UpdateID, cb, id)
+		if len(parts) == 2 {
+			if id, ok := arg(1); ok && id > 0 {
+				d.answerCallback(cb.ID, "This attach list is outdated. Run /attach again.", true)
+				return
+			}
+		}
+		if id, ok := arg(1); ok && id > 0 && len(parts) == 3 {
+			if conv, valid := arg(2); valid && conv > 0 {
+				d.attachAgentButton(u.UpdateID, cb, id, conv)
+				return
+			}
+		}
+	case "pk":
+		if len(parts) == 5 && validPeekMode(parts[1]) {
+			pane, paneOK := arg(2)
+			conv, convOK := arg(3)
+			thread, threadOK := arg(4)
+			if paneOK && convOK && threadOK && pane > 0 && conv > 0 && thread >= 0 &&
+				((thread == 0 && parts[1] == "attach") || (thread >= 0 && parts[1] == "agents")) {
+				d.agentPeekButton(cb, parts[1], pane, conv, thread, false)
+				return
+			}
+		}
+	case "pr":
+		if len(parts) == 5 && validPeekMode(parts[1]) {
+			pane, paneOK := arg(2)
+			conv, convOK := arg(3)
+			thread, threadOK := arg(4)
+			if paneOK && convOK && threadOK && pane >= 0 && conv > 0 && thread >= 0 &&
+				((thread == 0 && pane > 0) || (thread > 0 && pane >= 0)) {
+				d.agentPeekButton(cb, parts[1], pane, conv, thread, true)
+				return
+			}
+		}
+	case "pa":
+		if len(parts) == 3 {
+			pane, paneOK := arg(1)
+			conv, convOK := arg(2)
+			if paneOK && convOK && pane > 0 && conv > 0 {
+				d.attachAgentButton(u.UpdateID, cb, pane, conv)
+				return
+			}
+		}
+	case "pc":
+		if len(parts) == 1 {
+			d.closeAgentPeek(cb)
 			return
 		}
 	case "o":

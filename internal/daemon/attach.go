@@ -81,14 +81,18 @@ func renderAttachable(views []registry.AgentView, offset int) (string, *telegram
 	rows := make([][]telegram.InlineKeyboardButton, 0, end-offset+1)
 	for _, v := range views[offset:end] {
 		conv := v.Conversation
-		name := topicName(v.Pane.Label, v.Runtime, conv.CWD, conv.Title)
+		name := agentDisplayName(v)
 		emoji, state := stateEmoji(v.Pane.State)
 		info := format.Escape(string(v.Runtime))
 		if folder := folderBase(conv.CWD); folder != "" {
 			info += " · <code>" + format.Escape(format.Truncate(folder, 36)) + "</code>"
 		}
-		fmt.Fprintf(&b, "\n%s <b>%s</b> · %s · %s", emoji, esc(noAutoLink(name)), state, info)
-		rows = append(rows, []telegram.InlineKeyboardButton{{Text: "Attach " + name, CallbackData: fmt.Sprintf("at:%d", v.Pane.ID)}})
+		fmt.Fprintf(&b, "\n%s <b>%s</b> · %s\n   Rex: %s\n   %s",
+			emoji, esc(noAutoLink(name)), state, esc(noAutoLink(rexPaneIdentity(v))), info)
+		rows = append(rows, []telegram.InlineKeyboardButton{
+			{Text: "👁 Peek", CallbackData: fmt.Sprintf("pk:attach:%d:%d:0", v.Pane.ID, conv.ID)},
+			{Text: "Attach " + format.Truncate(name, 42), CallbackData: fmt.Sprintf("at:%d:%d", v.Pane.ID, conv.ID)},
+		})
 	}
 	var nav []telegram.InlineKeyboardButton
 	if offset > 0 {
@@ -104,7 +108,7 @@ func renderAttachable(views []registry.AgentView, offset int) (string, *telegram
 }
 
 // attachAgentButton rechecks the selected pane after the user taps its button.
-func (d *daemon) attachAgentButton(updateID int64, cb *telegram.CallbackQuery, paneID int64) {
+func (d *daemon) attachAgentButton(updateID int64, cb *telegram.CallbackQuery, paneID, expectedConvID int64) {
 	if cb.Message.MessageThreadID == 0 {
 		d.answerCallback(cb.ID, "Use this button inside a Telegram topic.", true)
 		return
@@ -137,13 +141,13 @@ func (d *daemon) attachAgentButton(updateID int64, cb *telegram.CallbackQuery, p
 		var chosen *registry.AgentView
 		for i := range views {
 			v := &views[i]
-			if v.Pane.ID == paneID && v.Conversation != nil && v.Thread == nil && v.Pane.ConversationID == v.Conversation.ID {
+			if v.Pane.ID == paneID && v.Conversation != nil && v.Thread == nil && v.Pane.ConversationID == expectedConvID && v.Conversation.ID == expectedConvID {
 				chosen = v
 				break
 			}
 		}
 		if chosen == nil {
-			d.say(chatID, threadID, "That agent is no longer available or is already attached. Run /attach again.", nil)
+			d.say(chatID, threadID, "That agent session changed, is no longer available, or is already attached. Run /attach again.", nil)
 			return
 		}
 		d.emit(evAttachAgent{updateID: updateID, chatID: chatID, threadID: threadID, paneID: paneID, convID: chosen.Conversation.ID})

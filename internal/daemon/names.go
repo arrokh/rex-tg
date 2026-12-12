@@ -10,7 +10,9 @@ import (
 
 	"rex-tg/internal/agents"
 	"rex-tg/internal/format"
+	"rex-tg/internal/registry"
 	"rex-tg/internal/rex"
+	"rex-tg/internal/store"
 )
 
 // maxTopicName is the longest topic name that rex-tg gives. Telegram allows
@@ -44,6 +46,32 @@ func topicName(paneLabel string, rt agents.Runtime, cwd, title string) string {
 		}
 	}
 	return "agent"
+}
+
+// agentDisplayName uses the same title on every agent list: a linked topic
+// name first, then the session title, folder, or runtime.
+func agentDisplayName(v registry.AgentView) string {
+	if v.Thread != nil && v.Thread.Status != store.ThreadClosed {
+		if name := strings.TrimSpace(strings.TrimPrefix(v.Thread.Name, offlineMark)); name != "" {
+			return format.Redact(name)
+		}
+	}
+	if v.Conversation == nil {
+		return topicName(v.Pane.Label, v.Runtime, "", "")
+	}
+	return topicName("", v.Runtime, v.Conversation.CWD, v.Conversation.Title)
+}
+
+// rexPaneIdentity names the Rex pane and adds rex-tg's stable pane id.
+func rexPaneIdentity(v registry.AgentView) string {
+	name := paneName(v.Pane.Label)
+	if name == "" {
+		name = v.Pane.Block
+	}
+	if name == "" {
+		name = "unnamed"
+	}
+	return fmt.Sprintf("%s · pane #%d", format.Truncate(name, 60), v.Pane.ID)
 }
 
 // leadTag is a tag in brackets at the start of a name, such as the

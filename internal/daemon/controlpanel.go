@@ -152,6 +152,21 @@ func controlRexState(state string) string {
 	}
 }
 
+// Peek verifies the pane/session or topic/session pair before reading history.
+func (c *controlPanel) Peek(ctx context.Context, request miniapp.PeekRequest) (miniapp.PeekResult, error) {
+	_, messages, err := c.d.conversationPeek(ctx, request)
+	if err != nil {
+		return miniapp.PeekResult{}, err
+	}
+	result := miniapp.PeekResult{Messages: make([]miniapp.ConversationMessage, 0, len(messages))}
+	for _, message := range messages {
+		result.Messages = append(result.Messages, miniapp.ConversationMessage{
+			Role: message.Role, Text: message.Text, At: message.At,
+		})
+	}
+	return result, nil
+}
+
 // State reads what the panel shows.
 func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) {
 	d := c.d
@@ -189,6 +204,7 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 		}
 		a := miniapp.ControlAgent{
 			Pane:     v.Pane.ID,
+			Conv:     v.Pane.ConversationID,
 			Label:    paneName(v.Pane.Label),
 			Agent:    runtimeName(v.Runtime),
 			Emoji:    emoji,
@@ -206,7 +222,7 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 		} else {
 			a.State = "waiting for session"
 		}
-		a.Name = format.Redact(topicName(v.Pane.Label, v.Runtime, cwd, title))
+		a.Name = agentDisplayName(v)
 		if th := v.Thread; th != nil && th.Status != store.ThreadClosed && !d.topicTerminating(th.ID) {
 			_, custom, _ := d.st.Get(ctx, tabUserKey(th.ID))
 			status := "live"
@@ -295,7 +311,7 @@ func (c *controlPanel) topics(ctx context.Context, mac map[int64]bool, labels, t
 			}
 			if p, ok, err := d.st.PaneByConversation(ctx, conv.ID); err == nil && ok && p.GoneAt.IsZero() {
 				r.Pane, r.Session, r.Tab = p.ID, labels[p.Session], tabs[p.Session+"/"+p.Block]
-				r.PaneLabel = paneName(p.Label)
+				r.PaneLabel, r.PaneBlock = paneName(p.Label), p.Block
 			}
 		}
 		r.Since = agoText(now, at)
