@@ -173,6 +173,8 @@
     report(focusStyle.outlineStyle !== "none" && parseFloat(focusStyle.outlineWidth) > 0, "keyboard focus receives a visible filter outline");
 
     var expectedCounts = { working: 4, waiting: 1, idle: 1, done: 1, attention: 3 };
+    filter("all");
+    await waitFor(function () { return boardCards().length === 10; }, "all columns before filtering");
     for (var value of Object.keys(expectedCounts)) {
       filter(value);
       await waitFor(function () {
@@ -181,7 +183,9 @@
           return card.getAttribute("data-board-status") === value;
         });
       }, "filter " + value);
-      report(true, "filter " + value + " shows only matching sessions");
+      var columns = doc.querySelectorAll(".board-grid .board-column");
+      report(columns.length === 1 && columns[0].getAttribute("data-board-column") === value,
+        "filter " + value + " shows only the matching column and sessions");
     }
     filter("all");
     await waitFor(function () { return boardCards().length === 10; }, "all Board cards after clearing the filter");
@@ -197,9 +201,11 @@
       records.forEach(function (record) { Array.prototype.forEach.call(record.removedNodes, function (node) { detachedCards += removedCardCount(node); }); });
     });
     unchangedObserver.observe(unchangedGrid, { childList: true, subtree: true });
+    var originalName = unchangedGrid.querySelector(".board-card-name").firstChild;
     focusedAction.focus();
     await refreshAndWait();
     unchangedObserver.disconnect();
+    report(originalName && originalName.isConnected, "an unchanged Board refresh keeps card text nodes");
     report(detachedCards === 0, "an unchanged Board refresh detaches no session cards");
     report(doc.activeElement === focusedAction, "an unchanged Board refresh preserves focus on the exact Annotate action");
 
@@ -661,6 +667,9 @@
       report(doc.activeElement === timelineItems[0], "Timeline focuses the requested run record");
       timelineItems[0].dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
       report(doc.activeElement === timelineItems[1], "ArrowDown moves focus between timeline records");
+      await refreshAndWait();
+      report(historyDetails.isConnected && historyDetails.open && doc.activeElement === timelineItems[1],
+        "an unchanged refresh preserves the expanded automation and Timeline focus");
     } else { report(false, "Timeline exposes its keyboard focus controller"); }
     var actionSelect = doc.querySelector(".auto-form ui-select");
     var actionOptions = actionSelect.querySelectorAll("ui-select-item");

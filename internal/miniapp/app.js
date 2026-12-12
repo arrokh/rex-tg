@@ -2266,7 +2266,7 @@
     automationView.appendChild(autoFilter);
     automationView.appendChild(autoForm);
     automationView.appendChild(autoList);
-    var autoEdit = null, autoFilterValue = "all";
+    var autoEdit = null, autoFilterValue = "all", autoListKey = null;
     var autoAtLabel = autoOnceField.firstChild;
     var autoOriginTopics = [];
     function autoLocalValue(date) {
@@ -2430,11 +2430,20 @@
     function drawAutomations() {
       if (!automationView || automationView.hidden) { return; }
       autoFillOrigins();
-      autoList.textContent = "";
-      if (!state) { autoList.appendChild(el("p", "empty", "Loading automations…")); return; }
+      if (!state) {
+        autoListKey = null;
+        autoList.textContent = "";
+        autoList.appendChild(el("p", "empty", "Loading automations…"));
+        return;
+      }
       var items = (state.automations || []).filter(function (x) {
         return autoFilterValue === "all" || x.definition.state === autoFilterValue;
       });
+      // Polling must not close an unchanged review or steal Timeline focus.
+      var listKey = JSON.stringify([autoFilterValue, items]);
+      if (listKey === autoListKey) { return; }
+      autoListKey = listKey;
+      autoList.textContent = "";
       if (!items.length) {
         autoList.appendChild(el("p", "empty", autoFilterValue === "all" ? "No automations yet. Create a draft above." : "No automations in this group."));
         return;
@@ -2939,9 +2948,12 @@
         card.appendChild(actions);
         boardCards[pair.key] = entry;
       }
-      entry.signature = signature;
       entry.agent = agent;
       entry.pair = pair;
+      // Busy and rejected states can change without a new display signature.
+      entry.annotate.disabled = !!boardRejected[pair.key];
+      entry.prompt.disabled = !!boardRejected[pair.key];
+      if (entry.signature === signature) { return entry.el; }
       entry.el.className = "board-card board-tone-" + status;
       entry.el.id = "board-session-" + pair.thread + "-" + pair.conv;
       entry.el.setAttribute("data-board-thread", pair.thread);
@@ -2958,8 +2970,7 @@
       entry.annotate.setAttribute("aria-label", "Open Annotate for " + titleText);
       entry.prompt.setAttribute("data-board-pair", pair.key);
       entry.prompt.setAttribute("aria-label", "Send a prompt to " + titleText);
-      entry.annotate.disabled = !!boardRejected[pair.key];
-      entry.prompt.disabled = !!boardRejected[pair.key];
+      entry.signature = signature;
       return entry.el;
     }
     function drawBoard() {
@@ -3007,7 +3018,7 @@
         }
         var entry = boardColumns[key];
         entry.el.setAttribute("aria-label", boardGroupLabel[key] + ", " + rows.length + " sessions");
-        entry.count.textContent = String(rows.length);
+        if (entry.count.textContent !== String(rows.length)) { entry.count.textContent = String(rows.length); }
         rows.forEach(function (row) {
           var card = boardCard(row.agent, row.pair);
           neededCards[row.pair.key] = key;
@@ -3015,6 +3026,10 @@
         });
       });
 
+      // Remove obsolete columns before ordering, so retained columns stay mounted.
+      boardGroupOrder.forEach(function (key) {
+        if (boardColumns[key] && !neededColumns[key]) { boardColumns[key].el.remove(); }
+      });
       var nextColumn = boardGrid.firstElementChild;
       boardGroupOrder.forEach(function (key) {
         if (!neededColumns[key]) { return; }
@@ -3025,7 +3040,7 @@
       boardGroupOrder.forEach(function (key) {
         var cards = boardColumns[key] && boardColumns[key].cards;
         if (!cards) { return; }
-        Array.prototype.forEach.call(cards.children, function (card) {
+        Array.from(cards.children).forEach(function (card) {
           if (neededCards[card.getAttribute("data-board-pair")] !== key) { card.remove(); }
         });
       });
@@ -3037,9 +3052,6 @@
           if (row.el !== nextCard) { cards.insertBefore(row.el, nextCard); }
           nextCard = row.el.nextElementSibling;
         });
-      });
-      Array.prototype.forEach.call(boardGrid.children, function (column) {
-        if (!neededColumns[column.getAttribute("data-board-column")]) { column.remove(); }
       });
 
       var emptyKey = !linked.length ? "unlinked" : !visible ? "filtered" : "";
