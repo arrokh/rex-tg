@@ -22,6 +22,18 @@
   var result = document.getElementById("result");
   var log = document.getElementById("log");
 
+  async function checkSheet(doc, selector, label) {
+    var win = doc.defaultView;
+    await waitFor(function () {
+      var sheet = doc.querySelector(selector);
+      if (!sheet) { return false; }
+      var rect = sheet.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.top >= -1 && rect.left >= -1 &&
+        Math.abs(rect.left + rect.right - win.innerWidth) <= 2 && Math.abs(rect.bottom - win.innerHeight) <= 1;
+    }, label + " at the bottom center");
+    report(true, label + " is centered along the bottom edge");
+  }
+
   function report(ok, message) {
     if (!ok) { throw new Error("Assertion failed: " + message); }
     log.textContent += "PASS " + message + "\n";
@@ -260,6 +272,7 @@
       var scrim = annotateDoc.querySelector(".drawer-scrim");
       return scrim && !scrim.hidden;
     }, "the Annotate review sheet");
+    await checkSheet(annotateDoc, ".drawer-sheet", "Review drawer");
     var annotateMessage = annotateDoc.querySelector("ui-drawer textarea");
     annotateMessage.value = "Synthetic Annotate approval check";
     annotateMessage.dispatchEvent(new Event("input", { bubbles: true }));
@@ -324,6 +337,10 @@
     var firstAgentRow = Array.prototype.find.call(doc.querySelectorAll(".rowmain"), function (row) { return row.textContent.indexOf("Synthetic API cache agent") >= 0; });
     firstAgentRow.click();
     await waitFor(function () { return doc.querySelector('button[aria-label="Unlink Synthetic API cache agent"]'); }, "the expanded agent disclosure");
+    doc.querySelector('button[aria-label="Rename Synthetic API cache agent"]').click();
+    await checkSheet(doc, "ui-dialog-content.sheet", "Rename sheet");
+    doc.activeElement.dispatchEvent(new doc.defaultView.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await waitFor(function () { return !doc.querySelector("ui-dialog-content.sheet"); }, "closing Rename");
     var unlinkTrigger = doc.querySelector('button[aria-label="Unlink Synthetic API cache agent"]');
     var seenBeforeConfirm = await fetch("/test/seen-actions").then(function (response) { return response.json(); });
     unlinkTrigger.focus();

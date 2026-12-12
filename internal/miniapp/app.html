@@ -668,13 +668,16 @@
   .explorer .btn.wide { margin: 0 0 8px; }
   @media (prefers-reduced-motion: reduce) { .card.pulse { animation: none; } }
   /* bottom sheet */
-  .scrim { position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.45); display: flex; align-items: flex-end; justify-content: center; }
+  .scrim { position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.45); }
+  /* The dialog and its backdrop are siblings. Only the drawer has a flex viewport. */
+  ui-dialog-content.sheet { position: fixed; inset: auto 0 0; margin: 0 auto; }
   .drawer-scrim { background: rgba(0, 0, 0, 0.45); }
   .sheet {
     width: 100%; max-width: 520px; max-height: 90vh; overflow-y: auto; background: var(--bg); color: var(--fg); border-radius: 16px 16px 0 0;
     padding: 8px 16px calc(28px + max(env(safe-area-inset-bottom, 0px), var(--sai-bottom, 0px))); box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.3); animation: sheetup 0.18s ease-out;
   }
   .sheet.drawer-sheet {
+    align-self: center;
     display: flex; flex-direction: column; overflow: hidden; max-height: min(90dvh, var(--visual-viewport-height, 90dvh));
     padding-bottom: calc(12px + max(env(safe-area-inset-bottom, 0px), var(--sai-bottom, 0px))); animation: none; transition: opacity 0.18s ease;
   }
