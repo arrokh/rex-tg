@@ -256,6 +256,7 @@ func runFlow(t *testing.T, runtime string) {
 	agentLog := filepath.Join(t.TempDir(), "agent.jsonl")
 
 	cfg := config.Default(home)
+	cfg.MiniApp.Listen = "127.0.0.1:0" // each parallel flow gets an ephemeral port
 	cfg.State.Dir = stateDir
 	cfg.Rex.CLI = rexBin
 	cfg.Rex.ScanInterval = config.Duration{Duration: 500 * time.Millisecond}

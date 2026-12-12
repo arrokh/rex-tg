@@ -156,11 +156,17 @@ func TestControlActionCheck(t *testing.T) {
 }
 
 type fakeControl struct {
-	did []ControlAction
+	did    []ControlAction
+	peeked []PeekRequest
 }
 
 func (f *fakeControl) State(context.Context) (ControlState, error) {
 	return ControlState{Agents: []ControlAgent{{Pane: 3, Name: "api", Agent: "pi"}}}, nil
+}
+
+func (f *fakeControl) Peek(_ context.Context, request PeekRequest) (PeekResult, error) {
+	f.peeked = append(f.peeked, request)
+	return PeekResult{Messages: []ConversationMessage{{Role: "assistant", Text: "safe answer"}}}, nil
 }
 
 func (f *fakeControl) Do(_ context.Context, a ControlAction) ControlResult {
@@ -203,7 +209,7 @@ func TestControlOnlyForTheOwner(t *testing.T) {
 	action := `{"op":"open","act":"0123456789abcdef","pane":3}`
 
 	// Another user gets nothing, and no action runs.
-	for _, c := range [][2]string{{"GET", "/api/control?id=c1"}, {"GET", "/api/control/folders?id=c1"}, {"POST", "/api/control/do?id=c1"}} {
+	for _, c := range [][2]string{{"GET", "/api/control?id=c1"}, {"GET", "/api/control/folders?id=c1"}, {"GET", "/api/control/peek?id=c1&pane=3&conv=5"}, {"POST", "/api/control/do?id=c1"}} {
 		if code, _ := call(c[0], c[1], other, "application/json", action); code != http.StatusForbidden {
 			t.Errorf("%s %s for another user: %d", c[0], c[1], code)
 		}
@@ -217,6 +223,16 @@ func TestControlOnlyForTheOwner(t *testing.T) {
 	}
 	if code, body := call("GET", "/api/control?id=c1", owner, "", ""); code != http.StatusOK || body["at"] == "" || len(body["agents"].([]any)) != 1 {
 		t.Errorf("state: %d %v", code, body)
+	}
+	if code, body := call("GET", "/api/control/peek?id=c1&pane=3&conv=5", owner, "", ""); code != http.StatusOK ||
+		len(body["messages"].([]any)) != 1 || len(fc.peeked) != 1 || fc.peeked[0] != (PeekRequest{Pane: 3, Conv: 5}) {
+		t.Errorf("verified pane preview: %d %v %+v", code, body, fc.peeked)
+	}
+	if code, _ := call("GET", "/api/control/peek?id=c1&pane=3&thread=7&conv=5", owner, "", ""); code != http.StatusBadRequest || len(fc.peeked) != 1 {
+		t.Errorf("ambiguous preview selector: %d %+v", code, fc.peeked)
+	}
+	if code, _ := call("GET", "/api/control/peek?id=a1&pane=3&conv=5", owner, "", ""); code != http.StatusNotFound || len(fc.peeked) != 1 {
+		t.Errorf("preview from another page: %d %+v", code, fc.peeked)
 	}
 	if code, body := call("GET", "/api/control/folders?id=c1", owner, "", ""); code != http.StatusOK || body["shown"] != "~" || len(body["dirs"].([]any)) != 1 {
 		t.Errorf("folders: %d %v", code, body)

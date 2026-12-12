@@ -45,7 +45,8 @@ type ControlState struct {
 
 // ControlAgent is an agent in a Rex pane.
 type ControlAgent struct {
-	Pane     int64         `json:"pane"`               // the pane's id in rex-tg
+	Pane     int64         `json:"pane"`
+	Conv     int64         `json:"conv,omitempty"`     // the current conversation id in rex-tg
 	Name     string        `json:"name"`               // the name of its topic, or the one a topic would get
 	Label    string        `json:"label"`              // the pane's own name in Rex ("" for none)
 	Agent    string        `json:"agent"`              // "Claude Code", "pi", "Codex"
@@ -91,6 +92,7 @@ type TopicRow struct {
 	Session   string `json:"session,omitempty"`    // the Rex session of that pane
 	Tab       string `json:"tab,omitempty"`        // the Rex tab of that pane
 	PaneLabel string `json:"pane_label,omitempty"` // the pane's own name in Rex
+	PaneBlock string `json:"pane_block,omitempty"` // the pane id in Rex
 	Since     string `json:"since,omitempty"`      // how long ago its session last showed activity: "3h"
 }
 
@@ -210,10 +212,31 @@ type ControlResult struct {
 	Block string `json:"block,omitempty"`
 }
 
+// ConversationMessage is one safe, user-visible turn from an agent transcript.
+type ConversationMessage struct {
+	Role string     `json:"role"`
+	Text string     `json:"text"`
+	At   *time.Time `json:"at,omitempty"`
+}
+
+// PeekRequest binds a read to either the current pane/session or a topic/session pair.
+type PeekRequest struct {
+	Pane   int64
+	Thread int64
+	Conv   int64
+}
+
+// PeekResult is a bounded, read-only conversation preview.
+type PeekResult struct {
+	Messages []ConversationMessage `json:"messages"`
+}
+
 // Control is the daemon's side of the control panel.
 type Control interface {
 	// State reads what the panel shows.
 	State(ctx context.Context) (ControlState, error)
+	// Peek returns history only after verifying the supplied current pane or topic binding.
+	Peek(ctx context.Context, request PeekRequest) (PeekResult, error)
 	// Do runs an action that Check accepted. An action whose Act was seen
 	// before is not run again: Do returns its first result.
 	Do(ctx context.Context, a ControlAction) ControlResult
@@ -445,6 +468,35 @@ func (s *Server) controlState(w http.ResponseWriter, r *http.Request) {
 		ControlState
 		CanSendPrompts bool `json:"can_send_prompts"`
 	}{ControlState: st, CanSendPrompts: s.annot != nil && s.canSendBoundMessage(r)})
+}
+
+// controlPeek returns a read-only preview for an exact current pane or topic binding.
+func (s *Server) controlPeek(w http.ResponseWriter, r *http.Request) {
+	if !s.controlAllowed(w, r) {
+		return
+	}
+	q := r.URL.Query()
+	parseID := func(key string) (int64, bool) {
+		raw := q.Get(key)
+		if raw == "" {
+			return 0, true
+		}
+		n, err := strconv.ParseInt(raw, 10, 64)
+		return n, err == nil && n > 0
+	}
+	pane, paneOK := parseID("pane")
+	thread, threadOK := parseID("thread")
+	conv, convOK := parseID("conv")
+	if !paneOK || !threadOK || !convOK || conv <= 0 || (pane > 0) == (thread > 0) {
+		http.Error(w, `{"error":"This conversation preview is not available."}`, http.StatusBadRequest)
+		return
+	}
+	result, err := s.control.Peek(r.Context(), PeekRequest{Pane: pane, Thread: thread, Conv: conv})
+	if err != nil {
+		http.Error(w, `{"error":"This session changed or its conversation history is unavailable."}`, http.StatusNotFound)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(result)
 }
 
 // folderKey is the key of a folder explorer read in Server.reads.

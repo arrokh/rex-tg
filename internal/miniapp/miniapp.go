@@ -305,7 +305,8 @@ var (
 // /api/changes?id=…&base=…[&path=…][&new=1], /api/bookmarks?id=…&topic=…&before=…,
 // GET and POST /api/bookmark?id=…&bookmark=…, local browser bootstrap at
 // /api/local/open and /api/local/redeem, and the control panel's /api/control?id=…,
-// /api/control/folders?id=…&path=…[&hidden=1], POST /api/control/do?id=…,
+// /api/control/peek?id=…&pane=…|thread=…&conv=…, /api/control/folders?id=…&path=…[&hidden=1],
+// POST /api/control/do?id=…,
 // /api/templates?id=…, /api/templates/send?id=…, and
 // POST /api/annotate/bookmark?id=…
 func (s *Server) Handler() http.Handler {
@@ -377,6 +378,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /external/file", s.externalFile)
 	mux.HandleFunc("GET /api/changes", s.changesView)
 	mux.HandleFunc("GET /api/control", s.controlState)
+	mux.HandleFunc("GET /api/control/peek", s.controlPeek)
 	mux.HandleFunc("GET /api/control/folders", s.controlFolders)
 	mux.HandleFunc("POST /api/control/do", s.controlDo)
 	mux.HandleFunc("GET /api/config", s.configState)

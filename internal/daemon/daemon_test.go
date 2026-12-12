@@ -238,7 +238,22 @@ func TestAttachCommandLinksAndReusesCurrentTopic(t *testing.T) {
 
 	e.say(thread, "/attach")
 	list := e.waitText(thread, "Attach an agent")
-	button := buttonData(list, "Attach pane one")
+	if !strings.Contains(list.Text, "Rex:") {
+		t.Fatalf("attach list is missing Rex pane identity: %s", list.Text)
+	}
+	peekButton := buttonData(list, "👁 Peek")
+	if !strings.HasPrefix(peekButton, "pk:attach:") {
+		t.Fatalf("peek button = %q", peekButton)
+	}
+	e.pressButton(list, peekButton)
+	preview := e.waitText(thread, "Conversation peek")
+	if !strings.Contains(preview.Text, "original question") || !strings.Contains(preview.Text, "original answer") {
+		t.Fatalf("preview did not show the conversation: %s", preview.Text)
+	}
+	if _, linked, err := e.peek().ThreadByTopic(context.Background(), chatID, thread); err != nil || linked {
+		t.Fatalf("peeking linked the agent: linked=%v err=%v", linked, err)
+	}
+	button := buttonData(list, "Attach proj")
 	if !strings.HasPrefix(button, "at:") {
 		t.Fatalf("attach button = %q", button)
 	}
@@ -271,7 +286,7 @@ func TestAttachCommandLinksAndReusesCurrentTopic(t *testing.T) {
 	before := e.countText(thread, "Linked")
 	e.say(thread, "/attach")
 	list = e.waitText(thread, "Attach an agent")
-	button = buttonData(list, "Attach pane one")
+	button = buttonData(list, "Attach proj")
 	e.pressButton(list, button)
 	e.waitFor("the old topic to be linked again", func() bool {
 		got, ok, _ := e.peek().ThreadByTopic(context.Background(), chatID, thread)
@@ -340,6 +355,7 @@ func TestAgentsListsPiPane(t *testing.T) {
 	e.seedOwner()
 	p := e.newPi("pi-session-1")
 	p.User("Fix the failing test")
+	p.Final("The test now passes.")
 	e.start()
 	e.hookPi(p, "startup")
 	e.waitFor("the session to be resolved", func() bool {
@@ -349,11 +365,24 @@ func TestAgentsListsPiPane(t *testing.T) {
 
 	e.say(0, "/agents")
 	m := e.waitText(0, "Active agents (1)")
-	if !strings.Contains(m.Text, "<b>pane one</b>") || !strings.Contains(m.Text, "pi · <code>proj</code>") {
-		t.Errorf("agents text = %q, want the short name, the runtime, and the folder in <code>", m.Text)
+	if !strings.Contains(m.Text, "<b>proj</b>") || !strings.Contains(m.Text, "Rex: pane one · pane #") ||
+		!strings.Contains(m.Text, "pi · <code>proj</code>") {
+		t.Errorf("agents text = %q, want a session title, Rex pane identity, runtime, and folder", m.Text)
 	}
 	if got := buttonData(m, "Open"); !strings.HasPrefix(got, "o:") {
 		t.Errorf("open button data = %q", got)
+	}
+	peekButton := buttonData(m, "👁 Peek")
+	if !strings.HasPrefix(peekButton, "pk:agents:") {
+		t.Fatalf("peek button = %q", peekButton)
+	}
+	e.pressButton(m, peekButton)
+	preview := e.waitText(0, "Conversation peek")
+	if !strings.Contains(preview.Text, "Fix the failing test") || !strings.Contains(preview.Text, "The test now passes.") {
+		t.Fatalf("unlinked preview = %s", preview.Text)
+	}
+	if len(e.tg.Topics(chatID)) != 0 {
+		t.Fatal("peeking created a Telegram topic")
 	}
 }
 
@@ -2377,11 +2406,11 @@ func TestSecretsAreRedactedInAnswers(t *testing.T) {
 func TestOpenTwiceLinksToExistingTopic(t *testing.T) {
 	e, _, thread := piTopic(t, "pi-twice")
 	list := e.agentsList()
-	if buttonData(list, "↗ pane one") == "" || buttonURL(list, "↗ pane one") != "" {
+	if buttonData(list, "Open") == "" || buttonURL(list, "Open") != "" {
 		t.Fatalf("the topic button must report the tap: %+v", list.Markup)
 	}
 	before := len(e.botMessages(0))
-	e.pressButton(list, buttonData(list, "↗ pane one"))
+	e.pressButton(list, buttonData(list, "Open"))
 	e.waitFor("the link", func() bool { return len(e.botMessages(0)) > before })
 	m := e.botMessages(0)[before]
 	if !strings.Contains(m.Text, "↗ pane one") {
@@ -3254,8 +3283,8 @@ func TestDeletedTopicDetachesAutomaticallyFromAgents(t *testing.T) {
 	e.tg.DeleteTopic(chatID, thread) // the user deletes the topic in Telegram
 
 	list := e.agentsList()
-	data := buttonData(list, "↗ pane one")
-	if data == "" || buttonURL(list, "↗ pane one") != "" {
+	data := buttonData(list, "Open")
+	if data == "" || buttonURL(list, "Open") != "" {
 		t.Fatalf("the topic button must report the tap, not open a link: %+v", list.Markup)
 	}
 	e.pressButton(list, data)

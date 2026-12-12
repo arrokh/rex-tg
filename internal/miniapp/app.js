@@ -265,9 +265,9 @@
 
   function bridgeControl(wrapper, control, tag) {
     wrapper._nativeControl = control;
-    var common = ["className", "classList", "textContent", "innerHTML", "hidden", "title", "tabIndex", "style", "dataset"];
+    var common = ["className", "classList", "textContent", "innerHTML", "hidden", "title", "tabIndex", "style", "dataset", "value"];
     var properties = tag === "button"
-      ? common.concat(["type", "value", "name", "form", "formAction", "formMethod", "formNoValidate", "formTarget", "accessKey"])
+      ? common.concat(["type", "name", "form", "formAction", "formMethod", "formNoValidate", "formTarget", "accessKey"])
       : common.concat(["type", "name", "placeholder", "autocomplete", "autocapitalize", "inputMode", "spellcheck", "disabled", "readOnly", "required", "min", "max", "step", "minLength", "maxLength", "pattern", "rows", "cols", "size", "multiple", "accept", "checked", "defaultValue", "defaultChecked", "selectionStart", "selectionEnd", "selectionDirection"]);
     properties.forEach(function (name) {
       if (name === "classList" || name === "style" || name === "dataset") {
@@ -889,6 +889,7 @@
       split.layout.toggleAttribute("data-detail-open", showingItem);
       split.handle.hidden = !showingItem;
     }
+    syncSplit();
     function setViewBack(back) {
       viewBack.set(mount, back);
       if (!mount.hidden) { setBack(back); }
@@ -1390,7 +1391,7 @@
     var directoryPaths = Object.create(null), indexByPath = Object.create(null), renderingTree = false;
     var wrapOn = load("rex-tg.wrap") === "1";
 
-    var tabs = el("ui-radio-group", "tabs");
+    var tabs = el("ui-radio-group", "tabs change-bases");
     tabs.setAttribute("aria-label", "Compare changes against");
     tabs.value = "auto";
     var tabButtons = {};
@@ -1411,7 +1412,7 @@
       base = event.detail.value === "auto" ? "" : String(event.detail.value || "");
       refresh();
     });
-    var bar = el("div", "bar");
+    var bar = el("div", "bar changes-bar");
     var sum = el("span", "status", "Loading…");
     var chips = el("div", "chips");
     var fold = chip("Collapse all"), reload = chip("Reload");
@@ -2909,7 +2910,7 @@
     }
     function boardCard(agent, pair) {
       var status = boardStatus(agent), titleText = boardTitle(agent);
-      var signature = JSON.stringify([pair.thread, pair.conv, titleText, agent.title, agent.agent, agent.folder, agent.rexState, status, agent.doneAt, agent.doneSeen]);
+      var signature = JSON.stringify([pair.thread, pair.conv, titleText, agent.title, agent.agent, agent.folder, agent.pane, agent.label, agent.block, agent.rexState, status, agent.doneAt, agent.doneSeen]);
       var entry = boardCards[pair.key];
       if (entry && entry.el.getAttribute("aria-busy") === "true") {
         if (!pendingBoardReturn()) { return entry.el; }
@@ -2923,25 +2924,36 @@
         card.setAttribute("data-board-pair", pair.key);
         var name = el("span", "board-card-name");
         var title = el("span", "board-card-title");
+        var rex = el("span", "board-card-rex");
         var meta = el("span", "board-card-meta");
         var runtime = el("span", "board-card-agent");
         var folder = el("span", "board-card-folder");
         var stateLabel = el("span", "board-card-state");
         var actions = el("div", "board-card-actions");
+        var peek = button("👁 Peek", "btn small");
+        peek.type = "button";
+        peek.setAttribute("data-board-action", "peek");
         var annotate = button("Annotate", "btn small");
         annotate.type = "button";
         annotate.setAttribute("data-board-action", "annotate");
         var prompt = button("Prompt", "btn small primary");
         prompt.type = "button";
         prompt.setAttribute("data-board-action", "prompt");
-        entry = { signature: "", el: card, name: name, title: title, runtime: runtime, folder: folder, state: stateLabel, annotate: annotate, prompt: prompt, agent: agent, pair: pair };
+        entry = { signature: "", el: card, name: name, title: title, rex: rex, runtime: runtime, folder: folder, state: stateLabel, peek: peek, annotate: annotate, prompt: prompt, agent: agent, pair: pair };
+        peek.addEventListener("click", function () {
+          var current = entry.agent, currentPair = entry.pair;
+          peekSheet(boardTitle(current), topicIdentity({ pane: current.pane, paneLabel: current.label, block: current.block }),
+            current.agent, boardStatusText(current), { thread: currentPair.thread, conv: currentPair.conv, link: current.topic && current.topic.link });
+        });
         annotate.addEventListener("click", function () { launchBoardCard(entry.agent, entry.pair, card); });
         prompt.addEventListener("click", function () { openBoardPrompt(entry.agent, entry.pair); });
         meta.appendChild(runtime);
+        actions.appendChild(peek);
         actions.appendChild(annotate);
         actions.appendChild(prompt);
         card.appendChild(name);
         card.appendChild(title);
+        card.appendChild(rex);
         card.appendChild(meta);
         card.appendChild(folder);
         card.appendChild(stateLabel);
@@ -2951,6 +2963,7 @@
       entry.agent = agent;
       entry.pair = pair;
       // Busy and rejected states can change without a new display signature.
+      entry.peek.disabled = !!boardRejected[pair.key];
       entry.annotate.disabled = !!boardRejected[pair.key];
       entry.prompt.disabled = !!boardRejected[pair.key];
       if (entry.signature === signature) { return entry.el; }
@@ -2959,10 +2972,14 @@
       entry.el.setAttribute("data-board-thread", pair.thread);
       entry.el.setAttribute("data-board-conv", pair.conv);
       entry.el.setAttribute("data-board-status", status);
-      entry.el.setAttribute("aria-label", titleText + "; " + (agent.agent || "agent unavailable") + "; " + (agent.folder || "folder unavailable") + "; " + boardStatusText(agent));
+      var rexText = topicIdentity({ pane: agent.pane, paneLabel: agent.label, block: agent.block });
+      entry.el.setAttribute("aria-label", titleText + "; " + rexText + "; " + (agent.agent || "agent unavailable") + "; " + (agent.folder || "folder unavailable") + "; " + boardStatusText(agent));
       entry.name.textContent = titleText;
       entry.title.textContent = agent.title || "";
       entry.title.hidden = !agent.title || agent.title === titleText;
+      entry.rex.textContent = rexText;
+      entry.peek.setAttribute("data-board-pair", pair.key);
+      entry.peek.setAttribute("aria-label", "Peek conversation for " + titleText);
       entry.runtime.textContent = agent.agent || "Agent unavailable";
       entry.folder.textContent = agent.folder || "Folder unavailable";
       entry.state.textContent = boardStatusText(agent);
@@ -3408,7 +3425,7 @@
     }
 
     // --- sheets ---
-    function openSheet(label, build) {
+    function openSheet(label, build, onClose) {
       if (sheet) { sheet.close(); }
       var shell = uiDialogShell(label, "sheet");
       var dialog = shell.dialog, box = shell.content;
@@ -3420,6 +3437,7 @@
         document.removeEventListener("keydown", onKey);
         if (sheet === s) { sheet = null; }
         syncBack();
+        if (onClose) { onClose(); }
       }
       function onKey(e) {
         if (e.key !== "Tab" || !shortcut) { return; }
@@ -3535,6 +3553,76 @@
     function rexMap(session, tabName, pane) { return [session, tabName, pane].filter(Boolean).join(" › "); }
     function tag(text, cls) { return el("span", "tag" + (cls ? " " + cls : ""), text); }
 
+    function peekSheet(name, rex, runtime, stateLabel, scope) {
+      var closed = false, loading = false, first = true, interval = null;
+      var list = null, status = null;
+      function loadMessages() {
+        if (closed || loading) { return; }
+        loading = true;
+        status.textContent = first ? "Loading conversation…" : "Checking for new messages…";
+        var query = "?id=" + encodeURIComponent(id) + "&conv=" + encodeURIComponent(scope.conv);
+        query += scope.thread
+          ? "&thread=" + encodeURIComponent(scope.thread)
+          : "&pane=" + encodeURIComponent(scope.pane);
+        api("api/control/peek" + query, undefined, 10000).then(function (result) {
+          if (closed) { return; }
+          var follow = first || list.scrollTop + list.clientHeight >= list.scrollHeight - 24;
+          list.textContent = "";
+          var messages = Array.isArray(result.messages) ? result.messages : [];
+          if (!messages.length) {
+            list.appendChild(el("div", "peek-empty", "No conversation messages are available yet."));
+          } else {
+            messages.forEach(function (message) {
+              var item = el("article", "peek-message " + (message.role === "user" ? "user" : "assistant"));
+              var who = el("div", "peek-who", message.role === "user" ? "You" : (runtime || "Assistant"));
+              if (message.at) {
+                var time = new Date(message.at);
+                if (!isNaN(time.getTime())) { who.appendChild(el("time", "peek-time", time.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))); }
+              }
+              item.appendChild(who);
+              item.appendChild(el("div", "peek-copy", message.text || ""));
+              list.appendChild(item);
+            });
+          }
+          status.textContent = "Read-only preview · latest " + messages.length + " messages";
+          if (follow) { list.scrollTop = list.scrollHeight; }
+          first = false;
+        }).catch(function (error) {
+          if (!closed) { status.textContent = error.message || "Conversation history is unavailable."; }
+        }).then(function () { loading = false; });
+      }
+      openSheet("Peek conversation", function (box) {
+        box.appendChild(el("div", "peek-name", name || "Agent conversation"));
+        if (rex) { box.appendChild(el("div", "peek-rex", rex)); }
+        var meta = [runtime, stateLabel].filter(Boolean).join(" · ");
+        if (meta) { box.appendChild(el("div", "peek-meta", meta)); }
+        status = el("p", "peek-status", "Loading conversation…");
+        status.setAttribute("aria-live", "polite");
+        box.appendChild(status);
+        list = el("div", "peek-list");
+        list.setAttribute("aria-label", "Conversation messages");
+        box.appendChild(list);
+        var actions = el("div", "srow peek-actions");
+        var refreshButton = button("↻ Refresh", "btn", "Refresh conversation preview");
+        refreshButton.addEventListener("click", loadMessages);
+        actions.appendChild(refreshButton);
+        var closeButton = button("Close", "btn");
+        closeButton.addEventListener("click", function () { if (sheet) { sheet.close(); } });
+        actions.appendChild(closeButton);
+        if (scope.link) {
+          var topicButton = button("Open topic", "btn primary");
+          topicButton.addEventListener("click", function () { hap("light"); openLink(scope.link); });
+          actions.appendChild(topicButton);
+        }
+        box.appendChild(actions);
+        loadMessages();
+      }, function () {
+        closed = true;
+        if (interval) { clearInterval(interval); }
+      });
+      interval = setInterval(loadMessages, 5000);
+    }
+
     function applyOpen(c, pane) {
       var disclosure = c.querySelector("ui-collapsible");
       if (!disclosure) { return; }
@@ -3558,6 +3646,8 @@
       rowBtn.appendChild(el("span", "cemoji", a.emoji || "•"));
       var mid = el("span", "cmid");
       mid.appendChild(el("span", "cname", nm));
+      var paneName = a.label || a.block || "unnamed pane";
+      mid.appendChild(el("span", "cpane", "Rex: " + paneName + " · pane #" + a.pane));
       var st = a.state || "";
       if (a.since) { st += (st ? " · " : "") + a.since; }
       mid.appendChild(el("span", "cstate", st));
@@ -3565,6 +3655,14 @@
       rowBtn.appendChild(el("span", "chev", "›"));
       detailTrigger.appendChild(rowBtn);
       top.appendChild(detailTrigger);
+      if (a.ready && a.conv) {
+        var peek = button("👁", "ibtn small", "Peek conversation with " + nm);
+        peek.addEventListener("click", function () {
+          peekSheet(nm, "Rex: " + paneName + " · pane #" + a.pane, a.agent, st,
+            { pane: a.pane, conv: a.conv, link: a.topic && a.topic.link });
+        });
+        top.appendChild(peek);
+      }
       if (a.topic || a.ready) {
         var sc = button(a.topic ? "↗" : "＋", "ibtn small", a.topic ? "Open or reconnect the topic of " + nm : "Connect " + nm + " to Telegram in a new topic");
         sc.addEventListener("click", function () { openAgentTopic(a.pane, c, refresh); });
@@ -3654,6 +3752,7 @@
       c.setAttribute("role", "status");
       var t = el("div", "stext");
       t.appendChild(el("div", "cname", lost ? "Not seen yet — check the main chat" : "⏳ Starting " + sx.label + "…"));
+      if (sx.block) { t.appendChild(el("div", "cpane", "Rex pane " + sx.block)); }
       if (lost) { t.appendChild(el("div", "cstate", sx.label)); }
       c.appendChild(t);
       if (lost) {
@@ -3825,12 +3924,16 @@
     function topicKind(t) { return t.status === "live" ? "live" : "stopped"; }
     function topicMap(t) {
       if (!t.pane) { return "agent stopped"; }
-      return "Rex: " + (rexMap(t.session, t.tab, t.paneLabel || t.pane_label) || "pane " + t.pane);
+      return "Rex: " + (rexMap(t.session, t.tab, t.paneLabel || t.pane_label || t.paneBlock || t.pane_block || t.block) || "pane " + t.pane);
+    }
+    function topicIdentity(t) {
+      if (!t.pane) { return "Rex pane unavailable"; }
+      return "Rex: " + (t.paneLabel || t.pane_label || t.paneBlock || t.pane_block || t.block || "unnamed pane") + " · pane #" + t.pane;
     }
     function topicMatch(t) {
       if (Object.keys(tfilters).length && !tfilters[topicKind(t)]) { return false; }
       if (tquery) {
-        var hay = [t.name, t.folder, t.agent, t.session, t.tab, t.pane_label].join(" ").toLowerCase();
+        var hay = [t.name, t.folder, t.agent, t.session, t.tab, t.pane_label, t.pane_block, t.pane].join(" ").toLowerCase();
         if (hay.indexOf(tquery) < 0) { return false; }
       }
       return true;
@@ -3849,7 +3952,7 @@
       rowBtn.appendChild(el("span", "cemoji", live ? "🟢" : "⚫"));
       var mid = el("span", "cmid");
       mid.appendChild(el("span", "cname", nm));
-      mid.appendChild(el("span", "cstate", topicMap(t)));
+      mid.appendChild(el("span", "cpane", topicIdentity(t)));
       rowBtn.appendChild(mid);
       rowBtn.appendChild(el("span", "pill " + (live ? "live" : "stopped"), live ? "live" : "stopped"));
       rowBtn.appendChild(el("span", "chev", "›"));
@@ -3869,6 +3972,14 @@
       if (t.since) { tags.appendChild(tag("active " + t.since + " ago")); }
       if (tags.children.length) { det.appendChild(tags); }
       var ac = el("div", "cact");
+      if (t.conv) {
+        var peek = button("👁 Peek", "btn", "Peek conversation in " + nm);
+        peek.addEventListener("click", function () {
+          peekSheet(nm, topicIdentity(t), t.agent, t.status === "live" ? "live" : "stopped",
+            { thread: t.thread, conv: t.conv, link: t.link });
+        });
+        ac.appendChild(peek);
+      }
       var op = button(t.pane ? "↗ Open / reconnect" : "↗ Open topic", "btn primary", t.pane ? "Open or reconnect the topic " + nm : "Open the topic " + nm);
       op.addEventListener("click", function () {
         if (t.pane) { openAgentTopic(t.pane, c, refresh); }

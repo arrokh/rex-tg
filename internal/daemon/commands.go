@@ -172,9 +172,9 @@ func (d *daemon) renderAgents(views []registry.AgentView, mac map[int64]bool, no
 		if v.Thread != nil && mac[v.Thread.ID] {
 			state += " · 💻 on the Mac"
 		}
-		var cwd, title string
+		var cwd string
 		if v.Conversation != nil {
-			cwd, title = v.Conversation.CWD, v.Conversation.Title
+			cwd = v.Conversation.CWD
 		}
 		switch {
 		case v.Conversation == nil:
@@ -182,16 +182,21 @@ func (d *daemon) renderAgents(views []registry.AgentView, mac map[int64]bool, no
 		case v.Resolution == store.SourceGuess:
 			state += " (guess)"
 		}
-		name := topicName(v.Pane.Label, v.Runtime, cwd, title)
-		fmt.Fprintf(&b, "\n%s <b>%s</b> · %s\n   %s", emoji, esc(noAutoLink(name)), state, agentHTML(v.Runtime, cwd))
-		if paneName(v.Pane.Label) != "" && title != "" {
-			fmt.Fprintf(&b, " · \"%s\"", format.Escape(noAutoLink(format.Truncate(format.Redact(title), 50))))
+		name := agentDisplayName(v)
+		fmt.Fprintf(&b, "\n%s <b>%s</b> · %s\n   Rex: %s\n   %s",
+			emoji, esc(noAutoLink(name)), state, esc(noAutoLink(rexPaneIdentity(v))), agentHTML(v.Runtime, cwd))
+		if v.Conversation != nil {
+			thread := int64(0)
+			if v.Thread != nil && v.Thread.Status != store.ThreadClosed {
+				thread = v.Thread.ID
+			}
+			rows = append(rows, []telegram.InlineKeyboardButton{
+				{Text: "👁 Peek", CallbackData: fmt.Sprintf("pk:agents:%d:%d:%d", v.Pane.ID, v.Conversation.ID, thread)},
+				{Text: "Open " + format.Truncate(name, 45), CallbackData: fmt.Sprintf("o:%d", v.Pane.ID)},
+			})
+		} else {
+			rows = append(rows, []telegram.InlineKeyboardButton{{Text: "Open " + format.Truncate(name, 45), CallbackData: fmt.Sprintf("o:%d", v.Pane.ID)}})
 		}
-		text := "Open " + name
-		if v.Thread != nil && v.Thread.Status != store.ThreadClosed {
-			text = "↗ " + name
-		}
-		rows = append(rows, []telegram.InlineKeyboardButton{{Text: text, CallbackData: fmt.Sprintf("o:%d", v.Pane.ID)}})
 	}
 	if more > 0 {
 		fmt.Fprintf(&b, "\n… and %d more (the ones that wait for you come first).", more)
