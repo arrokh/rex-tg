@@ -21,18 +21,6 @@ func TestProcessStartedDuringRunAllowsPSSecondPrecision(t *testing.T) {
 	}
 }
 
-func TestProgressEditIntervalDefaultsToOneMinute(t *testing.T) {
-	if got := progressEditInterval(0); got != time.Minute {
-		t.Fatalf("unset progress edit interval = %v, want %v", got, time.Minute)
-	}
-	if got := progressEditInterval(-time.Second); got != time.Minute {
-		t.Fatalf("negative progress edit interval = %v, want %v", got, time.Minute)
-	}
-	if got := progressEditInterval(90 * time.Second); got != 90*time.Second {
-		t.Fatalf("configured progress edit interval = %v, want 1m30s", got)
-	}
-}
-
 func TestMarkdownPartsUseTheConsistentHTMLRenderer(t *testing.T) {
 	cfg := config.Default(t.TempDir())
 	cfg.Display.RichMessages = true // legacy config must not select a different visual format

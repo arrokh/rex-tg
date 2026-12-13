@@ -1055,7 +1055,7 @@ func (d *daemon) editMessage(chat, msg int64, html string, markup *telegram.Inli
 		return err
 	})
 	if err != nil && d.ctx.Err() == nil {
-		d.log.Warn("edit message", "chat", chat, "message", msg, "err", err)
+		d.log.Warn("edit message", "result", telegram.Classify(err).String())
 	}
 }
 

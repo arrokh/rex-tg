@@ -170,7 +170,6 @@ func (d *daemon) finishAutomationRun(def automation.Definition, run automation.R
 		return
 	}
 	if queued {
-		d.markBelow(def.Thread)
 		d.snd.Wake()
 	}
 }

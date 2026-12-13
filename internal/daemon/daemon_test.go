@@ -556,7 +556,7 @@ func TestProgressMessageBecomesSummary(t *testing.T) {
 	var progress int64
 	e.waitFor("the progress message", func() bool {
 		for _, m := range e.botMessages(thread) {
-			if strings.Contains(m.Text, "go test") && strings.Contains(m.Text, "⏱") {
+			if m.Text == "⏳ Working…" {
 				progress = m.ID
 				return true
 			}
@@ -568,7 +568,7 @@ func TestProgressMessageBecomesSummary(t *testing.T) {
 	e.waitText(thread, "All tests pass.")
 	e.waitFor("the progress message to end as a summary", func() bool {
 		m, ok := e.message(progress)
-		return ok && !m.Deleted && strings.Contains(m.Text, "Done") && strings.Contains(m.Text, "1 tool")
+		return ok && !m.Deleted && m.Text == "✅ Done"
 	})
 	// The answer was posted once, and the progress message is not an answer.
 	if n := e.countText(thread, "All tests pass."); n != 1 {
@@ -581,7 +581,7 @@ func TestMessageWaitsForIdleThenTypes(t *testing.T) {
 	// The agent starts working: a prompt line in the transcript.
 	p.User("busy work")
 	p.ToolCall("c1", "sleep 5")
-	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏱") })
+	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏳ Working…") })
 
 	id := e.say(thread, "please also check the docs")
 	waiting := e.waitText(thread, "Waiting until the agent is idle")
@@ -839,7 +839,7 @@ func TestUnknownReplyIsCheckedAndSentOnce(t *testing.T) {
 	e.waitText(thread, "ready")
 	p.User("go")
 	e.waitText(thread, "go")
-	e.waitText(thread, "⏱") // the progress message is out, so the next send is the answer
+	e.waitText(thread, "⏳ Working…") // the progress message is out, so the next send is the answer
 	e.tg.FailNext("sendMessage", 1, 502, "bad gateway", 0)
 	p.Final("the lost answer")
 	e.waitFor("the unknown answer", func() bool {
@@ -1438,7 +1438,7 @@ func TestRestartChecksAReplyLeftInSending(t *testing.T) {
 func working(e *env, p *piLog, thread int64) {
 	p.User("long job")
 	p.ToolCall("job-1", "sleep 100")
-	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏱") })
+	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏳ Working…") })
 }
 
 func TestRapidMessagesAreJoined(t *testing.T) {
@@ -1477,7 +1477,7 @@ func TestMessageSteersAWorkingAgent(t *testing.T) {
 	e, p, thread := piTopicCfg(t, "pi-steer", func(e *env) { e.cfg.InputSettings.WhileBusy = "steer" })
 	p.User("busy work")
 	p.ToolCall("c1", "sleep 5")
-	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏱") })
+	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏳ Working…") })
 
 	id := e.say(thread, "also check the docs, and do not open a PR yet")
 	e.waitFor("the text typed while the agent works", func() bool { return len(e.pastes()) == 1 })
@@ -1520,7 +1520,7 @@ func TestSteeredCommentaryIsPostedBesideProgress(t *testing.T) {
 	e, p, thread := piTopicCfg(t, "pi-steered-answer", func(e *env) { e.cfg.InputSettings.WhileBusy = "steer" })
 	p.User("start work")
 	p.ToolCall("c1", "sleep 5")
-	initialProgress := e.waitText(thread, "⏱")
+	initialProgress := e.waitText(thread, "⏳ Working…")
 
 	postSteeredAnswer := func(questionText, answerText, callID string) tgtest.Message {
 		t.Helper()
@@ -1542,71 +1542,50 @@ func TestSteeredCommentaryIsPostedBesideProgress(t *testing.T) {
 		var answer tgtest.Message
 		e.waitFor("the answer as a separate Telegram message", func() bool {
 			for _, m := range e.botMessages(thread) {
-				if strings.Contains(m.Text, answerText) && !strings.Contains(m.Text, "⏱") {
+				if strings.Contains(m.Text, answerText) {
 					answer = m
 					return true
 				}
 			}
 			return false
 		})
-		e.waitFor("a clean progress message below the answer", func() bool {
-			var latest tgtest.Message
-			for _, m := range e.botMessages(thread) {
-				if strings.Contains(m.Text, "⏱") {
-					latest = m
-				}
-			}
-			return latest.ID > answer.ID && !strings.Contains(latest.Text, answerText)
-		})
+		if m, ok := e.message(initialProgress.ID); !ok || m.Deleted || m.Text != "⏳ Working…" {
+			t.Fatalf("static progress changed after the answer: %+v", m)
+		}
 		return answer
 	}
 
 	postSteeredAnswer("quick question one", "The separate answer one", "c2")
-	if m, ok := e.message(initialProgress.ID); ok && !m.Deleted {
-		t.Fatal("old progress message should be replaced below the separate answer")
+	if m, ok := e.message(initialProgress.ID); !ok || m.Deleted || m.Text != "⏳ Working…" {
+		t.Fatalf("progress message should remain static: %+v", m)
 	}
 	postSteeredAnswer("quick question two", "The separate answer two", "c3")
 }
 
-// The progress message stays the last message of a running turn: an alert
-// keeps the bottom while it waits, and once it is answered the progress
-// message moves below it. The user's own message moves it down too.
-func TestProgressMovesBelowAlertsAndMessages(t *testing.T) {
-	e, p, thread := piTopicCfg(t, "pi-below", func(e *env) { e.cfg.InputSettings.WhileBusy = "steer" })
+// A progress message is static: alerts, state changes, and messages do not
+// edit or repost it. Only the final summary replaces it.
+func TestProgressRemainsStaticAfterAlertsAndMessages(t *testing.T) {
+	e, p, thread := piTopicCfg(t, "pi-static-progress", func(e *env) { e.cfg.InputSettings.WhileBusy = "steer" })
 	p.User("busy work")
 	p.ToolCall("c1", "sleep 5")
-	first := e.waitText(thread, "⏱")
-	lastProgress := func() (tgtest.Message, bool) {
-		var out tgtest.Message
-		found := false
-		for _, m := range e.botMessages(thread) {
-			if !m.Deleted && strings.Contains(m.Text, "⏱") {
-				out, found = m, true
-			}
-		}
-		return out, found
-	}
+	progress := e.waitText(thread, "⏳ Working…")
 
 	e.setScreen(permScreen)
 	e.setStatus("blocked", "permission")
-	alert := e.waitText(thread, "Permission needed")
-	e.never("the progress moved while the alert waits", 400*time.Millisecond, func() bool {
-		m, _ := e.message(first.ID)
-		return m.Deleted
-	})
+	e.waitText(thread, "Permission needed")
+	if m, ok := e.message(progress.ID); !ok || m.Deleted || m.Text != "⏳ Working…" {
+		t.Fatalf("alert changed static progress: %+v", m)
+	}
 	e.setScreen("")
 	e.setStatus("working", "")
-	e.waitFor("the progress below the answered alert", func() bool {
-		m, ok := lastProgress()
-		return ok && m.ID > alert.ID
-	})
-	e.waitFor("the old progress message deleted", func() bool { m, _ := e.message(first.ID); return m.Deleted })
-
 	id := e.say(thread, "one more thing")
-	e.waitFor("the progress below the user's message", func() bool {
-		m, ok := lastProgress()
-		return ok && m.ID > id
-	})
+	e.waitFor("the message typed while the agent works", func() bool { return len(e.pastes()) == 1 })
+	if m, ok := e.message(progress.ID); !ok || m.Deleted || m.Text != "⏳ Working…" {
+		t.Fatalf("message %d changed static progress: %+v", id, m)
+	}
+	if n := e.countText(thread, "⏳ Working…"); n != 1 {
+		t.Fatalf("found %d working messages, want one", n)
+	}
 }
 
 // No hook says that a prompt was answered (Claude Code and Codex report
@@ -1617,7 +1596,7 @@ func TestAnsweredPromptLetsWaitingMessagesGo(t *testing.T) {
 	e, p, thread := piTopicCfg(t, "pi-unblock", func(e *env) { e.cfg.InputSettings.WhileBusy = "steer" })
 	p.User("busy work")
 	p.ToolCall("c1", "rm -rf build")
-	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏱") })
+	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏳ Working…") })
 	e.setScreen(permScreen)
 	e.setStatus("blocked", "permission")
 	e.waitText(thread, "Permission needed")
@@ -1681,7 +1660,7 @@ func TestAnsweredPromptIsSeenWithoutATranscriptLine(t *testing.T) {
 	e, p, thread := piTopicCfg(t, "pi-unblock-clock", func(e *env) { e.cfg.InputSettings.WhileBusy = "steer" })
 	p.User("busy work")
 	p.ToolCall("c1", "make release")
-	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏱") })
+	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏳ Working…") })
 	e.setScreen(permScreen)
 	e.setStatus("blocked", "permission")
 	e.waitText(thread, "Permission needed")
@@ -2112,7 +2091,7 @@ func TestRestartKeepsProgressMessage(t *testing.T) {
 	var progress int64
 	e.waitFor("the progress message", func() bool {
 		for _, m := range e.botMessages(thread) {
-			if strings.Contains(m.Text, "make all") && strings.Contains(m.Text, "⏱") {
+			if m.Text == "⏳ Working…" {
 				progress = m.ID
 				return true
 			}
@@ -2127,11 +2106,11 @@ func TestRestartKeepsProgressMessage(t *testing.T) {
 	e.waitText(thread, "make finished")
 	e.waitFor("the same progress message to become the summary", func() bool {
 		m, ok := e.message(progress)
-		return ok && !m.Deleted && strings.Contains(m.Text, "Done")
+		return ok && !m.Deleted && m.Text == "✅ Done"
 	})
 	n := 0
 	for _, m := range e.botMessages(thread) {
-		if strings.Contains(m.Text, "⏱") || strings.Contains(m.Text, "Done ·") {
+		if m.Text == "⏳ Working…" || m.Text == "✅ Done" {
 			n++
 		}
 	}
@@ -2199,22 +2178,18 @@ func TestConfiguredModeAppliesToNewTopics(t *testing.T) {
 	}
 	p.User("work")
 	p.ToolCall("c1", "make")
-	e.never("a progress message in final mode", 700*time.Millisecond, func() bool { return e.hasText(thread, "⏱") })
+	e.never("a progress message in final mode", 700*time.Millisecond, func() bool { return e.hasText(thread, "⏳ Working…") })
 }
 
-func TestTypingIndicatorForTheTopicUsedLast(t *testing.T) {
-	e, p, thread := piTopic(t, "pi-typing")
+func TestAgentProgressDoesNotSendTypingAction(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-static-progress-no-action")
 	e.say(thread, "start working")
 	e.waitFor("the text to be typed", func() bool { return len(e.keys()) == 1 })
 	p.User("start working")
 	p.ToolCall("c1", "sleep 1")
-	e.waitFor("a typing action", func() bool {
-		for _, c := range e.tg.Calls("sendChatAction") {
-			if v, _ := c.Params["message_thread_id"].(float64); int64(v) == thread {
-				return true
-			}
-		}
-		return false
+	e.waitText(thread, "⏳ Working…")
+	e.never("a typing action during agent work", 3*testTiming.Tick, func() bool {
+		return len(e.tg.Calls("sendChatAction")) > 0
 	})
 }
 
@@ -2917,9 +2892,8 @@ func TestUnknownLineTypesAreCountedNotTracked(t *testing.T) {
 	}
 }
 
-func TestProgressEditsAreSpacedByTheInterval(t *testing.T) {
+func TestProgressRemainsStaticDuringToolActivity(t *testing.T) {
 	e := newEnv(t)
-	e.cfg.Display.ProgressEditInterval.Duration = 500 * time.Millisecond
 	e.seedOwner()
 	p := e.newPi("pi-edits")
 	p.User("start")
@@ -2935,40 +2909,32 @@ func TestProgressEditsAreSpacedByTheInterval(t *testing.T) {
 	var progress int64
 	e.waitFor("the progress message", func() bool {
 		for _, m := range e.botMessages(thread) {
-			if strings.Contains(m.Text, "⏱") {
+			if m.Text == "⏳ Working…" {
 				progress = m.ID
 				return true
 			}
 		}
 		return false
 	})
-	// Tool calls arrive over a span of about 1.8 s, more than three intervals.
-	for i := 0; i < 12; i++ {
+	// Many meaningful tool changes arrive over about a second.
+	for i := 0; i < 10; i++ {
 		id := fmt.Sprintf("c%d", i)
 		p.ToolCall(id, fmt.Sprintf("step %d", i))
 		p.ToolResult(id)
-		time.Sleep(150 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 	p.Final("all steps done")
 	e.waitText(thread, "all steps done")
-	e.waitFor("the summary", func() bool { m, _ := e.message(progress); return strings.Contains(m.Text, "Done") })
+	e.waitFor("the summary", func() bool { m, _ := e.message(progress); return m.Text == "✅ Done" })
 
-	var times []time.Time
+	var edits int
 	for _, c := range e.tg.Calls("editMessageText") {
 		if id, _ := c.Params["message_id"].(float64); int64(id) == progress {
-			times = append(times, c.At)
+			edits++
 		}
 	}
-	if len(times) < 2 {
-		t.Fatalf("only %d edits of the progress message", len(times))
-	}
-	for i := 1; i < len(times); i++ {
-		// The fake server sees arrival times, which jitter under load: a late
-		// edit shortens the next gap (seen: 300 ms with the race detector).
-		// A broken spacing would show gaps of one tick (20 ms).
-		if gap := times[i].Sub(times[i-1]); gap < 200*time.Millisecond {
-			t.Errorf("edit %d came %v after the one before; want about 500ms", i, gap)
-		}
+	if edits != 1 {
+		t.Fatalf("progress message was edited %d times; want only the final summary", edits)
 	}
 }
 
@@ -3643,13 +3609,13 @@ func TestResendWithoutIDOrWithANoticeID(t *testing.T) {
 	e.waitText(thread, "Nothing to resend")
 }
 
-// An agent that dies in the middle of a turn ends the turn: the progress
-// message becomes a "stopped" summary and "typing…" stops.
+// An agent that dies in the middle of a turn ends the turn: its static
+// progress message becomes a stopped summary.
 func TestAgentDyingMidTurnEndsTheTurn(t *testing.T) {
 	e, p, thread := piTopic(t, "pi-dies")
 	p.User("long work")
 	p.ToolCall("c1", "sleep 100")
-	progress := e.waitText(thread, "⏱")
+	progress := e.waitText(thread, "⏳ Working…")
 	e.setProcess("zsh", "-zsh", 777) // pi crashes
 	e.waitText(thread, "pi stopped")
 	e.waitFor("the stopped summary", func() bool {
@@ -3657,7 +3623,7 @@ func TestAgentDyingMidTurnEndsTheTurn(t *testing.T) {
 		return strings.Contains(m.Text, "🔴 Stopped")
 	})
 	before := len(e.tg.Calls("sendChatAction"))
-	e.never("typing after the stop", 3*testTiming.Typing, func() bool { return len(e.tg.Calls("sendChatAction")) > before })
+	e.never("typing after the stop", 3*testTiming.Tick, func() bool { return len(e.tg.Calls("sendChatAction")) > before })
 }
 
 // A replaced transcript longer than one batch is read again from byte 0 in

@@ -220,7 +220,7 @@ Dedupe and replay have different jobs:
 
 Progress/draft and some other side effects are handled outside the transcript transaction. The transaction is not a rollback of every external action. Detailed boundaries are in [the design](design.md#10-sqlite-schema) and the [hardening review](reviews/implementation-hardening.md).
 
-The turn tracker emits a separate answer, progress edits, optional block/tool posts, and optional image/file/page actions. Formatting and redaction happen before output is enqueued. Sender scheduling preserves per-topic part order while sharing the chat's rate budget across topics.
+The turn tracker emits separate answers, one static progress message and its final summary, optional block/tool posts, and optional image/file/page actions. Formatting and redaction happen before output is enqueued. Sender scheduling preserves per-topic part order while sharing the chat's rate budget across topics.
 
 ## Uncertain delivery and restart
 

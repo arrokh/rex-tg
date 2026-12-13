@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -48,15 +49,11 @@ func (r *Registry) RecentMessages(ctx context.Context, conversationID int64) ([]
 	if err != nil || !pathInfo.Mode().IsRegular() {
 		return nil, errPeekUnavailable
 	}
-	f, err := os.Open(conv.Transcript)
+	f, info, err := openPeekTranscript(conv.Transcript, pathInfo)
 	if err != nil {
 		return nil, errPeekUnavailable
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || !os.SameFile(pathInfo, info) {
-		return nil, errPeekUnavailable
-	}
 	headerReader := &io.LimitedReader{R: f, N: maxPeekHeaderBytes + 1}
 	header, err := a.ReadHeader(headerReader)
 	if err != nil || headerReader.N <= 0 || header.SessionID != conv.NativeID {
@@ -127,6 +124,21 @@ func (r *Registry) RecentMessages(ctx context.Context, conversationID int64) ([]
 		}
 	}
 	return recent, nil
+}
+
+// openPeekTranscript opens with O_NONBLOCK so a path swapped for a FIFO
+// after the preceding Stat cannot leave the peek worker blocked in Open.
+func openPeekTranscript(path string, pathInfo os.FileInfo) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, errPeekUnavailable
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(pathInfo, info) {
+		_ = f.Close()
+		return nil, nil, errPeekUnavailable
+	}
+	return f, info, nil
 }
 
 func truncatePeekText(s string) string {

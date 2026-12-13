@@ -20,7 +20,6 @@ func (d *daemon) mediaWorkNotice(th store.Thread, updateID int64, key, text stri
 		d.log.Warn("queue media notice", "update", updateID, "err", err)
 		return false
 	}
-	d.markBelow(th.ID)
 	d.snd.Wake()
 	return true
 }

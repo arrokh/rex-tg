@@ -33,11 +33,10 @@ func (d *daemon) postWaitNotice(th store.Thread, updateID int64, text string, n,
 	if text == "" {
 		text = waitNoticeText
 	}
-	chat, thread, tid := th.ChatID, th.MessageThreadID, th.ID
+	chat, thread := th.ChatID, th.MessageThreadID
 	d.spawn(func() {
 		m, err := d.sendNow(chat, thread, text, waitMarkup(updateID, n, sendable))
 		if err == nil && m.MessageID != 0 {
-			d.markBelow(tid)
 			d.emit(evWaitNotice{updateID: updateID, chat: chat, msg: m.MessageID})
 		}
 	})

@@ -85,7 +85,7 @@ Setup: a real bot made with @BotFather, Threaded Mode turned on, rex-tg installe
   - When the wait ends, the main chat gets one silent note: "⚠️ Telegram held rex-tg's messages from HH:MM to HH:MM, because rex-tg sent too many (429 Too Many Requests). Nothing was lost: the held messages are sent now." The held messages go out when the wait ends, and some may come before the note.
   - There is no fallback from rich messages to plain messages. A rich answer that meets a 429 waits like any other message. A 400 still sends the answer in rex-tg's own format.
   - Typing, drafts, and answers to button presses fail at once during a hold. `/status` shows the wait in one line.
-  - Prevention (current): timer-only progress refreshes are disabled, and meaningful non-final progress edits are coalesced with a 1-minute default interval. The earlier mitigation used a 5-second interval after turning off a 3-second animation. Progress edits still share a budget of 20 per minute for the chat (burst 3); after a 429, the budget runs at half rate for one hour.
+  - Prevention has changed since this incident: the turn tracker now sends one static `⏳ Working…` message and no routine non-final progress edits or typing actions. On recovery, it may edit an active message from an older version once to remove its details. The earlier mitigation first used a 5-second interval after turning off a 3-second animation, then coalesced meaningful edits at a 1-minute default. The legacy progress-edit budget remains in the sender but is not used by turn progress; after a 429, it still runs at half rate for one hour.
   - Every 429 from Telegram is logged with its method and wait.
 - Open question: Telegram does not say whether a wait covers one method or the whole chat. A Telegram developer wrote that `retry_after` is for one API call (see Sources below). The same time left on three methods does not fit that. rex-tg holds the chat as a precaution. No source shows that a request during a wait makes it longer.
 
@@ -96,7 +96,7 @@ Setup: a real bot made with @BotFather, Threaded Mode turned on, rex-tg installe
 - **Anecdotal.** A user, in [tdlib/telegram-bot-api#535](https://github.com/tdlib/telegram-bot-api/issues/535) (2024), reported that the `retry_after` window grew with each recurring 429, when using a local Bot API server. A Telegram developer answered that the server gives the same values as api.telegram.org. The user waited out each window, so the report does not show that a request during a wait makes it longer.
 - **Unofficial.** [grammY: flood limits](https://grammy.dev/advanced/flood) says that bots can only do up to 20 message edits a minute in a group chat. It calls this a known limit found outside the official docs.
 
-The budget of 20 edits a minute for progress is rex-tg's own choice (`sender.Options.EditsPerMinute`). The official FAQ and grammY both give 20 a minute for groups. No source gives a limit for edits in a private chat.
+The 20-edits-a-minute budget was rex-tg's own choice (`sender.Options.EditsPerMinute`) during this incident's implementation. Current turn progress sends no intermediate edits; the sender retains the legacy budget. The official FAQ and grammY both give 20 a minute for groups. No source gives a limit for edits in a private chat.
 
 ## A folder that loaded forever in the Mini App (2026-11-16)
 

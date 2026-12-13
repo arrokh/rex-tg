@@ -114,8 +114,8 @@ type Config struct {
 		// message from Telegram. On by default.
 		MacNotice     bool     `toml:"mac_notice"`
 		ProgressDelay Duration `toml:"progress_delay"`
-		// ProgressEditInterval is the minimum time between non-final progress
-		// edits. Updates are coalesced; final summaries are not delayed.
+		// ProgressEditInterval remains accepted for compatibility with older
+		// config files. Progress messages are now static, so this has no effect.
 		ProgressEditInterval Duration `toml:"progress_edit_interval"`
 		// ProgressAnimation is accepted for old config files but no longer
 		// causes timer-only progress edits.

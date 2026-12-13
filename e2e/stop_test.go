@@ -60,7 +60,6 @@ func newStopEnv(t *testing.T, think time.Duration) *stopEnv {
 	cfg.Rex.CLI = rexBin
 	cfg.Rex.ScanInterval = config.Duration{Duration: 500 * time.Millisecond}
 	cfg.Display.ProgressDelay = config.Duration{Duration: 500 * time.Millisecond}
-	cfg.Display.ProgressEditInterval = config.Duration{Duration: 500 * time.Millisecond}
 	cfg.InputSettings.JoinWindow = config.Duration{Duration: 200 * time.Millisecond}
 	cfg.InputSettings.JoinWindowLong = config.Duration{Duration: 400 * time.Millisecond}
 	cfg.InputSettings.BusyAfterTyping = config.Duration{Duration: 300 * time.Millisecond}
@@ -276,7 +275,7 @@ func TestStopAgentExitedMidTurn(t *testing.T) {
 	var progress tgtest.Message
 	eventually(t, 30*time.Second, "the progress message of the running turn", func() bool {
 		for _, m := range e.tg.Messages(chatID) {
-			if m.FromBot && !m.Deleted && m.ThreadID == e.thread && strings.Contains(m.Text, "⏱") {
+			if m.FromBot && !m.Deleted && m.ThreadID == e.thread && m.Text == "⏳ Working…" {
 				progress = m
 				return true
 			}
@@ -293,7 +292,7 @@ func TestStopAgentExitedMidTurn(t *testing.T) {
 	eventually(t, 20*time.Second, "the progress message to become a Stopped summary", func() bool {
 		for _, m := range e.tg.Messages(chatID) {
 			if m.ID == progress.ID {
-				return !m.Deleted && strings.HasPrefix(m.Text, "🔴 Stopped") && !strings.Contains(m.Text, "⏱")
+				return !m.Deleted && m.Text == "🔴 Stopped"
 			}
 		}
 		return false

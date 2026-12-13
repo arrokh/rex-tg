@@ -661,13 +661,10 @@ func (d *daemon) webAppData(u telegram.Update, m *telegram.Message) {
 	}
 	// Recorded now, or already by a run that stopped before the draft was
 	// deleted: either way the row is queued once, and the rest is finished.
-	inserted, err := d.record(u, m, "annotate", id, th.ID, store.InboundDone)
+	_, err = d.record(u, m, "annotate", id, th.ID, store.InboundDone)
 	if err != nil {
 		d.storeErr = err
 		return // fetched again; the row is there already
-	}
-	if inserted {
-		d.markBelow(th.ID)
 	}
 	_ = d.st.Delete(d.ctx, annotDraftPrefix+id)
 	d.annotSent(th.ID, id, dr.Text)
