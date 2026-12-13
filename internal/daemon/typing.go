@@ -782,10 +782,8 @@ func (d *daemon) onTyped(e evTyped) {
 		d.log.Warn("typing: state", "err", err)
 	}
 	control := d.controlTyped(e.in.UpdateID, true)
-	d.react(e.in, "👀")
 	if dl != nil && dl.echoKey != "" {
 		// The agent recorded the prompt before the typing call returned.
-		// The reactions still go out in order: 👀, then 👍.
 		if err := d.st.AckInbound(d.ctx, e.in.UpdateID, dl.echoKey); err != nil {
 			d.log.Warn("ack inbound", "err", err)
 		}

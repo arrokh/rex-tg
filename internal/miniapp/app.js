@@ -3543,7 +3543,7 @@
       var any = Object.keys(filters).length > 0;
       if (any && !filters[stateKind(a.state)]) { return false; }
       if (query) {
-        var hay = [a.name, a.folder, a.agent, a.title, a.session, a.label, a.pane].join(" ").toLowerCase();
+        var hay = [a.name, a.folder, a.agent, a.title, a.session, a.label, a.block, a.pane].join(" ").toLowerCase();
         if (hay.indexOf(query) < 0) { return false; }
       }
       return true;
@@ -3600,7 +3600,9 @@
         status.setAttribute("aria-live", "polite");
         box.appendChild(status);
         list = el("div", "peek-list");
+        list.setAttribute("role", "region");
         list.setAttribute("aria-label", "Conversation messages");
+        list.tabIndex = 0;
         box.appendChild(list);
         var actions = el("div", "srow peek-actions");
         var refreshButton = button("↻ Refresh", "btn", "Refresh conversation preview");
@@ -3659,7 +3661,7 @@
         var peek = button("👁", "ibtn small", "Peek conversation with " + nm);
         peek.addEventListener("click", function () {
           peekSheet(nm, "Rex: " + paneName + " · pane #" + a.pane, a.agent, st,
-            { pane: a.pane, conv: a.conv, link: a.topic && a.topic.link });
+            { thread: a.topic && a.topic.thread, pane: a.pane, conv: a.conv, link: a.topic && a.topic.link });
         });
         top.appendChild(peek);
       }

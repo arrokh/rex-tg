@@ -58,6 +58,7 @@ func (r *Registry) syncPane(ctx context.Context, rexSession, block, label string
 		return out, nil
 	}
 	if !mem.hasProc {
+		r.opt.Logger.Info("agent process detected", "runtime", rt, "block", block, "session_resolved", pane.ConversationID != 0)
 		mem.hasProc = true
 		mem.proc = procIdent{pid: fg.PID, name: fg.Name, rt: rt, cwd: fg.CWD, start: r.startOf(fg.PID, now)}
 	}
@@ -86,7 +87,7 @@ func (r *Registry) stopOccupant(ctx context.Context, pane store.Pane, mem *paneM
 	if err := r.st.SetPaneOccupant(ctx, pane.ID, 0, 0, "", ""); err != nil {
 		return nil, fmt.Errorf("registry: clear occupant: %w", err)
 	}
-	out := []Change{{Kind: SessionStopped, PaneID: pane.ID, ConversationID: conv}}
+	out := []Change{{Kind: SessionStopped, PaneID: pane.ID, ConversationID: conv, Block: pane.Block}}
 	off, err := r.topicOffline(ctx, conv, pane.ID, ReasonAgentExited)
 	return append(out, off...), err
 }
@@ -118,7 +119,7 @@ func (r *Registry) paneGone(ctx context.Context, pane store.Pane, now time.Time)
 		return nil, fmt.Errorf("registry: mark pane gone: %w", err)
 	}
 	delete(r.panes, pane.ID)
-	out := []Change{{Kind: PaneGone, PaneID: pane.ID, ConversationID: conv}}
+	out := []Change{{Kind: PaneGone, PaneID: pane.ID, ConversationID: conv, Block: pane.Block}}
 	if conv == 0 {
 		return out, nil
 	}
@@ -368,6 +369,7 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 		}
 		return nil, true, nil
 	}
+	knownConversation := found
 	conv, err := r.st.UpsertConversation(ctx, store.Conversation{
 		Runtime: rt, NativeID: s.ID, Transcript: s.Transcript, CWD: s.CWD, Title: s.Title, FirstSeenAt: now,
 	})
@@ -390,10 +392,10 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 
 	var out []Change
 	if prevOcc != 0 {
-		out = append(out, Change{Kind: SessionStopped, PaneID: pane.ID, ConversationID: prevOcc})
+		out = append(out, Change{Kind: SessionStopped, PaneID: pane.ID, ConversationID: prevOcc, Block: pane.Block})
 	}
 	if movedFrom && oldPane.ID != pane.ID {
-		out = append(out, Change{Kind: SessionStopped, PaneID: oldPane.ID, ConversationID: conv.ID})
+		out = append(out, Change{Kind: SessionStopped, PaneID: oldPane.ID, ConversationID: conv.ID, Block: oldPane.Block})
 		if om, ok := r.panes[oldPane.ID]; ok {
 			om.hasProc = false
 			if err := r.clearState(ctx, oldPane.ID, om); err != nil {
@@ -496,8 +498,8 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 				}
 			}
 		} else {
-			out = append(out, Change{Kind: SessionStarted, PaneID: pane.ID, ConversationID: conv.ID,
-				Start: startFor(resumeHint, hasCursor)})
+			out = append(out, Change{Kind: SessionStarted, PaneID: pane.ID, ConversationID: conv.ID, Block: pane.Block,
+				Start: startFor(resumeHint, hasCursor), ProcessStartedAt: mem.proc.start, NewConversation: !knownConversation})
 		}
 	}
 

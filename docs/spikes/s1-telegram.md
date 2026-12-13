@@ -85,7 +85,7 @@ Setup: a real bot made with @BotFather, Threaded Mode turned on, rex-tg installe
   - When the wait ends, the main chat gets one silent note: "⚠️ Telegram held rex-tg's messages from HH:MM to HH:MM, because rex-tg sent too many (429 Too Many Requests). Nothing was lost: the held messages are sent now." The held messages go out when the wait ends, and some may come before the note.
   - There is no fallback from rich messages to plain messages. A rich answer that meets a 429 waits like any other message. A 400 still sends the answer in rex-tg's own format.
   - Typing, drafts, and answers to button presses fail at once during a hold. `/status` shows the wait in one line.
-  - Prevention: `display.progress_animation` is off by default (was 3 s), and `display.progress_edit_interval` is 5 s (was 2 s). Progress edits share a budget of 20 per minute for the chat (burst 3). After a 429 from Telegram, the budget runs at half rate for one hour.
+  - Prevention (current): timer-only progress refreshes are disabled, and meaningful non-final progress edits are coalesced with a 1-minute default interval. The earlier mitigation used a 5-second interval after turning off a 3-second animation. Progress edits still share a budget of 20 per minute for the chat (burst 3); after a 429, the budget runs at half rate for one hour.
   - Every 429 from Telegram is logged with its method and wait.
 - Open question: Telegram does not say whether a wait covers one method or the whole chat. A Telegram developer wrote that `retry_after` is for one API call (see Sources below). The same time left on three methods does not fit that. rex-tg holds the chat as a precaution. No source shows that a request during a wait makes it longer.
 

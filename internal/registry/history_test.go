@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -107,7 +108,7 @@ func TestRecentMessagesRejectsNonRegularTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.reg.RecentMessages(e.ctx, conv.ID); err == nil {
-		t.Fatal("a directory was accepted as a transcript")
+	if _, err := e.reg.RecentMessages(e.ctx, conv.ID); !errors.Is(err, errPeekUnavailable) {
+		t.Fatalf("directory transcript error = %v, want unavailable", err)
 	}
 }

@@ -138,6 +138,21 @@ func TestManagedClaudeRecreateRejectsMissingTranscriptPath(t *testing.T) {
 	}
 }
 
+func TestKnownConversationSessionStartedIsNotNew(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.st.UpsertConversation(e.ctx, store.Conversation{
+		Runtime: agents.Claude, NativeID: "c-existing", Transcript: e.claudePath("c-existing"), CWD: cwdA, FirstSeenAt: e.at(1),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))
+	ch := e.claudeHook("b1", "SessionStart", "c-existing", "startup", e.at(5))
+	wantKinds(t, ch, SessionStarted)
+	if ch[0].NewConversation {
+		t.Fatal("known unlinked conversation was marked as new")
+	}
+}
+
 func TestClaudeSessionStartedWithTailStart(t *testing.T) {
 	e := newEnv(t)
 	e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))
@@ -145,6 +160,12 @@ func TestClaudeSessionStartedWithTailStart(t *testing.T) {
 	wantKinds(t, ch, SessionStarted)
 	if ch[0].Start != (TailStart{FromStart: true}) {
 		t.Errorf("start = %+v", ch[0].Start)
+	}
+	if !ch[0].NewConversation {
+		t.Error("new session was not marked as a new conversation")
+	}
+	if !ch[0].ProcessStartedAt.Equal(e.base) {
+		t.Errorf("process start = %v, want %v", ch[0].ProcessStartedAt, e.base)
 	}
 	conv := e.conv(agents.Claude, "c1")
 	p := e.pane("b1")

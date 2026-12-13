@@ -138,8 +138,7 @@ func (t *Tracker) rows() []string {
 }
 
 // spinner is the progress message's first icon: an hourglass that turns
-// with each edit, so a running turn looks alive. A message cannot animate by
-// itself; Config.AnimateInterval sets how often it is edited for this.
+// only when meaningful progress content changes.
 var spinner = []string{"⏳", "⌛"}
 
 func (t *Tracker) progressHTML(now time.Time) string {

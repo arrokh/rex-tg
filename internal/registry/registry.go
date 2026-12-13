@@ -57,7 +57,7 @@ type ChangeKind string
 
 // Change kinds.
 const (
-	SessionStarted ChangeKind = "session_started" // a resolved session now runs in a pane; no topic action
+	SessionStarted ChangeKind = "session_started" // a resolved session now runs in a pane
 	SessionStopped ChangeKind = "session_stopped" // the session left the pane (stop its tailer)
 	TakeOver       ChangeKind = "take_over"       // a new session took over a topic
 	Resume         ChangeKind = "resume"          // a session of a topic runs again
@@ -76,10 +76,13 @@ type TailStart struct{ FromStart, AtEnd, Backfill bool }
 type Change struct {
 	Kind                             ChangeKind
 	PaneID, ConversationID, ThreadID int64
+	Block                            string
 	State, StateKind, Msg            string // StateChanged
 	Divider                          string // TakeOver, Resume
 	Start                            TailStart
-	Reason                           string // TopicOffline: why the session stopped (Reason* constants)
+	ProcessStartedAt                 time.Time // SessionStarted: process start used to avoid auto-opening old sessions on restart
+	NewConversation                  bool      // SessionStarted: this conversation was first registered now
+	Reason                           string    // TopicOffline: why the session stopped (Reason* constants)
 }
 
 // Why a topic went offline (Change.Reason).

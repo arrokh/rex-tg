@@ -93,7 +93,8 @@ type Config struct {
 		NewFolders []string `toml:"new_folders"`
 	} `toml:"rex"`
 	Agents struct {
-		PiArgv0 []string `toml:"pi_argv0"`
+		AutoOpenTopics bool     `toml:"auto_open_topics"`
+		PiArgv0        []string `toml:"pi_argv0"`
 		// ClaudeArgv0 are the programs that count as Claude Code: claude
 		// itself, and cux, which runs claude as its child.
 		ClaudeArgv0    []string     `toml:"claude_argv0"`
@@ -111,14 +112,13 @@ type Config struct {
 		// MacNotice holds the turns that start on the Mac: the topic gets one
 		// notice instead of their prompts, progress, and answers, until a
 		// message from Telegram. On by default.
-		MacNotice            bool     `toml:"mac_notice"`
-		ProgressDelay        Duration `toml:"progress_delay"`
+		MacNotice     bool     `toml:"mac_notice"`
+		ProgressDelay Duration `toml:"progress_delay"`
+		// ProgressEditInterval is the minimum time between non-final progress
+		// edits. Updates are coalesced; final summaries are not delayed.
 		ProgressEditInterval Duration `toml:"progress_edit_interval"`
-		// ProgressAnimation edits the progress message this often while the
-		// agent works, so its hourglass turns and its timer moves. Off ("0s")
-		// by default: then the timer moves every 10 s at first and less often
-		// later. Edits every few seconds in several topics made Telegram hold
-		// the chat for about 95 minutes (2026-11-14).
+		// ProgressAnimation is accepted for old config files but no longer
+		// causes timer-only progress edits.
 		ProgressAnimation Duration `toml:"progress_animation"`
 		// SummaryAfter keeps the "✅ Done" summary of a turn that ended with
 		// its answer only when the turn took at least this long; a shorter
@@ -284,6 +284,7 @@ func Default(home string) Config {
 			Answers:         answers,
 		}
 	}
+	c.Agents.AutoOpenTopics = true
 	c.Agents.Pi = base()
 	c.Agents.Pi.Answers = []Answer{}
 	c.Agents.Pi.Launch = []string{"pi"}
@@ -313,7 +314,7 @@ func Default(home string) Config {
 	c.Display.StreamInterval = Duration{MinStreamInterval}
 	c.Display.MessageLength = 1500
 	c.Display.ProgressDelay = secs(2)
-	c.Display.ProgressEditInterval = secs(5)
+	c.Display.ProgressEditInterval = secs(60)
 	c.Display.ProgressAnimation = secs(0)
 	c.Display.SummaryAfter = secs(120)
 	c.Display.RichMessages = false
@@ -374,11 +375,6 @@ const (
 	MinMessageLength = 300
 	MaxMessageLength = 4000
 )
-
-// MinProgressAnimation is the fastest display.progress_animation: every
-// working agent edits its progress message this often, within the chat's
-// budget of about one message a second.
-const MinProgressAnimation = 2 * time.Second
 
 // MinStreamInterval is the fastest display.stream_interval.
 const MinStreamInterval = time.Second
@@ -494,9 +490,6 @@ func (c Config) validate() error {
 	}
 	if c.Display.SummaryAfter.Duration < 0 {
 		return fmt.Errorf("display.summary_after %v: \"0s\" or more", c.Display.SummaryAfter.Duration)
-	}
-	if a := c.Display.ProgressAnimation.Duration; a != 0 && a < MinProgressAnimation {
-		return fmt.Errorf("display.progress_animation %v: \"0s\" (off) or at least %v", a, MinProgressAnimation)
 	}
 	if c.Display.StreamInterval.Duration < MinStreamInterval {
 		return fmt.Errorf("display.stream_interval %v: at least %v (Telegram allows about one message a second in a chat)", c.Display.StreamInterval.Duration, MinStreamInterval)

@@ -57,6 +57,7 @@ class FixtureServer(ThreadingHTTPServer):
         self.status_changed = False
         self.fail_refresh = False
         self.launch_requests = []
+        self.peek_requests = []
         self.prompt_requests = []
         self.seen_actions = []
         self.done_seen = False
@@ -113,6 +114,7 @@ class Handler(BaseHTTPRequestHandler):
             self.server.automation_history = False
             self.server.control_reads = 0
             self.server.launch_requests = []
+            self.server.peek_requests = []
             self.server.prompt_requests = []
             self.server.seen_actions = []
             self.server.local_redeems = []
@@ -178,6 +180,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/test/requests":
             self.send_json(self.server.launch_requests)
+            return
+        if path == "/test/peek-requests":
+            self.send_json(self.server.peek_requests)
             return
         if path == "/test/prompts":
             self.send_json(self.server.prompt_requests)
@@ -296,6 +301,25 @@ class Handler(BaseHTTPRequestHandler):
                     ],
                 })
             return
+        if path == "/api/control/peek":
+            request_binding = {
+                "thread": query.get("thread", [""])[0],
+                "pane": query.get("pane", [""])[0],
+                "conv": query.get("conv", [""])[0],
+            }
+            self.server.peek_requests.append(request_binding)
+            if request_binding == {"thread": "9101", "pane": "", "conv": "501"}:
+                messages = [
+                    {
+                        "role": "user" if index % 2 == 0 else "assistant",
+                        "text": ("Synthetic preview message %d. " % index) * 10,
+                    }
+                    for index in range(12)
+                ]
+                self.send_json({"messages": messages})
+            else:
+                self.send_json({"error": "Synthetic session binding mismatch."}, 409)
+            return
         if path == "/api/control":
             self.server.control_reads += 1
             if self.headers.get("Cookie"):
@@ -349,6 +373,11 @@ class Handler(BaseHTTPRequestHandler):
                         "started": "2026-12-12T09:00:00Z",
                     },
                 }]
+            if state["agents"]:
+                linked = state["agents"][0]
+                linked["conv"] = linked["topic"]["conv"]
+                linked["ready"] = True
+                linked["block"] = "rex-block-synthetic-001"
             state["can_send_prompts"] = True
             self.send_json(state)
             return

@@ -240,11 +240,20 @@ func (d *daemon) renameTopicNow(pl renamePlan, rep *renameReport) {
 
 // editTopic sets a topic's name in Telegram.
 func (d *daemon) editTopic(th store.Thread, name string) error {
+	return d.editTopicFor(th, name, "topic_rename")
+}
+
+func (d *daemon) editTopicFor(th store.Thread, name, operation string) error {
 	if d.editTopicFn != nil {
 		return d.editTopicFn(th, name)
 	}
+	attempt := 0
 	return d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
-		return tg.EditForumTopic(ctx, th.ChatID, th.MessageThreadID, name)
+		attempt++
+		started := time.Now()
+		err := tg.EditForumTopic(ctx, th.ChatID, th.MessageThreadID, name)
+		d.logTelegramOperation(operation, "editForumTopic", attempt, started, err, "thread", th.ID)
+		return err
 	})
 }
 

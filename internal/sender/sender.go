@@ -347,6 +347,9 @@ func (s *Sender) Call(prio Priority, fn func(ctx context.Context, tg *telegram.C
 	return <-j.done
 }
 
+// Temporary sanitized delivery trace; remove after the live result is captured.
+const reactionTraceTag = "[REACTION-TRACE-20261212]"
+
 // React sets a reaction on a message. It waits for budget; errors are logged.
 // A newer reaction for the same message replaces an older one that was not
 // sent yet.
@@ -368,6 +371,7 @@ func (s *Sender) queueReaction(r store.PendingReaction) {
 	s.reactions[key] = gen
 	s.mu.Unlock()
 	j := &job{prio: PriorityNewProgress}
+	attempts := 0
 	j.run = func(ctx context.Context, j *job) jobResult {
 		if !s.reactionCurrent(key, gen) {
 			return jobResult{} // a newer reaction for this message is queued
@@ -382,8 +386,25 @@ func (s *Sender) queueReaction(r store.PendingReaction) {
 		if !s.reactionCurrent(key, gen) {
 			return jobResult{}
 		}
+		attempts++
+		started := time.Now()
+		s.log.Info(reactionTraceTag+" attempt", "method", "setMessageReaction", "emoji", r.Emoji, "attempt", attempts)
 		err := s.tg.SetMessageReaction(ctx, r.ChatID, r.MessageID, r.Emoji)
 		v := s.judge(err, 0)
+		apiCode := 0
+		var apiErr *telegram.APIError
+		if errors.As(err, &apiErr) {
+			apiCode = apiErr.Code
+		}
+		s.log.Info(reactionTraceTag+" result",
+			"method", "setMessageReaction",
+			"emoji", r.Emoji,
+			"attempt", attempts,
+			"class", telegram.Classify(err).String(),
+			"api_code", apiCode,
+			"elapsed_ms", time.Since(started).Milliseconds(),
+			"retry", v == vRetry || v == vUnknown,
+		)
 		if v == vRetry {
 			return jobResult{retry: true}
 		}
@@ -401,7 +422,9 @@ func (s *Sender) queueReaction(r store.PendingReaction) {
 	}
 	if err := s.addJob(j); err != nil {
 		s.log.Warn("queue reaction", "chat", r.ChatID, "message", r.MessageID, "err", err)
+		return
 	}
+	s.log.Info(reactionTraceTag+" queued", "method", "setMessageReaction", "emoji", r.Emoji)
 }
 
 func (s *Sender) finishReaction(ctx context.Context, key [2]int64, gen uint64, r store.PendingReaction) {

@@ -332,7 +332,7 @@ func (d *daemon) onCallback(u telegram.Update) {
 			if cb.Message != nil {
 				replyThread = cb.Message.MessageThreadID
 			}
-			d.openTopic(id, replyThread, func(text string, alert bool) { d.answerCallback(cb.ID, text, alert) })
+			d.openTopic(id, replyThread, "agents_button", func(text string, alert bool) { d.answerCallback(cb.ID, text, alert) })
 			return
 		}
 	case "s":

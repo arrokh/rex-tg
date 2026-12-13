@@ -79,6 +79,7 @@ func newEnvSerial(t *testing.T) *env {
 	t.Helper()
 	home := t.TempDir()
 	cfg := config.Default(home)
+	cfg.Agents.AutoOpenTopics = false // individual tests cover automatic session topics explicitly
 	cfg.State.Dir = filepath.Join(t.TempDir(), "state")
 	cfg.Rex.ScanInterval = config.Duration{Duration: 200 * time.Millisecond}
 	cfg.Display.ProgressDelay = config.Duration{Duration: 150 * time.Millisecond}

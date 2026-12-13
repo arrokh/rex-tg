@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -45,13 +44,17 @@ func (r *Registry) RecentMessages(ctx context.Context, conversationID int64) ([]
 	if !ok {
 		return nil, errPeekUnavailable
 	}
+	pathInfo, err := os.Stat(conv.Transcript)
+	if err != nil || !pathInfo.Mode().IsRegular() {
+		return nil, errPeekUnavailable
+	}
 	f, err := os.Open(conv.Transcript)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errPeekUnavailable, err)
+		return nil, errPeekUnavailable
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(pathInfo, info) {
 		return nil, errPeekUnavailable
 	}
 	headerReader := &io.LimitedReader{R: f, N: maxPeekHeaderBytes + 1}

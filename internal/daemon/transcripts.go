@@ -276,6 +276,14 @@ func (d *daemon) stopAllTailers() {
 	}
 }
 
+// progressEditInterval keeps an unset interval at the daemon's 1-minute default.
+func progressEditInterval(configured time.Duration) time.Duration {
+	if configured <= 0 {
+		return time.Minute
+	}
+	return configured
+}
+
 // tracker returns the turn tracker of a topic. After a restart it is rebuilt
 // from the snapshot in the key-value table.
 func (d *daemon) tracker(th store.Thread) *turn.Tracker {
@@ -283,14 +291,13 @@ func (d *daemon) tracker(th store.Thread) *turn.Tracker {
 		return t
 	}
 	cfg := turn.Config{
-		ProgressDelay:   d.cfg.Display.ProgressDelay.Duration,
-		EditInterval:    d.cfg.Display.ProgressEditInterval.Duration,
-		AnimateInterval: d.cfg.Display.ProgressAnimation.Duration,
-		SummaryAfter:    d.cfg.Display.SummaryAfter.Duration,
-		AnswerGrace:     d.timing.AnswerGrace,
-		StoppedGrace:    d.timing.StoppedGrace,
-		TypingInterval:  d.timing.Typing,
-		Redact:          format.Redact,
+		ProgressDelay:  d.cfg.Display.ProgressDelay.Duration,
+		EditInterval:   progressEditInterval(d.cfg.Display.ProgressEditInterval.Duration),
+		SummaryAfter:   d.cfg.Display.SummaryAfter.Duration,
+		AnswerGrace:    d.timing.AnswerGrace,
+		StoppedGrace:   d.timing.StoppedGrace,
+		TypingInterval: d.timing.Typing,
+		Redact:         format.Redact,
 	}
 	set := d.settings(th)
 	var t *turn.Tracker

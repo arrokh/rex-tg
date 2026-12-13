@@ -377,6 +377,7 @@ func (c *controlPanel) Do(ctx context.Context, a miniapp.ControlAction) miniapp.
 	case <-ctx.Done():
 	case <-c.d.ctx.Done():
 	case <-t.C:
+		c.d.log.Warn("panel action still running", "operation", a.Op)
 	}
 	return controlRunning
 }
@@ -503,7 +504,7 @@ func (c *controlPanel) open(a miniapp.ControlAction) <-chan miniapp.ControlResul
 		alert bool
 	}
 	ans := make(chan answer, 1)
-	d.openTopic(a.Pane, 0, func(text string, alert bool) {
+	d.openTopic(a.Pane, 0, "miniapp_open", func(text string, alert bool) {
 		select {
 		case ans <- answer{text, alert}:
 		default:
@@ -516,6 +517,7 @@ func (c *controlPanel) open(a miniapp.ControlAction) <-chan miniapp.ControlResul
 		select {
 		case x = <-ans:
 		case <-t.C:
+			d.log.Warn("panel topic open still running", "operation", "open")
 			return controlFail("The topic is not ready yet. Look at the list in a moment.")
 		case <-d.ctx.Done():
 			return controlFail("rex-tg is stopping.")

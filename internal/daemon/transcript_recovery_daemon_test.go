@@ -122,7 +122,10 @@ func TestFailedBatchKeepsAcknowledgedEchoAfterRestart(t *testing.T) {
 	e.waitText(thread, "ready")
 
 	input := e.say(thread, "this request came from Telegram")
-	e.waitFor("the input to be delivered", func() bool { m, _ := e.message(input); return m.Reaction == "👀" })
+	e.waitFor("the input to be delivered", func() bool { return len(e.pastes()) == 1 })
+	if m, _ := e.message(input); m.Reaction != "" {
+		t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
+	}
 	sqliteExec(t, e.cfg.DBPath(), `CREATE TRIGGER reject_echo_snapshot BEFORE INSERT ON kv
 		WHEN NEW.key LIKE 'turn:%' BEGIN SELECT RAISE(ABORT, 'blocked echo snapshot'); END`)
 	p.User("this request came from Telegram")

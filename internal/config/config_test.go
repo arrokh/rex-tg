@@ -103,9 +103,12 @@ func TestDefaults(t *testing.T) {
 	if c.Display.Mode != "progress" || c.Display.Backfill != 3 || !c.Display.ShowMacPrompts {
 		t.Errorf("display = %+v", c.Display)
 	}
+	if !c.Agents.AutoOpenTopics {
+		t.Error("auto_open_topics = false, want true")
+	}
 	if c.InputSettings.QueueExpiry.Duration != 30*time.Minute || c.InputSettings.BusyAfterTyping.Duration != 15*time.Second ||
 		c.InputSettings.JoinWindow.Duration != 300*time.Millisecond || c.InputSettings.JoinWindowLong.Duration != 1500*time.Millisecond ||
-		c.InputSettings.WhileBusy != "steer" || c.Display.ProgressAnimation.Duration != 0 || c.Display.ProgressEditInterval.Duration != 5*time.Second || c.Display.RichMessages ||
+		c.InputSettings.WhileBusy != "steer" || c.Display.ProgressAnimation.Duration != 0 || c.Display.ProgressEditInterval.Duration != time.Minute || c.Display.RichMessages ||
 		c.Display.SummaryAfter.Duration != 2*time.Minute {
 		t.Errorf("input = %+v", c.InputSettings)
 	}
@@ -136,6 +139,16 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadAcceptsLegacyProgressAnimationSetting(t *testing.T) {
+	c, err := Load(write(t, "[display]\nprogress_animation = \"500ms\"\n"), "/h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Display.ProgressAnimation.Duration != 500*time.Millisecond {
+		t.Errorf("legacy animation = %v", c.Display.ProgressAnimation.Duration)
+	}
+}
+
 func TestLoadMissingGivesDefaults(t *testing.T) {
 	c, err := Load(filepath.Join(t.TempDir(), "none.toml"), "/h")
 	if err != nil {
@@ -159,6 +172,7 @@ new_session = "agents"
 new_folders = ["~/work/app/", " /srv/site "]
 
 [agents]
+auto_open_topics = false
 pi_argv0 = ["pi", "pi2"]
 claude_exec_glob = ["~/vers/*"]
 
@@ -207,7 +221,7 @@ dir = "~/st"
 	if strings.Join(c.Rex.NewFolders, ",") != "/h/work/app,/srv/site" {
 		t.Errorf("new folders = %q", c.Rex.NewFolders)
 	}
-	if len(c.Agents.PiArgv0) != 2 || c.Agents.ClaudeExecGlob[0] != "/h/vers/*" {
+	if c.Agents.AutoOpenTopics || len(c.Agents.PiArgv0) != 2 || c.Agents.ClaudeExecGlob[0] != "/h/vers/*" {
 		t.Errorf("agents = %+v", c.Agents)
 	}
 	if c.Agents.ClaudeArgv0[0] != "claude" {
@@ -268,7 +282,6 @@ func TestLoadErrors(t *testing.T) {
 		{"bad mode", "[display]\nmode = \"loud\"\n", "display.mode"},
 		{"bad while working", "[agents.pi]\nwhile_working = \"x\"\n", "while_working"},
 		{"bad while busy", "[input]\nwhile_busy = \"later\"\n", "input.while_busy"},
-		{"animation too fast", "[display]\nprogress_animation = \"500ms\"\n", "display.progress_animation"},
 		{"empty launch", "[agents.codex]\nlaunch = []\n", "agents.codex.launch"},
 		{"blank launch", "[agents.pi]\nlaunch = [\" \"]\n", "agents.pi.launch"},
 		{"syntax", "[rex\n", "parse"},

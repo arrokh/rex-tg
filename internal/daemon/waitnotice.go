@@ -15,7 +15,7 @@ import (
 // counts the messages behind it ("⏳ 2 messages wait …", ⚡ Send all now,
 // ✖ Cancel all); its buttons act on every waiting message of the topic. It
 // is only true while that message waits, so it goes away when the message
-// leaves the queue: it was typed (👀, then 👍 on the message), refused or
+// leaves the queue: it was typed (👍 after the transcript echo), refused or
 // expired (👎 and a reply that says why), or typing failed (a notice says
 // so); a message still waiting behind it gets the next notice. ✖ Cancel
 // turns it into "✖ Cancelled" instead.

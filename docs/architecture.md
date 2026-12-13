@@ -184,7 +184,7 @@ Pause, topic/conversation/pane/process identity, and prompt checks apply at the 
 - `/force` explicitly skips readiness/prompt waiting, not ownership, pause, or target checks.
 - `/approve`, prompt buttons, `/key`, and startup answers are deliberate input operations with their own checks.
 - Failure before paste may leave input queued or refused. Failure after an attempted paste/submit is uncertain and is not automatically repeated.
-- 👀 means delivered to the pane; an observed echo normally produces 👍. Submitted agent slash commands can be acknowledged without an echo.
+- Ordinary messages get one 👍 only after a transcript echo confirms delivery. Agent slash commands that do not echo get 👍 after typing. A refusal gets 👎.
 
 ## Transcript output to Telegram
 
