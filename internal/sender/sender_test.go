@@ -1,9 +1,11 @@
 package sender_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -60,6 +62,23 @@ type env struct {
 	srv *tgtest.Server
 	clk *clock
 	s   *sender.Sender
+}
+
+type synchronizedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *synchronizedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *synchronizedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
 }
 
 func newEnv(t *testing.T, opt sender.Options, clientOpts ...telegram.Option) *env {
@@ -899,9 +918,29 @@ func TestReact(t *testing.T) {
 	waitFor(t, "reaction", func() bool { return e.srv.Messages(chat)[0].Reaction == "👍" })
 }
 
-func TestReactionRetriesUnknownOutcome(t *testing.T) {
+func TestRecoverDiscardsLegacyEyeReaction(t *testing.T) {
 	e := newEnv(t, sender.Options{})
 	messageID := e.srv.PushMessage(chat, 0, 7, "hi").Message.MessageID
+	e.s.React(chat, messageID, "👀")
+
+	recovered := sender.New(e.st, e.srv.Client(), sender.Options{})
+	if err := recovered.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := e.st.PendingReactions(ctx, t0.Add(-store.PendingReactionRetention))
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending reactions = %+v, err=%v; want old eye reaction discarded", pending, err)
+	}
+	if got := len(e.srv.Calls("setMessageReaction")); got != 0 {
+		t.Fatalf("replayed %d legacy eye reactions", got)
+	}
+}
+
+func TestReactionRetriesUnknownOutcome(t *testing.T) {
+	logs := &synchronizedBuffer{}
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	e := newEnv(t, sender.Options{Logger: logger})
+	messageID := e.srv.PushMessage(chat, 0, 7, "private-like synthetic text").Message.MessageID
 	e.srv.LoseAnswerNext("setMessageReaction", 1)
 	e.s.React(chat, messageID, "👍")
 	e.start()
@@ -918,6 +957,43 @@ func TestReactionRetriesUnknownOutcome(t *testing.T) {
 	pending, err := e.st.PendingReactions(ctx, t0.Add(-store.PendingReactionRetention))
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("pending reactions after confirmed retry = %+v, err=%v", pending, err)
+	}
+	trace := logs.String()
+	if strings.Count(trace, "[REACTION-TRACE-20261212] attempt") != 2 ||
+		strings.Count(trace, "[REACTION-TRACE-20261212] result") != 2 ||
+		!strings.Contains(trace, "class=unknown_outcome") ||
+		!strings.Contains(trace, "class=none") ||
+		!strings.Contains(trace, "attempt=1") ||
+		!strings.Contains(trace, "attempt=2") {
+		t.Fatalf("reaction trace missing attempt results: %s", trace)
+	}
+	if strings.Contains(trace, "chat=") || strings.Contains(trace, "message=") ||
+		strings.Contains(trace, "private-like synthetic text") {
+		t.Fatalf("reaction trace contains identifying data: %s", trace)
+	}
+}
+
+func TestReactionTraceRecordsSanitizedAPIError(t *testing.T) {
+	logs := &synchronizedBuffer{}
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	e := newEnv(t, sender.Options{Logger: logger})
+	messageID := e.srv.PushMessage(chat, 0, 7, "private-like synthetic text").Message.MessageID
+	e.srv.FailNext("setMessageReaction", 1, 400, "Bad Request: reaction rejected", 0)
+	e.s.React(chat, messageID, "👍")
+	e.start()
+	waitFor(t, "rejected reaction cleanup", func() bool {
+		pending, err := e.st.PendingReactions(ctx, t0.Add(-store.PendingReactionRetention))
+		return err == nil && len(pending) == 0
+	})
+
+	trace := logs.String()
+	if !strings.Contains(trace, "[REACTION-TRACE-20261212] result") ||
+		!strings.Contains(trace, "class=bad_request") ||
+		!strings.Contains(trace, "api_code=400") {
+		t.Fatalf("reaction trace missing Telegram error class/code: %s", trace)
+	}
+	if strings.Contains(trace, "Bad Request: reaction rejected") || strings.Contains(trace, "private-like synthetic text") {
+		t.Fatalf("reaction trace contains raw response/message text: %s", trace)
 	}
 }
 

@@ -5,8 +5,32 @@ import (
 	"testing"
 
 	"rex-tg/internal/agents"
+	"rex-tg/internal/registry"
 	"rex-tg/internal/rex"
+	"rex-tg/internal/store"
 )
+
+func TestAgentDisplayNameAndRexPaneIdentity(t *testing.T) {
+	conv := &store.Conversation{ID: 4, CWD: "/work/api", Title: "Fix login"}
+	view := registry.AgentView{
+		Pane:    store.Pane{ID: 42, Block: "block-7", Label: "backend-auth"},
+		Runtime: agents.Claude, Conversation: conv,
+	}
+	if got := agentDisplayName(view); got != "Fix login" {
+		t.Errorf("unlinked title = %q", got)
+	}
+	if got := rexPaneIdentity(view); got != "backend-auth · pane #42" {
+		t.Errorf("pane identity = %q", got)
+	}
+	view.Thread = &store.Thread{Status: store.ThreadLive, Name: "Custom topic"}
+	if got := agentDisplayName(view); got != "Custom topic" {
+		t.Errorf("linked title = %q", got)
+	}
+	view.Thread.Name = offlineMark + "Custom topic"
+	if got := agentDisplayName(view); got != "Custom topic" {
+		t.Errorf("offline linked title = %q", got)
+	}
+}
 
 func TestUniqueTabName(t *testing.T) {
 	cases := []struct {

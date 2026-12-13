@@ -228,6 +228,32 @@ func TestProjectTabsHideInactivePanesDespiteDisplayStyles(t *testing.T) {
 	}
 }
 
+func TestMiniAppWrappedInputsExposeTheirNativeValue(t *testing.T) {
+	js := string(appJS)
+	if !strings.Contains(js, `var common = ["className", "classList", "textContent", "innerHTML", "hidden", "title", "tabIndex", "style", "dataset", "value"];`) {
+		t.Fatal("wrapped input controls must bridge their native value property")
+	}
+}
+
+func TestSplitChangesViewStartsWithTheFullListAndReadableControls(t *testing.T) {
+	js := string(appJS)
+	if !strings.Contains(js, `split.handle.hidden = !showingItem;
+    }
+    syncSplit();
+    function setViewBack(back) {`) {
+		t.Fatal("split views must hide the empty detail pane before the first item opens")
+	}
+	css := string(appHTML)
+	for _, want := range []string{
+		".change-bases .change-tab > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
+		".changes-bar .status { flex: 1 1 100%; }",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("changes view is missing narrow-screen layout rule %q", want)
+		}
+	}
+}
+
 func TestKeyboardLaunchHasCloseInsteadOfPanelBack(t *testing.T) {
 	js := string(appJS)
 	for _, want := range []string{

@@ -42,15 +42,7 @@ type Settings struct {
 // Config holds timing and size limits. Zero fields take their defaults.
 type Config struct {
 	ProgressDelay time.Duration // default 2s
-	EditInterval  time.Duration // default 2s
-	// TimerInterval is the least time between two edits that only move the
-	// elapsed time on, while nothing else changes (the agent thinks or a long
-	// tool runs). The step grows with the turn, up to one minute. Default 10s.
-	TimerInterval time.Duration
-	// AnimateInterval, when set, edits the progress message this often
-	// while nothing else changes: the hourglass turns and the timer moves.
-	// It replaces the growing TimerInterval steps. Zero turns it off.
-	AnimateInterval time.Duration
+	EditInterval  time.Duration // default 2s for standalone trackers; the daemon config defaults to 1m
 	// SummaryAfter keeps the summary of a turn that ended with its answer
 	// only when the turn took this long or longer; a shorter one deletes
 	// its progress message and leaves just the answer. An error, a stop,
@@ -74,9 +66,6 @@ func (c Config) withDefaults() Config {
 	}
 	if c.EditInterval <= 0 {
 		c.EditInterval = 2 * time.Second
-	}
-	if c.TimerInterval <= 0 {
-		c.TimerInterval = 10 * time.Second
 	}
 	if c.AnswerGrace <= 0 {
 		c.AnswerGrace = 5 * time.Second
@@ -215,7 +204,7 @@ type Tracker struct {
 	removed       bool // the turn's progress message was deleted (SummaryAfter)
 	dirty         bool
 	pendingRepost bool
-	finishHeld    bool   // the finish waits for EditInterval
+	finishHeld    bool   // legacy snapshot: flush this summary on the next tick
 	lastHTML      string // last progress or summary HTML sent
 
 	lastTyping time.Time
@@ -567,14 +556,10 @@ func (t *Tracker) finalize(out []Action, now time.Time) []Action {
 	return out
 }
 
-// finish emits the summary, or holds it until EditInterval has passed since
-// the last progress edit.
+// finish emits the final summary immediately; the non-final edit interval
+// does not delay final output.
 func (t *Tracker) finish(out []Action, now time.Time) []Action {
 	t.dirty, t.pendingRepost = false, false
-	if now.Sub(t.lastEdit) < t.cfg.EditInterval {
-		t.finishHeld = true
-		return out
-	}
 	return t.emitFinish(out, now)
 }
 
@@ -667,7 +652,7 @@ func (t *Tracker) Tick(now time.Time) []Action {
 		}
 		return out
 	case phEnded:
-		if t.finishHeld && now.Sub(t.lastEdit) >= t.cfg.EditInterval {
+		if t.finishHeld { // flush a held summary from an older snapshot
 			out = t.emitFinish(out, now)
 		}
 		return out
@@ -717,31 +702,8 @@ func (t *Tracker) Tick(now time.Time) []Action {
 		t.dirty = false
 		return out
 	}
-	// Nothing changed, but the elapsed time moves on: without this the
-	// message would show "⏱ 2s" until the turn ends while the agent thinks.
-	// A wait for the user's answer keeps its time; the agent is not working.
-	step, animate := t.timerStep(now.Sub(t.start)), t.cfg.AnimateInterval > 0
-	if animate {
-		step = max(t.cfg.AnimateInterval, t.cfg.EditInterval)
-	}
-	if !t.blocked && now.Sub(t.lastEdit) >= step {
-		if h := t.progressHTML(now); h != t.lastHTML || animate {
-			t.spin++ // the animation turns the hourglass even when the text stays
-			h = t.progressHTML(now)
-			out = append(out, EditProgress{HTML: h})
-			t.lastHTML = h
-		}
-		t.lastEdit = now
-	}
+	// No content changed, so do not send timer-only progress edits.
 	return out
-}
-
-// timerStep is the wait between two edits that only move the timer on. It
-// grows with the turn (a sixth of the elapsed time), from TimerInterval up to
-// one minute, so a long turn spends little of the chat's rate budget.
-func (t *Tracker) timerStep(elapsed time.Duration) time.Duration {
-	step := min(elapsed/6, time.Minute)
-	return max(step, t.cfg.TimerInterval, t.cfg.EditInterval)
 }
 
 // MessageBelow tells the tracker that a message came below the progress

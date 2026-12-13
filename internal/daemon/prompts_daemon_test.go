@@ -30,10 +30,9 @@ func TestPiShellApprovalQueuesMessagesUntilAnsweredWithoutMiniApp(t *testing.T) 
 	e.waitFor("the message to arrive without opening the Mini App", func() bool {
 		return len(e.pastes()) == 1
 	})
-	e.waitFor("the received message reaction", func() bool {
-		m, _ := e.message(first)
-		return m.Reaction == "👀"
-	})
+	if m, _ := e.message(first); m.Reaction != "" {
+		t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
+	}
 
 	e.setScreen(untypedShellApprovalScreen)
 	e.setStatus("blocked", "")
@@ -59,10 +58,9 @@ func TestPiShellApprovalQueuesMessagesUntilAnsweredWithoutMiniApp(t *testing.T) 
 	if got := e.pastes()[1]; got != "continue after the approval" {
 		t.Errorf("pasted %q", got)
 	}
-	e.waitFor("the queued message reaction", func() bool {
-		m, _ := e.message(second)
-		return m.Reaction == "👀"
-	})
+	if m, _ := e.message(second); m.Reaction != "" {
+		t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
+	}
 }
 
 func TestCuxShellApprovalWithUntypedBlockedStateGetsTelegramAlert(t *testing.T) {

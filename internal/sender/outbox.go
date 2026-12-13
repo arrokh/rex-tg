@@ -309,6 +309,14 @@ func (s *Sender) Recover(ctx context.Context) error {
 		return fmt.Errorf("sender: recover reactions: %w", err)
 	}
 	for _, reaction := range reactions {
+		if reaction.Emoji == "👀" {
+			// Older versions queued a visual 👀 before the transcript echo.
+			// Do not replay it after upgrade; the echo will queue one 👍.
+			if err := s.st.DeletePendingReaction(ctx, reaction); err != nil {
+				return fmt.Errorf("sender: discard old eye reaction: %w", err)
+			}
+			continue
+		}
 		s.queueReaction(reaction)
 	}
 	return nil

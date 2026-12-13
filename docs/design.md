@@ -12,7 +12,7 @@ Related documents:
 
 rex-tg connects coding agents that run in Rex panes to Telegram.
 
-- **Main chat.** You list the coding agents that are active in Rex panes. You pick one. The bot creates a Telegram topic for the agent session in that pane.
+- **Main chat.** A terminal agent started after rex-tg starts gets a Telegram topic automatically when discovered. Sessions already running at daemon startup stay manual; use `/agents` to open one.
 - **A topic follows the agent session.** When you start a new session in the same pane (`/clear`, `/new`), the new session takes over the topic. After a Rex restart, the topic follows the session to the pane that continues it. So in practice, one pane keeps one topic.
 - **Agent to Telegram.** When the agent writes new lines to its session JSONL file, the bot shows them in the topic. The display follows OpenClaw and Hermes Agent: one live progress message while the agent works, then the answer as a normal message.
 - **Telegram to agent.** When you write in the topic, rex-tg types your text into the pane. While the agent works, the text joins the current run, as typing on the Mac does (`[input] while_busy`, D11).
@@ -130,10 +130,10 @@ sequenceDiagram
   B->>T: after 2 s without an answer: sendMessage (progress message, silent)
   loop while the agent works
     A->>F: tool call, tool result, commentary
-    B->>T: editMessageText (progress message), at most every 5 s
+    B->>T: editMessageText (meaningful change, at most every 1 min)
   end
   A->>F: final answer line
-  B->>T: editMessageText (progress message becomes a summary line)
+  B->>T: editMessageText immediately (progress message becomes a summary line)
   B->>T: sendMessage (answer, with sound)
 ```
 
@@ -159,7 +159,7 @@ sequenceDiagram
   B->>R: while the agent works: read the screen, no prompt on it
   B->>R: paste event with the text, then Enter
   B->>B: mark the pane busy until the prompt is recorded (or 15 s pass)
-  B->>T: react 👀 on your message
+  B->>B: no reaction yet for ordinary text
   R->>F: agent records the prompt
   F-->>B: tailer sees a prompt line with the same text
   B->>T: react 👍, and do not show that line again
@@ -375,14 +375,14 @@ While the agent works, one progress message is edited in place:
 ⏱ 1m 12s · 4 tools
 ```
 
-- **Headline.** The first line of the agent's latest commentary as plain text (Markdown marks such as `**` dropped), or "Working…" before there is any. Its icon is an hourglass (⏳ ⌛) that turns with each edit. A Telegram message cannot animate by itself, so `[display] progress_animation` (off by default; at least 2 s when set) edits the message that often while the agent works: the hourglass turns and the timer moves. Edits go through the progress edit budget (section 9.3) and the shared rate budget, at a low priority, and merge per topic. So with many agents at work, the animation slows down instead of delaying answers. While the turn waits for an answer, the message stays as it is. With the animation off, the hourglass turns only with the edits that go out anyway.
+- **Headline.** The first line of the agent's latest commentary as plain text (Markdown marks such as `**` dropped), or "Working…" before there is any. Its icon is an hourglass (⏳ ⌛) that turns with meaningful progress edits. Timer-only edits are disabled; the legacy `[display] progress_animation` setting is accepted but ignored. New progress changes merge, and non-final edits are at most once a minute by default. While the turn waits for an answer, the message stays as it is.
 - **A reply to a steered prompt.** In progress mode, when you send a Telegram message while the agent is already working, the first non-final assistant text after it is posted as a separate answer message. It is removed from the progress headline, which returns to "Working…" while the tool rows continue. The agent stays in the same turn and topic.
 - **Rows.** One row per tool call: `▸` while it runs, `✅` when it ends, `❌` when it fails. Repeated calls of the same tool in a row collapse, for example `📖 Read ×3`. At most 8 rows of at most 120 characters, as in OpenClaw. Older rows drop off the top.
 - **Labels (D14).** A row shows a short label: Claude's Bash `description`, a file path relative to the project, or a search pattern. For a shell call without a description, it shows the start of the command after secret removal. A row never shows tool output or file contents.
-- **Footer.** Elapsed time and the number of tools. The time moves on even when nothing else changes, for example while the agent thinks or one long tool runs. With the animation off, such an edit comes every 10 seconds at first. The step grows with the turn (a sixth of the elapsed time) up to one minute, so a long turn spends little of the rate budget. While the turn waits for the user's answer, the time stays.
+- **Footer.** Elapsed time and the number of tools. The displayed time changes when meaningful progress content changes; there are no timer-only refreshes while the agent thinks or a long tool runs.
 - **When it appears.** Only after 2 seconds without an answer, so that quick answers do not flash a progress message first. When the turn ends before the progress message could go out (the chat's budget went to answers first), none is posted: a late "Working… 0s" below newer messages would only confuse.
 - **Silent.** The progress message is sent with `disable_notification`, as Hermes does with tool progress. Edits never make a sound. Only the agent's answer (its first message) and a prompt that waits for the user (an alert or its reminder) make a sound; notices, the waiting notice, command replies, block-mode text, and prompts typed on the Mac are silent.
-- **Edits.** At most one edit every 5 seconds per topic (`[display] progress_edit_interval`). Edits also share the chat's progress edit budget (section 9.3).
+- **Edits.** At most one non-final edit every minute per topic by default (`[display] progress_edit_interval`). Updates coalesce. Final summaries are immediate. Edits also share the chat's progress edit budget (section 9.3).
 - **It stays at the bottom.** If other messages arrive below it while the turn runs, rex-tg posts a new progress message and deletes the old one, as OpenClaw does. This counts the agent's own posts, alerts, reminders, waiting notices, other notices, and your own messages, so the last message of a running turn is always the one that shows its progress. While the turn waits for your answer, the alert stays the last message; the progress message moves below it once the turn goes on.
 - **At the end (D13).** rex-tg edits the progress message into one summary line, with the tool rows in a collapsed quote. Then it sends the answer as a new message:
 
@@ -466,17 +466,17 @@ The user may write in the pane on the Mac for a while, then go on from the phone
 
 | Signal | Meaning |
 | --- | --- |
-| 👀 on your message | rex-tg typed it into the pane |
+
 | 👍 on your message | the agent's transcript recorded it; for a slash command, rex-tg typed it |
 | 👎 on your message | it was refused or failed; a reply says why |
-| `⏳ Waiting until the prompt is answered` (or `… the agent is idle`, `… for the agent to take your last message`; `⏳ 2 messages wait …` for several) | your message is queued (D11) for 3 seconds or more, with buttons `⚡ Send now` and `✖ Cancel` (`Send all now`, `Cancel all` for several). A topic has one such notice, on its oldest waiting message; it counts the others, and its buttons act on all of them. The text says what they wait for and lists each queued message with a whitespace-collapsed preview of up to 25 characters (with `…` when truncated). The notice is deleted when the message leaves the queue: it was typed (👀, then 👍), refused or expired (👎 and a reply that says why), or typing failed. `✖ Cancel` turns it into `✖ Cancelled`. |
+| `⏳ Waiting until the prompt is answered` (or `… the agent is idle`, `… for the agent to take your last message`; `⏳ 2 messages wait …` for several) | your message is queued (D11) for 3 seconds or more, with buttons `⚡ Send now` and `✖ Cancel` (`Send all now`, `Cancel all` for several). A topic has one such notice, on its oldest waiting message; it counts the others, and its buttons act on all of them. The text says what they wait for and lists each queued message with a whitespace-collapsed preview of up to 25 characters (with `…` when truncated). The notice is deleted when the message leaves the queue: it was typed, refused or expired (👎 and a reply that says why), or typing failed. `✖ Cancel` turns it into `✖ Cancelled`. |
 | `⛔ Not sent: the pane now runs zsh, not pi.` | the safety check refused it |
 | "typing…" | the agent is working; refreshed about every 5 seconds, only in the topic you used last |
 | `💻 In use on the Mac` | you work in the pane on the Mac; the replies stay there until you write in the topic (8.4a) |
 | `💻 You (on Mac): …` | with `mac_notice = false`: a prompt you typed in the pane on the Mac. A prompt that the agent's own program wrote, such as Claude Code's notice that a background task ended, is not shown. |
 | `── pi · new session ──` | a new session took over the topic |
 
-Telegram allows only a fixed set of reaction emoji. Hermes uses 👀, 👍, and 👎. ✅ is probably not in the set, so rex-tg does not use it as a reaction. Spike S1 checks the set. Reactions are replaceable delivery hints: 👀 means rex-tg typed the message; 👍 replaces it after the agent echoes it; 👎 marks refusal or uncertainty. A long Telegram rate-limit hold blocks reaction posts just like other chat writes, so the latest reaction may appear only after the hold ends. rex-tg stores the latest desired reaction and retries it across a daemon restart for up to seven days; it never retries an older reaction after a newer one replaced it.
+Telegram allows only a fixed set of reaction emoji. Hermes uses 👀, 👍, and 👎. ✅ is probably not in the set, so rex-tg does not use it as a reaction. Spike S1 checks the set. Ordinary messages get one 👍 only after the transcript echo confirms them; slash commands that do not echo get 👍 after typing; 👎 marks refusal or uncertainty. A long Telegram rate-limit hold blocks reaction posts just like other chat writes, so the latest reaction may appear only after the hold ends. rex-tg stores the newest desired reaction and retries it across a daemon restart for up to seven days. A pending legacy 👀 is discarded after restart.
 
 ### 8.6 Permission prompts and questions
 
@@ -687,7 +687,7 @@ A control is a setting of the agent session that you can change from Telegram. T
 - **`/model <value>`** is checked first. A fixed list (effort) allows only its values. A free value (model) allows letters, digits, and `. _ : / [ ] -` only, up to 80 characters, not starting with `-`. The text goes into a terminal, so no space, quote, or newline gets through. The adapter checks it again in `Command`.
 - **Applying a value is typing a message.** The command text (for example `/model opus`) is queued like any other text and goes through the same input path (section 9.5). It waits until the agent is idle. All checks apply: the agent in front, no open prompt, not paused. The Config Mini App stages model and effort selections; one **Save** submits all changed values together. Changing a selection alone does not queue a command. The daemon validates the whole set, then queues the agent's required command(s) once under the action's idempotent ID (Codex may set both values with one command). A Telegram chat button queues its row without a reaction, because the message that holds the button is the bot's own. A tap checks the choice again (callback data `cf:<control>:<index>:<hash>`, where the hash is of the choice) and fails with "out of date" if the list changed. The same command text that already waits is not queued twice. Each card takes one tap: the core claims it in the key-value table (`cf_card:<chat>:<message>`, with the time) before anything is queued, so a quick second tap, or one after a restart, types nothing; housekeeping drops claims older than 7 days, after which the card's own hash check still refuses a stale tap. The new value is kept once the command is typed, so a second change right after does not undo the first (Codex records its settings only at its next turn).
 - **A queued command belongs to its agent.** While it waits, the command is kept in the key-value table (`ctl_pending:<row>`: the session and the setting values it will apply), so a stop of the daemon does not lose the value it sets. When another session takes the pane before it is typed (another agent, or the same one after `/clear` or a resume), it is refused ("the session in this pane changed after the command was sent … send it again"), since the value is for the session it was sent to. A command that was being typed when the daemon stopped is not counted. A refused, expired, or cancelled command forgets its record. Housekeeping drops the known values of sessions that are gone (`ctl:<conversation id>`).
-- **👍.** An agent's slash command usually writes no prompt in its transcript, so its 👍 comes once it is typed. The row stays delivered, so an agent that does echo it is still known to come from Telegram. The same holds for any text typed for the agent that is a slash command (`inbound.SlashCommand`: `/`, then a name of letters, digits, `-`, `_`, and `:`), such as `//new`, `/restart`, or a file whose caption is a command. Claude Code writes `/restart` as a `system` line and `/new` as `/clear` (seen live, 2.1.322), so no echo would ever turn its 👀 into 👍. A path such as `/tmp/a.log` or `/README.md` is not a command: it waits for its echo. A one-word path such as `/tmp` looks like a command and gets its 👍 when typed.
+- **👍.** An agent's slash command usually writes no prompt in its transcript, so its 👍 comes once it is typed. The same holds for text recognized as an agent slash command (`inbound.SlashCommand`), such as `//new` or `/restart`, including a file caption that is a command. Claude Code writes `/restart` as a `system` line and `/new` as `/clear`, so no echo is expected. Ordinary messages get a 👍 only after transcript confirmation. A path such as `/tmp/a.log` is not a command and waits for its echo; a one-word path such as `/tmp` looks like a command and gets its 👍 when typed.
 - **No echo.** Nothing waits for the echo of a slash command. The pane is busy for `busy_after_typing` (15 s) after the Enter, and then the earlier idle signal counts again.
 - **Codex** sets the model and the effort in one command (`/model <slug> --reasoning=<level>`). So a change of one needs the other value from the transcript. Before the first turn there is none, and the answer is "send a message first, so rex-tg sees the model".
 - **`//model`** is still sent to the agent as `/model`, unchanged.
@@ -863,7 +863,7 @@ Echo:
 - rex-tg matches the prompt in the transcript to your message by a hash of the normalized text, within 10 minutes.
 - If no hash matches, the first prompt within 30 seconds of the delivery counts as the echo when its normalized text starts with the same 40 characters. Agents sometimes change a prompt slightly when they store it.
 - Both checks compare the texts without paths to image files (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`) and without `[Image #N]` markers. A prompt that is only an image matches only within 30 seconds, because all such prompts look the same. For a photo from Telegram, rex-tg types the caption and the file's path. Claude Code attaches the image and stores `[Image #N]` and the caption instead of the path (seen live, 2026-11-12). An agent that does not attach images keeps the path.
-- An echo is not posted to the topic again. It only turns 👀 into 👍. Its acknowledged event key remains recognizable if a failed transcript transaction replays it, including after restart; another event with the same text cannot reuse that acknowledgment.
+- An echo is not posted to the topic again. It confirms delivery and triggers one 👍, without a preliminary 👀. Its acknowledged event key remains recognizable if a failed transcript transaction replays it, including after restart; another event with the same text cannot reuse that acknowledgment.
 - A message sent during a run has no `user` line in Claude Code. Its echo is the `queued_command` attachment (spike S2). Claude Code writes it when the turn takes the message in, after the tool call that runs, so the 👍 comes then. Its `prompt` is text, or content blocks when the message has an image: then the text block, with `[Image #N]` and the caption, is the prompt (seen live, 2026-11-14). Codex writes a `user` line and a `UserMessage` item for it. pi writes a `user` line after the tool result.
 - A prompt may carry a time a little before the delivery. rex-tg records the delivery after the Enter, and Claude Code stamps a `queued_command` when it queues the message, then writes it only when the turn takes it in, often a minute later (seen live, 2026-11-14: the stamp was 1 ms before the delivery). So a message delivered up to 3 seconds after the prompt's time still matches. The window is short, because a prompt typed on the Mac a moment before the same text came from Telegram would take that message's echo. A prompt that still misses is not held as from the Mac (section 8.4a).
 
@@ -1094,6 +1094,7 @@ new_folders = []             # folders that /new offers first, such as ["~/work/
 
 [agents]
 # Detection rules (section 5). Spike S2 confirms them.
+auto_open_topics = true
 pi_argv0 = ["pi"]
 claude_argv0 = ["claude", "cux"]   # cux runs claude as its child
 claude_exec_glob = ["~/.local/share/claude/versions/*"]
@@ -1109,8 +1110,8 @@ show_mac_prompts = true
 mac_notice = true            # hold Mac turns behind one notice (8.4a)
 turn_images = 4              # images the agent looked at that come after an answer that names no image file (0 = off)
 progress_delay = "2s"
-progress_edit_interval = "5s"
-progress_animation = "0s"
+progress_edit_interval = "1m"
+progress_animation = "0s" # accepted for compatibility; timer-only progress edits are disabled
 quick_replies = []
 show_changes = true
 

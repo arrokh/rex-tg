@@ -103,15 +103,28 @@ func (d *daemon) threadOf(conv int64) (store.Thread, bool) {
 }
 
 // onChanges applies the registry's changes (flow 1).
+const processStartTimeResolution = time.Second // ps lstart reports process starts to whole seconds.
+
+func processStartedDuringRun(processStartedAt, daemonStartedAt time.Time) bool {
+	return !processStartedAt.IsZero() && processStartedAt.After(daemonStartedAt.Add(-processStartTimeResolution))
+}
+
 func (d *daemon) onChanges(chs []registry.Change) {
 	if len(chs) > 0 {
 		d.boardDirty() // an agent came, went, or changed its state
 	}
 	for _, c := range chs {
+		d.logAgentTransition(c)
 		switch c.Kind {
 		case registry.SessionStopped:
+			if c.Block != "" {
+				d.newAgentBlocks.Delete(c.Block)
+			}
 			d.stopTailer(c.ConversationID, true)
 		case registry.TakeOver, registry.Resume:
+			if c.Block != "" {
+				d.newAgentBlocks.Delete(c.Block)
+			}
 			if !d.topicTerminating(c.ThreadID) {
 				d.attach(c)
 			}
@@ -138,9 +151,23 @@ func (d *daemon) onChanges(chs []registry.Change) {
 			}
 		case registry.StateChanged:
 			d.onState(c)
-		case registry.PaneGone, registry.SessionStarted, registry.ResumeBusy:
-			// PaneGone is followed by TopicOffline when a topic was affected.
-			// The other two need no action: the topic is opened by the user.
+		case registry.SessionStarted:
+			_, managedNew := d.newAgentBlocks.LoadAndDelete(c.Block)
+			_, linked := d.threadOf(c.ConversationID)
+			// A new conversation discovered during this run opens automatically.
+			// The process-start fence leaves already-running sessions manual after restart.
+			if d.cfg.Agents.AutoOpenTopics && d.ownerChat != 0 && c.NewConversation && c.Start.FromStart &&
+				processStartedDuringRun(c.ProcessStartedAt, d.startedAt) && !managedNew && !linked {
+				d.openTopic(c.PaneID, 0, "new_session", func(string, bool) {})
+			}
+		case registry.PaneGone:
+			if c.Block != "" {
+				d.newAgentBlocks.Delete(c.Block)
+			}
+		case registry.ResumeBusy:
+			if c.Block != "" {
+				d.newAgentBlocks.Delete(c.Block)
+			}
 		}
 	}
 }
@@ -256,6 +283,7 @@ func (d *daemon) verifyTopics(threads []store.Thread) {
 		return
 	}
 	d.topicVerifyCursor = cursor
+	d.log.Info("topic verification batch scheduled", "count", len(batch), "batch_limit", topicVerificationBatchSize, "interval", nameSyncInterval.String())
 	d.spawn(func() {
 		defer d.topicVerifyBusy.Store(false)
 		for _, th := range batch {
@@ -264,7 +292,7 @@ func (d *daemon) verifyTopics(threads []store.Thread) {
 			}
 			unlock := d.lockTopic(th.ID)
 			binding, ok := d.topicBinding(th.ID, th.CurrentConversationID)
-			if ok && d.checkTopic(binding.thread) == topicCheckDeleted {
+			if ok && d.checkTopicFor(binding.thread, "topic_periodic_verification") == topicCheckDeleted {
 				d.detachDeletedTopic(binding)
 			}
 			unlock()
@@ -697,8 +725,10 @@ func (d *daemon) onState(c registry.Change) {
 // replyThread is the topic where the request came from (0 outside topics);
 // the link to the new topic is posted there. answer reports the outcome of a
 // button press: alert is set for a failure, which shows as a dialog.
-func (d *daemon) openTopic(paneID, replyThread int64, answer func(text string, alert bool)) {
+func (d *daemon) openTopic(paneID, replyThread int64, source string, answer func(text string, alert bool)) {
+	d.log.Info("topic open requested", "source", source)
 	if d.opening[paneID] {
+		d.log.Info("topic open already pending", "source", source)
 		answer("Opening…", false)
 		return
 	}
@@ -709,6 +739,7 @@ func (d *daemon) openTopic(paneID, replyThread int64, answer func(text string, a
 		ctx := d.ctx
 		views, err := d.reg.Agents(ctx)
 		if err != nil {
+			d.log.Warn("topic open failed", "source", source, "reason", "registry_error")
 			answer("Something went wrong. Try /agents again.", true)
 			return
 		}
@@ -720,12 +751,15 @@ func (d *daemon) openTopic(paneID, replyThread int64, answer func(text string, a
 		}
 		switch {
 		case v == nil:
+			d.log.Info("topic open deferred", "source", source, "reason", "pane_not_found")
 			answer("That pane is gone. Use /agents again.", true)
 			return
 		case v.Thread != nil && d.topicTerminating(v.Thread.ID):
+			d.log.Info("topic open deferred", "source", source, "reason", "topic_closing")
 			answer("That topic is closing. Open the agent again from /agents in a moment.", true)
 			return
 		case v.Conversation == nil:
+			d.log.Info("topic open deferred", "source", source, "reason", "waiting_for_session")
 			answer("Waiting for the session file… It resolves at the agent's next prompt or turn end.", true)
 			return
 		}
@@ -755,7 +789,7 @@ func (d *daemon) openTopic(paneID, replyThread int64, answer func(text string, a
 				answer("That topic's agent changed. Refresh /agents and try again.", true)
 				return
 			}
-			switch d.checkTopic(th) {
+			switch d.checkTopicFor(th, "topic_open_existing_check") {
 			case topicCheckPresent:
 				if name != th.Name {
 					d.rename(th, conv)
@@ -783,13 +817,18 @@ func (d *daemon) openTopic(paneID, replyThread int64, answer func(text string, a
 			return
 		}
 		var ft telegram.ForumTopic
+		attempt := 0
 		err = d.snd.Call(sender.PriorityAlert, func(ctx context.Context, tg *telegram.Client) error {
+			attempt++
+			started := time.Now()
 			t, err := tg.CreateForumTopic(ctx, chat, name)
 			ft = t
+			d.logTelegramOperation("topic_create", "createForumTopic", attempt, started, err,
+				"source", source, "runtime", string(conv.Runtime), "block", v.Pane.Block)
 			return err
 		})
 		if err != nil {
-			d.log.Warn("createForumTopic", "err", err)
+			d.log.Warn("topic open failed", "source", source, "runtime", string(conv.Runtime), "result", telegram.Classify(err).String())
 			switch telegram.Classify(err) {
 			case telegram.ClassUnknownOutcome:
 				// The topic may exist anyway. By now the button press may be
@@ -819,12 +858,14 @@ func (d *daemon) openTopic(paneID, replyThread int64, answer func(text string, a
 		select {
 		case initialized := <-ready:
 			if !initialized {
+				d.log.Warn("topic open failed", "source", source, "runtime", string(conv.Runtime), "reason", "topic_setup_failed")
 				answer("Could not finish setting up the topic. Use /agents to open it.", true)
 				return
 			}
 		case <-ctx.Done():
 			return
 		}
+		d.log.Info("topic linked", "source", source, "runtime", string(conv.Runtime))
 		answer("Topic created", false)
 		d.say(chat, replyThread, "🔗 Opened "+format.Escape(noAutoLink(name)), linkMarkup("Open topic", d.topicLink(ft.MessageThreadID)))
 	})
@@ -842,10 +883,14 @@ const (
 // checkTopic verifies one stored topic with a non-message edit using its exact
 // saved name and IDs. The shared thread-not-found class is not deletion proof.
 func (d *daemon) checkTopic(th store.Thread) topicCheck {
+	return d.checkTopicFor(th, "topic_presence_check")
+}
+
+func (d *daemon) checkTopicFor(th store.Thread, operation string) topicCheck {
 	if th.ID <= 0 || th.ChatID == 0 || th.MessageThreadID <= 0 || th.Name == "" {
 		return topicCheckUnknown
 	}
-	err := d.editTopic(th, th.Name)
+	err := d.editTopicFor(th, th.Name, operation)
 	if verifiedTopicDeletionResponse(err) {
 		return topicCheckDeleted
 	}
@@ -856,7 +901,7 @@ func (d *daemon) checkTopic(th store.Thread) topicCheck {
 		return topicCheckThreadGone
 	default:
 		if err != nil && d.ctx.Err() == nil {
-			d.log.Warn("check topic", "thread", th.ID, "err", err)
+			d.log.Warn("check topic", "operation", operation, "thread", th.ID, "result", telegram.Classify(err).String())
 		}
 		return topicCheckUnknown
 	}
@@ -1063,17 +1108,19 @@ func (d *daemon) introCard(th store.Thread, conv store.Conversation, title strin
 		title = conv.NativeID
 	}
 	pane := ""
+	paneID := int64(0)
 	if p, ok, err := d.st.PaneByConversation(d.ctx, conv.ID); err == nil && ok {
-		pane = p.Label
+		pane = paneName(p.Label)
 		if pane == "" {
 			pane = p.Block
 		}
+		paneID = p.ID
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "🔗 <b>Linked:</b> %s", agentHTML(conv.Runtime, conv.CWD))
 	fmt.Fprintf(&b, "\nSession: %s", format.Escape(noAutoLink(format.Truncate(format.Redact(title), 100))))
 	if pane != "" {
-		fmt.Fprintf(&b, "\nPane: %s", format.Escape(pane))
+		fmt.Fprintf(&b, "\nRex: %s · pane #%d", format.Escape(noAutoLink(pane)), paneID)
 	}
 	if conv.CWD != "" {
 		fmt.Fprintf(&b, "\nFolder: <code>%s</code>", format.Escape(d.tildePath(conv.CWD)))

@@ -681,7 +681,7 @@ func (d *daemon) launchWith(token string, msg, chat, thread int64, a newAgent, d
 	}
 	started(st, "")
 	d.log.Info("new: agent started", "agent", a.key, "session", st.SessionID, "block", st.BlockID)
-	show("✅ Started " + name + " in " + where + ", in " + in + ".\nIts topic opens when " + name + " reports its session.")
+	show("✅ Started " + name + " in " + where + ", in " + in + ".\nRex pane: <code>" + esc(st.BlockID) + "</code>. Its topic opens when " + name + " reports its session.")
 	answers := make(chan startupAnswer, 1)
 	d.emit(evNewWaiting{token: token, answers: answers})
 	d.awaitAgent(chat, thread, a, st, token, answers)
@@ -786,6 +786,9 @@ func (d *daemon) startTab(a newAgent, dir string) (st rex.Started, in string, er
 		if err != nil {
 			return err
 		}
+		if st.BlockID != "" {
+			d.newAgentBlocks.Store(st.BlockID, struct{}{})
+		}
 		if managed {
 			if err := d.rememberManagedClaude(d.ctx, st, launch, before, tab.CWD, 0); err != nil {
 				d.log.Warn("new: managed Claude launched without recreate proof", "err", err)
@@ -832,15 +835,18 @@ func (d *daemon) awaitAgent(chat, thread int64, a newAgent, st rex.Started, toke
 		case <-poll.C:
 		}
 		if id, ok := d.agentPane(st.BlockID); ok {
+			d.log.Info("new agent session resolved", "runtime", a.key, "block", st.BlockID)
 			d.emit(evNewReady{paneID: id, thread: thread})
 			return
 		}
 		p, err := d.rx.Process(d.ctx, st.SessionID, st.BlockID)
 		switch {
 		case rex.IsGone(err):
+			d.log.Warn("new agent wait ended", "runtime", a.key, "block", st.BlockID, "reason", "pane_gone")
 			_, _ = d.sendNow(chat, thread, "⚠️ "+name+" stopped, and its tab closed.", nil)
 			return
 		case err == nil && p.Foreground.PID == 0 && p.LastExit != nil:
+			d.log.Warn("new agent wait ended", "runtime", a.key, "block", st.BlockID, "reason", "process_exited", "exit_code", p.LastExit.Code)
 			d.sayScreen(chat, thread, st, fmt.Sprintf("⚠️ %s exited with code %d.", name, p.LastExit.Code))
 			return
 		}
@@ -873,6 +879,7 @@ func (d *daemon) awaitAgent(chat, thread int64, a newAgent, st rex.Started, toke
 			}
 		}
 		if now.After(deadline) {
+			d.log.Warn("new agent wait ended", "runtime", a.key, "block", st.BlockID, "reason", "session_unresolved")
 			d.sayScreen(chat, thread, st, "⏳ "+name+" has not reported its session yet, so it has no topic. When it is ready, open it with /agents.")
 			return
 		}
@@ -1028,7 +1035,7 @@ func (d *daemon) sayScreen(chat, thread int64, st rex.Started, html string) {
 // failure is reported: the topic link itself is the answer.
 func (d *daemon) openNewTopic(paneID, thread int64) {
 	chat := d.ownerChat
-	d.openTopic(paneID, thread, func(text string, alert bool) {
+	d.openTopic(paneID, thread, "new_agent", func(text string, alert bool) {
 		if alert && text != "" {
 			d.say(chat, thread, format.Escape(text), nil)
 		}

@@ -40,10 +40,8 @@ const (
 	chatID  = int64(4242)
 	think   = 3 * time.Second
 	// echoDelay is the time between the Enter key and the user line in the
-	// transcript. With a delay, the 👀 reaction (typed) normally arrives
-	// before 👍 (recorded). When the echo wins the race, the sender drops the
-	// older 👀 that was not sent yet, so the tests check the end state: the
-	// newest reaction is 👍 and no 👎 appears.
+	// transcript. Ordinary messages get no reaction until that echo confirms
+	// delivery; tests check for the single 👍 and no 👎.
 	echoDelay = 500 * time.Millisecond
 )
 
@@ -256,6 +254,8 @@ func runFlow(t *testing.T, runtime string) {
 	agentLog := filepath.Join(t.TempDir(), "agent.jsonl")
 
 	cfg := config.Default(home)
+	cfg.Agents.AutoOpenTopics = false  // the end-to-end flows exercise their explicit open paths
+	cfg.MiniApp.Listen = "127.0.0.1:0" // each parallel flow gets an ephemeral port
 	cfg.State.Dir = stateDir
 	cfg.Rex.CLI = rexBin
 	cfg.Rex.ScanInterval = config.Duration{Duration: 500 * time.Millisecond}
@@ -424,7 +424,7 @@ func runFlow(t *testing.T, runtime string) {
 		return botMessageContaining(tg, chatID, threadID, "ECHO: "+p1) != nil
 	})
 	eventually(t, 20*time.Second, "reactions on the first message", func() bool {
-		return endsRecorded(reactions(tg, chatID, u1.Message.MessageID))
+		return singleConfirmed(reactions(tg, chatID, u1.Message.MessageID))
 	})
 
 	// Second prompt starts a run; the third is sent while the agent works
@@ -470,24 +470,16 @@ func runFlow(t *testing.T, runtime string) {
 		}
 	}
 	for _, p := range []string{p2, p3} {
-		if got := reactions(tg, chatID, userMessageID(tg, chatID, threadID, p)); !endsRecorded(got) {
-			t.Errorf("reactions for %q: got %q, want the newest to be 👍 and no 👎", p, strings.Join(got, ""))
+		if got := reactions(tg, chatID, userMessageID(tg, chatID, threadID, p)); !singleConfirmed(got) {
+			t.Errorf("reactions for %q: got %q, want exactly one 👍", p, strings.Join(got, ""))
 		}
 	}
 }
 
-// endsRecorded reports whether a message's reactions, in call order, end with
-// 👍 (the agent recorded the prompt) and contain no 👎.
-func endsRecorded(seq []string) bool {
-	if len(seq) == 0 || seq[len(seq)-1] != "👍" {
-		return false
-	}
-	for _, r := range seq {
-		if r == "👎" {
-			return false
-		}
-	}
-	return true
+// singleConfirmed reports whether the ordinary message received only the
+// transcript-confirmed 👍.
+func singleConfirmed(seq []string) bool {
+	return len(seq) == 1 && seq[0] == "👍"
 }
 
 // botMessageContaining returns the first live bot message in the thread with s.

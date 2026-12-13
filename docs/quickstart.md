@@ -58,7 +58,7 @@ Send `/start <code>` to **the bot you created**, not to BotFather. The code expi
 | Send an agent's slash command | Send `//help` to pass `/help` to the agent instead of opening the bot's help. |
 | Create a reminder or scheduled Pi task | Open Panel → Automations, save a draft, then review and approve it. |
 
-In a linked topic, 👀 means typed, 👍 means echoed or submitted as an agent command, and 👎 means refused or uncertain. Read the accompanying notice. If something **may not have arrived**, check Telegram or the pane before trying again. See [waiting, receipts, and recovery](reference.md#waiting-and-sending) and the [full command list](architecture.md#telegram-commands).
+In a linked topic, 👍 means the transcript confirmed delivery (or an agent command was submitted), and 👎 means refused or uncertain. Ordinary messages have no reaction while typing. Read the accompanying notice. If something **may not have arrived**, check Telegram or the pane before trying again. See [waiting, receipts, and recovery](reference.md#waiting-and-sending) and the [full command list](architecture.md#telegram-commands).
 
 ## Next steps
 

@@ -288,6 +288,8 @@ type daemon struct {
 	opening              map[int64]bool      // panes whose topic is being created
 	recreating           map[int64]bool      // core-owned /recreate operations that hold the topic busy
 	terminatingTopics    sync.Map            // Telegram topics whose agent has stopped, shared with workers
+	newAgentBlocks       sync.Map            // Rex blocks started by /new, so session auto-open does not race it
+	startedAt            time.Time           // daemon start; do not auto-open sessions already running at restart
 	newFlows             map[string]*newFlow // /new requests, by the token that their buttons carry
 	newSeq               int64               // numbers the /new requests
 	lastThread           int64
@@ -400,6 +402,7 @@ func (d *daemon) emit(ev any) {
 func (d *daemon) run(parent context.Context) error {
 	ctx, cancel := context.WithCancel(parent)
 	d.ctx, d.cancel = ctx, cancel
+	d.startedAt = d.now()
 	defer func() {
 		cancel()
 		d.stopAllTailers()

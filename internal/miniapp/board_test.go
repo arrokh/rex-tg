@@ -76,6 +76,7 @@ func TestUISDKAssetsAreBundledAndServedFromTheMiniApp(t *testing.T) {
 	js := string(appJS)
 	for _, required := range []string{
 		"/api/local/redeem", "ui-radio-group", "ui-dialog", "api/annotate/send",
+		"api/control/peek", "peekSheet", "topicIdentity", "Peek conversation",
 		"can_send_prompts", "rex-tg.board.pending.", "openBoardPrompt",
 		"window.addEventListener(\"online\"",
 	} {

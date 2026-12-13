@@ -175,10 +175,10 @@ func TestCollapseRowCapAndSummaryMore(t *testing.T) {
 	html = find[turn.EditProgress](t, x.tick(4.5)).HTML
 	golden(t, "row_cap", html)
 	as = x.ev(text("a", agents.Final, "ok"), 5)
-	if types(as) != "Post" {
-		t.Fatalf("finish must be held: %s", types(as))
+	if types(as) != "Post,FinishProgress" {
+		t.Fatalf("final output must be immediate: %s", types(as))
 	}
-	golden(t, "summary_more", find[turn.FinishProgress](t, x.tick(6.5)).HTML)
+	golden(t, "summary_more", as[1].(turn.FinishProgress).HTML)
 }
 
 func TestRepostAfterPost(t *testing.T) {
@@ -376,44 +376,35 @@ func TestWorkingDuringGraceResumes(t *testing.T) {
 	x.tick(2)
 	x.k.State(turn.StateIdle, at(5))
 	x.k.State(turn.StateWorking, at(6))
-	// The turn goes on: only the timer moves, nothing is finished.
-	if got := types(without(x.tick(12))); got != "EditProgress" {
-		t.Errorf("got %s", got)
+	// The turn goes on, but the timer alone does not edit progress.
+	if got := without(x.tick(12)); len(got) != 0 {
+		t.Errorf("got %s", types(got))
 	}
 }
 
-// TestTimerMovesWhileTheAgentThinks: with no tool and no commentary, the
-// progress message still edits its elapsed time, at a step that grows with
-// the turn, and not while the turn waits for the user's answer.
-func TestTimerMovesWhileTheAgentThinks(t *testing.T) {
-	x := newH(t, turn.Config{}, progress)
+// TestTimerDoesNotEditProgressAlone: unchanged content does not generate
+// timer-only edits, even during a long tool run. Meaningful changes are still
+// coalesced to the configured interval, and the final summary is immediate.
+func TestTimerDoesNotEditProgressAlone(t *testing.T) {
+	x := newH(t, turn.Config{EditInterval: time.Minute}, progress)
 	x.ev(prompt("p", "go"), 0)
 	if got := types(without(x.tick(2))); got != "ShowProgress" {
 		t.Fatalf("show: got %s", got)
 	}
-	if got := without(x.tick(11)); len(got) != 0 {
-		t.Fatalf("before the step: got %s", types(got))
+	for _, s := range []float64{12, 216, 660} {
+		if got := without(x.tick(s)); len(got) != 0 {
+			t.Fatalf("timer-only tick %v: got %s", s, types(got))
+		}
 	}
-	as := without(x.tick(12))
-	if types(as) != "EditProgress" || !strings.Contains(as[0].(turn.EditProgress).HTML, "⏱ 12s · 0 tools") {
-		t.Fatalf("after 10s: got %+v", as)
+
+	x.ev(text("m", agents.Commentary, "meaningful update"), 700)
+	if got := types(without(x.tick(700))); got != "EditProgress" {
+		t.Fatalf("meaningful update: got %s", got)
 	}
-	// At 3 minutes the step is a sixth of the elapsed time: about 36s.
-	x.tick(180)
-	if got := without(x.tick(215)); len(got) != 0 {
-		t.Fatalf("within the step: got %s", types(got))
-	}
-	as = without(x.tick(216))
-	if types(as) != "EditProgress" || !strings.Contains(as[0].(turn.EditProgress).HTML, "⏱ 3m 36s") {
-		t.Fatalf("after the step: got %+v", as)
-	}
-	// Past 6 minutes the step stays at one minute.
-	x.tick(600)
-	if got := without(x.tick(659)); len(got) != 0 {
-		t.Fatalf("within the minute: got %s", types(got))
-	}
-	if got := types(without(x.tick(660))); got != "EditProgress" {
-		t.Fatalf("after a minute: got %s", got)
+	// A final answer one second after the non-final edit is not held back.
+	as := x.ev(text("f", agents.Final, "done"), 701)
+	if types(as) != "Post,FinishProgress" {
+		t.Fatalf("final: got %s", types(as))
 	}
 }
 
@@ -711,24 +702,18 @@ func TestTruncationAndElapsed(t *testing.T) {
 	}
 }
 
-func TestFinishHeldThenEmittedOnTick(t *testing.T) {
-	x := newH(t, turn.Config{}, progress)
+func TestFinishIsImmediateAfterRecentProgressEdit(t *testing.T) {
+	x := newH(t, turn.Config{EditInterval: time.Minute}, progress)
 	x.ev(prompt("p", "go"), 0)
 	x.tick(2) // show
 	x.ev(call("c", "t", "Read", agents.ToolRead, "a"), 2.5)
-	find[turn.EditProgress](t, x.tick(4)) // edit at 4
-	as := x.ev(text("a", agents.Final, "ans"), 4.2)
-	if types(as) != "Post" || as[0].(turn.Post).Kind != "answer" {
-		t.Fatalf("answer must be immediate: %s", types(as))
+	find[turn.EditProgress](t, x.tick(62)) // non-final edit after the interval
+	as := x.ev(text("a", agents.Final, "ans"), 63)
+	if types(as) != "Post,FinishProgress" || as[0].(turn.Post).Kind != "answer" ||
+		!strings.HasPrefix(as[1].(turn.FinishProgress).HTML, "✅ Done · 1m 3s · 1 tool") {
+		t.Fatalf("final output must be immediate: %s", types(as))
 	}
-	if got := without(x.tick(5.9)); len(got) != 0 {
-		t.Fatalf("too early: %s", types(got))
-	}
-	as = without(x.tick(6))
-	if types(as) != "FinishProgress" || !strings.HasPrefix(as[0].(turn.FinishProgress).HTML, "✅ Done · 4s · 1 tool") {
-		t.Fatalf("got %v", as)
-	}
-	if got := x.tick(20); len(got) != 0 {
+	if got := x.tick(120); len(got) != 0 {
 		t.Errorf("emitted twice: %s", types(got))
 	}
 }
@@ -742,23 +727,19 @@ func TestFinishImmediateWhenLastEditOld(t *testing.T) {
 	}
 }
 
-func TestLateFinalCorrectionIsHeld(t *testing.T) {
-	x := newH(t, turn.Config{}, progress)
+func TestLateFinalCorrectionUpdatesSummaryImmediately(t *testing.T) {
+	x := newH(t, turn.Config{EditInterval: time.Minute}, progress)
 	x.ev(prompt("p", "go"), 0)
 	x.tick(2)
 	x.k.State(turn.StateIdle, at(10))
 	x.tick(15) // interrupted summary at 15
 	as := x.ev(text("a", agents.Final, "late"), 16)
-	if types(as) != "Post" {
-		t.Fatalf("got %s", types(as))
-	}
-	as = x.tick(17)
-	if types(as) != "FinishProgress" || as[0].(turn.FinishProgress).HTML != "✅ Done · 10s · 0 tools" {
-		t.Errorf("got %v", as)
+	if types(as) != "Post,FinishProgress" || as[1].(turn.FinishProgress).HTML != "✅ Done · 10s · 0 tools" {
+		t.Errorf("late final should update summary immediately: %s", types(as))
 	}
 }
 
-func TestNewTurnFlushesHeldFinish(t *testing.T) {
+func TestNewTurnDoesNotRepeatImmediateFinish(t *testing.T) {
 	for name, start := range map[string]func(x *h) []turn.Action{
 		"prompt": func(x *h) []turn.Action { return x.ev(prompt("p2", "next"), 4.5) },
 		"state":  func(x *h) []turn.Action { return x.k.State(turn.StateWorking, at(4.5)) },
@@ -770,13 +751,15 @@ func TestNewTurnFlushesHeldFinish(t *testing.T) {
 			x := newH(t, turn.Config{}, progress)
 			x.ev(prompt("p", "go"), 0)
 			x.tick(2)
-			x.ev(text("a", agents.Final, "ans"), 3) // held
-			as := start(x)
-			if len(as) == 0 || types(as[:1]) != "FinishProgress" {
-				t.Fatalf("held finish must come first: %s", types(as))
+			as := x.ev(text("a", agents.Final, "ans"), 3)
+			if types(as) != "Post,FinishProgress" {
+				t.Fatalf("final must be immediate: %s", types(as))
 			}
-			if !strings.HasPrefix(as[0].(turn.FinishProgress).HTML, "✅ Done · 3s") {
-				t.Errorf("%v", as[0])
+			as = start(x)
+			for _, action := range as {
+				if _, ok := action.(turn.FinishProgress); ok {
+					t.Fatalf("repeated finished summary: %s", types(as))
+				}
 			}
 			// The new turn then shows a fresh progress message.
 			find[turn.ShowProgress](t, x.tick(6.6))
@@ -784,27 +767,18 @@ func TestNewTurnFlushesHeldFinish(t *testing.T) {
 	}
 }
 
-func TestSnapshotRoundTripHeldFinish(t *testing.T) {
+func TestSnapshotFlushesLegacyHeldFinishImmediately(t *testing.T) {
 	cfg := turn.Config{}
 	x := newH(t, cfg, progress)
 	x.ev(prompt("p", "go"), 0)
 	x.tick(2)
 	x.ev(text("a", agents.Final, "ans"), 3)
-	raw, err := json.Marshal(x.k.Snapshot())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var snap turn.Snapshot
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		t.Fatal(err)
-	}
+	snap := x.k.Snapshot()
+	snap.FinishHeld = true // persisted by older versions that delayed summaries
 	y := turn.Restore(cfg, progress, snap)
-	if got := y.Tick(at(3.5)); len(got) != 0 {
-		t.Fatalf("too early: %s", types(got))
-	}
-	as := y.Tick(at(4))
+	as := y.Tick(at(3.5))
 	if types(as) != "FinishProgress" || !strings.HasPrefix(as[0].(turn.FinishProgress).HTML, "✅ Done · 3s") {
-		t.Errorf("got %v", as)
+		t.Errorf("legacy held summary should flush immediately: %v", as)
 	}
 }
 
@@ -1053,56 +1027,35 @@ func TestMessageBelowMovesTheProgressDown(t *testing.T) {
 	}
 }
 
-// TestSpinnerTurnsWithEachEdit: the hourglass turns one step with each edit
-// that is sent anyway, and without an animation it never causes one itself.
-func TestSpinnerTurnsWithEachEdit(t *testing.T) {
+// Progress content changes turn the hourglass; elapsed time alone does not.
+func TestSpinnerTurnsOnlyWithMeaningfulEdits(t *testing.T) {
 	x := newH(t, turn.Config{}, progress)
 	x.ev(prompt("p", "go"), 0)
 	if show := find[turn.ShowProgress](t, x.tick(2)).HTML; !strings.HasPrefix(show, "⏳ Working…") {
 		t.Fatalf("show = %q", show)
 	}
 	if got := without(x.tick(4)); len(got) != 0 {
-		t.Fatalf("an edit only for the spinner: %s", types(got))
+		t.Fatalf("timer-only edit: %s", types(got))
 	}
-	for i, s := range []float64{12, 22, 32, 42} {
-		as := without(x.tick(s))
-		if types(as) != "EditProgress" {
-			t.Fatalf("tick %v: got %s", s, types(as))
-		}
-		if want := []string{"⌛", "⏳", "⌛", "⏳"}[i]; !strings.HasPrefix(as[0].(turn.EditProgress).HTML, want+" ") {
-			t.Errorf("tick %v: %q, want %s", s, as[0].(turn.EditProgress).HTML, want)
-		}
+	x.ev(call("c1", "t1", "Read", agents.ToolRead, "a.go"), 5)
+	as := without(x.tick(5))
+	if types(as) != "EditProgress" || !strings.HasPrefix(as[0].(turn.EditProgress).HTML, "⌛ ") {
+		t.Fatalf("first meaningful edit: %+v", as)
+	}
+	x.ev(result("r1", "t1", true, ""), 8)
+	as = without(x.tick(8))
+	if types(as) != "EditProgress" || !strings.HasPrefix(as[0].(turn.EditProgress).HTML, "⏳ ") {
+		t.Fatalf("second meaningful edit: %+v", as)
 	}
 }
 
-// TestAnimationEditsEveryInterval: with AnimateInterval, the progress
-// message is edited that often while nothing else changes, also when its
-// text stays (a turn over an hour shows minutes only), but not while the
-// turn waits for an answer.
-func TestAnimationEditsEveryInterval(t *testing.T) {
-	x := newH(t, turn.Config{AnimateInterval: 3 * time.Second}, progress)
+func TestProgressDoesNotRefreshWithoutContentChanges(t *testing.T) {
+	x := newH(t, turn.Config{EditInterval: 3 * time.Second}, progress)
 	x.ev(prompt("p", "go"), 0)
-	x.tick(2) // shown: ⏳
-	if got := without(x.tick(4.9)); len(got) != 0 {
-		t.Fatalf("before 3s: %s", types(got))
-	}
-	as := without(x.tick(5))
-	if types(as) != "EditProgress" || !strings.HasPrefix(as[0].(turn.EditProgress).HTML, "⌛ ") || !strings.Contains(as[0].(turn.EditProgress).HTML, "⏱ 5s") {
-		t.Fatalf("at 5s: %+v", as)
-	}
-	if as = without(x.tick(8)); types(as) != "EditProgress" || !strings.HasPrefix(as[0].(turn.EditProgress).HTML, "⏳ ") {
-		t.Fatalf("at 8s: %+v", as)
-	}
-	// Past an hour the time shows minutes, and the hourglass still turns.
-	x.tick(3700)
-	if as = without(x.tick(3703)); types(as) != "EditProgress" {
-		t.Fatalf("past an hour: %s", types(as))
-	}
-	x.k.State(turn.StateBlocked, at(3704))
-	x.tick(3706) // the edit to "Waiting for your answer"
-	for _, s := range []float64{3709, 3712, 3715} {
+	x.tick(2)
+	for _, s := range []float64{5, 8, 3703} {
 		if got := without(x.tick(s)); len(got) != 0 {
-			t.Fatalf("tick %v while blocked: %s", s, types(got))
+			t.Fatalf("unchanged progress at %vs: %s", s, types(got))
 		}
 	}
 }

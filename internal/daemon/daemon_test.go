@@ -238,7 +238,22 @@ func TestAttachCommandLinksAndReusesCurrentTopic(t *testing.T) {
 
 	e.say(thread, "/attach")
 	list := e.waitText(thread, "Attach an agent")
-	button := buttonData(list, "Attach pane one")
+	if !strings.Contains(list.Text, "Rex:") {
+		t.Fatalf("attach list is missing Rex pane identity: %s", list.Text)
+	}
+	peekButton := buttonData(list, "👁 Peek")
+	if !strings.HasPrefix(peekButton, "pk:attach:") {
+		t.Fatalf("peek button = %q", peekButton)
+	}
+	e.pressButton(list, peekButton)
+	preview := e.waitText(thread, "Conversation peek")
+	if !strings.Contains(preview.Text, "original question") || !strings.Contains(preview.Text, "original answer") {
+		t.Fatalf("preview did not show the conversation: %s", preview.Text)
+	}
+	if _, linked, err := e.peek().ThreadByTopic(context.Background(), chatID, thread); err != nil || linked {
+		t.Fatalf("peeking linked the agent: linked=%v err=%v", linked, err)
+	}
+	button := buttonData(list, "Attach proj")
 	if !strings.HasPrefix(button, "at:") {
 		t.Fatalf("attach button = %q", button)
 	}
@@ -271,7 +286,7 @@ func TestAttachCommandLinksAndReusesCurrentTopic(t *testing.T) {
 	before := e.countText(thread, "Linked")
 	e.say(thread, "/attach")
 	list = e.waitText(thread, "Attach an agent")
-	button = buttonData(list, "Attach pane one")
+	button = buttonData(list, "Attach proj")
 	e.pressButton(list, button)
 	e.waitFor("the old topic to be linked again", func() bool {
 		got, ok, _ := e.peek().ThreadByTopic(context.Background(), chatID, thread)
@@ -340,6 +355,7 @@ func TestAgentsListsPiPane(t *testing.T) {
 	e.seedOwner()
 	p := e.newPi("pi-session-1")
 	p.User("Fix the failing test")
+	p.Final("The test now passes.")
 	e.start()
 	e.hookPi(p, "startup")
 	e.waitFor("the session to be resolved", func() bool {
@@ -349,12 +365,107 @@ func TestAgentsListsPiPane(t *testing.T) {
 
 	e.say(0, "/agents")
 	m := e.waitText(0, "Active agents (1)")
-	if !strings.Contains(m.Text, "<b>pane one</b>") || !strings.Contains(m.Text, "pi · <code>proj</code>") {
-		t.Errorf("agents text = %q, want the short name, the runtime, and the folder in <code>", m.Text)
+	if !strings.Contains(m.Text, "<b>proj</b>") || !strings.Contains(m.Text, "Rex: pane one · pane #") ||
+		!strings.Contains(m.Text, "pi · <code>proj</code>") {
+		t.Errorf("agents text = %q, want a session title, Rex pane identity, runtime, and folder", m.Text)
 	}
 	if got := buttonData(m, "Open"); !strings.HasPrefix(got, "o:") {
 		t.Errorf("open button data = %q", got)
 	}
+	peekButton := buttonData(m, "👁 Peek")
+	if !strings.HasPrefix(peekButton, "pk:agents:") {
+		t.Fatalf("peek button = %q", peekButton)
+	}
+	e.pressButton(m, peekButton)
+	preview := e.waitText(0, "Conversation peek")
+	if !strings.Contains(preview.Text, "Fix the failing test") || !strings.Contains(preview.Text, "The test now passes.") {
+		t.Fatalf("unlinked preview = %s", preview.Text)
+	}
+	if len(e.tg.Topics(chatID)) != 0 {
+		t.Fatal("peeking created a Telegram topic")
+	}
+}
+
+func TestNewTerminalSessionsAutomaticallyOpenTopics(t *testing.T) {
+	t.Run("new conversation", func(t *testing.T) {
+		e := newEnv(t)
+		e.cfg.Agents.AutoOpenTopics = true
+		e.seedOwner()
+		p := e.newPi("pi-auto-topic")
+		p.User("start")
+		p.Final("ready")
+		opt := e.options()
+		runStartedAt := time.Now().Add(-time.Second)
+		processStartedAt := runStartedAt.Add(500 * time.Millisecond)
+		opt.Now = func() time.Time { return runStartedAt }
+		opt.ProcStart = func(int) (time.Time, error) { return processStartedAt, nil }
+		e.startWith(opt)
+		e.hookPi(p, "startup")
+
+		var thread int64
+		e.waitFor("automatically opened topic", func() bool {
+			for _, topic := range e.tg.Topics(chatID) {
+				if !topic.Closed && !topic.Deleted {
+					thread = topic.ThreadID
+					return true
+				}
+			}
+			return false
+		})
+		e.waitText(thread, "Linked")
+		e.waitText(thread, "ready")
+		e.waitText(0, "Opened")
+		if got := len(e.tg.Topics(chatID)); got != 1 {
+			t.Fatalf("created %d topics, want 1", got)
+		}
+	})
+
+	t.Run("known unlinked conversation stays manual", func(t *testing.T) {
+		e := newEnv(t)
+		e.cfg.Agents.AutoOpenTopics = true
+		e.seedOwner()
+		p := e.newPi("pi-known-unlinked")
+		e.withStore(func(st *store.Store) {
+			_, err := st.UpsertConversation(context.Background(), store.Conversation{
+				Runtime: agents.Pi, NativeID: p.ID, Transcript: p.Path, CWD: paneCWD, FirstSeenAt: time.Now(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+		opt := e.options()
+		runStartedAt := time.Now().Add(-time.Second)
+		processStartedAt := runStartedAt.Add(500 * time.Millisecond)
+		opt.Now = func() time.Time { return runStartedAt }
+		opt.ProcStart = func(int) (time.Time, error) { return processStartedAt, nil }
+		e.startWith(opt)
+		e.hookPi(p, "startup")
+		e.waitFor("the known session to be resolved", func() bool {
+			pane, ok, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+			return err == nil && ok && pane.ConversationID != 0
+		})
+		e.never("an automatic topic for an existing unlinked conversation", 500*time.Millisecond, func() bool {
+			return len(e.tg.Topics(chatID)) > 0
+		})
+	})
+
+	t.Run("unknown but already running session stays manual", func(t *testing.T) {
+		e := newEnv(t)
+		e.cfg.Agents.AutoOpenTopics = true
+		e.seedOwner()
+		p := e.newPi("pi-old-at-startup")
+		p.User("started earlier")
+		p.Final("ready")
+		e.start() // the test process start is one hour before the daemon start
+		e.hookPi(p, "startup")
+		e.waitFor("the old session to be resolved", func() bool {
+			pane, ok, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+			return err == nil && ok && pane.ConversationID != 0
+		})
+		e.never("an automatic topic for a session already running at startup", 500*time.Millisecond, func() bool {
+			return len(e.tg.Topics(chatID)) > 0
+		})
+	})
 }
 
 func TestOpenTopicWithIntroAndBackfill(t *testing.T) {
@@ -507,7 +618,9 @@ func TestMessageWaitsForIdleThenTypes(t *testing.T) {
 	if pasteAt < 0 || enterAt < pasteAt {
 		t.Errorf("paste at %d, Enter at %d", pasteAt, enterAt)
 	}
-	e.waitFor("the eyes reaction", func() bool { m, _ := e.message(id); return m.Reaction == "👀" })
+	if m, _ := e.message(id); m.Reaction != "" {
+		t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
+	}
 }
 
 func TestRefusedWhenShellInFront(t *testing.T) {
@@ -540,11 +653,19 @@ func TestEchoSuppression(t *testing.T) {
 	e, p, thread := piTopic(t, "pi-echo")
 	id := e.say(thread, "explain the build")
 	e.waitFor("the text to be typed", func() bool { return len(e.keys()) == 1 })
-	e.waitFor("the eyes reaction", func() bool { m, _ := e.message(id); return m.Reaction == "👀" || m.Reaction == "👍" })
+	if m, _ := e.message(id); m.Reaction != "" {
+		t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
+	}
+	if calls := len(e.tg.Calls("setMessageReaction")); calls != 0 {
+		t.Fatalf("reaction API calls before transcript confirmation = %d", calls)
+	}
 
 	// pi writes the prompt it was given.
 	p.User("explain the build")
 	e.waitFor("the thumbs up", func() bool { m, _ := e.message(id); return m.Reaction == "👍" })
+	if calls := len(e.tg.Calls("setMessageReaction")); calls != 1 {
+		t.Fatalf("ordinary message reaction calls = %d, want exactly one", calls)
+	}
 	p.Final("The build uses make.")
 	e.waitText(thread, "The build uses make.")
 	if e.hasText(thread, "explain the build") {
@@ -754,7 +875,9 @@ func TestPauseAndUnpause(t *testing.T) {
 	if got := e.pastes()[0]; got != "typed after unpause" {
 		t.Errorf("pasted %q", got)
 	}
-	e.waitFor("eyes", func() bool { m, _ := e.message(id2); return m.Reaction == "👀" })
+	if m, _ := e.message(id2); m.Reaction != "" {
+		t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
+	}
 }
 
 func TestMuteSendsAnswersSilently(t *testing.T) {
@@ -1333,8 +1456,12 @@ func TestRapidMessagesAreJoined(t *testing.T) {
 		t.Errorf("pasted %q, want both messages in order", got)
 	}
 	e.waitFor("Enter once", func() bool { return len(e.keys()) == 1 })
-	e.waitFor("eyes on the first message", func() bool { m, _ := e.message(first); return m.Reaction == "👀" })
-	e.waitFor("eyes on the second message", func() bool { m, _ := e.message(second); return m.Reaction == "👀" })
+	if m, _ := e.message(first); m.Reaction != "" {
+		t.Fatalf("first message reacted before transcript confirmation: %q", m.Reaction)
+	}
+	if m, _ := e.message(second); m.Reaction != "" {
+		t.Fatalf("second message reacted before transcript confirmation: %q", m.Reaction)
+	}
 	e.never("a second paste", 600*time.Millisecond, func() bool { return len(e.pastes()) > 1 })
 	// The agent records the joined text: the first message gets the 👍.
 	e.pi.User(got)
@@ -1357,7 +1484,9 @@ func TestMessageSteersAWorkingAgent(t *testing.T) {
 	if got := e.pastes()[0]; got != "also check the docs, and do not open a PR yet" {
 		t.Errorf("pasted %q", got)
 	}
-	e.waitFor("eyes", func() bool { m, _ := e.message(id); return m.Reaction == "👀" })
+	if m, _ := e.message(id); m.Reaction != "" {
+		t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
+	}
 	if e.hasText(thread, "Waiting until the agent is idle") {
 		t.Error("a steered message got a waiting notice")
 	}
@@ -1393,13 +1522,13 @@ func TestSteeredCommentaryIsPostedBesideProgress(t *testing.T) {
 	p.ToolCall("c1", "sleep 5")
 	initialProgress := e.waitText(thread, "⏱")
 
-	postSteeredAnswer := func(questionText, answerText, callID string, waitForDelivery bool) tgtest.Message {
+	postSteeredAnswer := func(questionText, answerText, callID string) tgtest.Message {
 		t.Helper()
 		pastes := len(e.pastes())
 		question := e.say(thread, questionText)
 		e.waitFor("the steered question to be typed", func() bool { return len(e.pastes()) > pastes })
-		if waitForDelivery {
-			e.waitFor("the steered delivery to complete", func() bool { m, _ := e.message(question); return m.Reaction == "👀" })
+		if m, _ := e.message(question); m.Reaction != "" {
+			t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
 		}
 		p.User(questionText)
 		e.waitFor("the Telegram prompt echo", func() bool { m, _ := e.message(question); return m.Reaction == "👍" })
@@ -1432,11 +1561,11 @@ func TestSteeredCommentaryIsPostedBesideProgress(t *testing.T) {
 		return answer
 	}
 
-	postSteeredAnswer("quick question one", "The separate answer one", "c2", false)
+	postSteeredAnswer("quick question one", "The separate answer one", "c2")
 	if m, ok := e.message(initialProgress.ID); ok && !m.Deleted {
 		t.Fatal("old progress message should be replaced below the separate answer")
 	}
-	postSteeredAnswer("quick question two", "The separate answer two", "c3", true)
+	postSteeredAnswer("quick question two", "The separate answer two", "c3")
 }
 
 // The progress message stays the last message of a running turn: an alert
@@ -1590,7 +1719,9 @@ func TestSendNowAndCancelButtons(t *testing.T) {
 	if got := e.pastes()[0]; got != "do it right now" {
 		t.Errorf("pasted %q (the cancelled message must not be typed)", got)
 	}
-	e.waitFor("eyes", func() bool { m, _ := e.message(forced); return m.Reaction == "👀" })
+	if m, _ := e.message(forced); m.Reaction != "" {
+		t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
+	}
 	e.waitFor("the second waiting notice to be deleted", func() bool { m, _ := e.message(w2.ID); return m.Deleted })
 }
 
@@ -2043,7 +2174,9 @@ func TestRestartKeepsQueueOffsetAndPause(t *testing.T) {
 	p.Final("job done")
 	e.waitFor("the queued text", func() bool { return len(e.pastes()) == 1 })
 	e.never("a second paste", 700*time.Millisecond, func() bool { return len(e.pastes()) > 1 })
-	e.waitFor("eyes", func() bool { m, _ := e.message(q); return m.Reaction == "👀" })
+	if m, _ := e.message(q); m.Reaction != "" {
+		t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
+	}
 }
 
 func TestConfiguredModeAppliesToNewTopics(t *testing.T) {
@@ -2377,11 +2510,11 @@ func TestSecretsAreRedactedInAnswers(t *testing.T) {
 func TestOpenTwiceLinksToExistingTopic(t *testing.T) {
 	e, _, thread := piTopic(t, "pi-twice")
 	list := e.agentsList()
-	if buttonData(list, "↗ pane one") == "" || buttonURL(list, "↗ pane one") != "" {
+	if buttonData(list, "Open") == "" || buttonURL(list, "Open") != "" {
 		t.Fatalf("the topic button must report the tap: %+v", list.Markup)
 	}
 	before := len(e.botMessages(0))
-	e.pressButton(list, buttonData(list, "↗ pane one"))
+	e.pressButton(list, buttonData(list, "Open"))
 	e.waitFor("the link", func() bool { return len(e.botMessages(0)) > before })
 	m := e.botMessages(0)[before]
 	if !strings.Contains(m.Text, "↗ pane one") {
@@ -3091,7 +3224,9 @@ func TestPiVimReachesInsertBeforeThePaste(t *testing.T) {
 	if got := e.fake.ScreenState(); got != "INSERT" {
 		t.Errorf("pi-vim ended in %q, want INSERT", got)
 	}
-	e.waitFor("the eyes reaction", func() bool { m, _ := e.message(id); return m.Reaction == "👀" })
+	if m, _ := e.message(id); m.Reaction != "" {
+		t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
+	}
 	if e.hasText(thread, "Not sent") {
 		t.Errorf("the message was refused:\n%s", e.dump())
 	}
@@ -3254,8 +3389,8 @@ func TestDeletedTopicDetachesAutomaticallyFromAgents(t *testing.T) {
 	e.tg.DeleteTopic(chatID, thread) // the user deletes the topic in Telegram
 
 	list := e.agentsList()
-	data := buttonData(list, "↗ pane one")
-	if data == "" || buttonURL(list, "↗ pane one") != "" {
+	data := buttonData(list, "Open")
+	if data == "" || buttonURL(list, "Open") != "" {
 		t.Fatalf("the topic button must report the tap, not open a link: %+v", list.Markup)
 	}
 	e.pressButton(list, data)

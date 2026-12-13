@@ -84,11 +84,14 @@ func TestClaudeVisualModeIsLeftBeforeThePaste(t *testing.T) {
 
 // A message typed while Claude Code works is queued; Claude Code writes it
 // when the turn takes it in. One with an image is written as content blocks
-// (seen live). It is the message's echo: 👀 turns into 👍.
+// (seen live); only that transcript echo gets a 👍 reaction.
 func TestQueuedMessageWithAnImageIsAnEcho(t *testing.T) {
 	e, thread := claudeTopic(t)
 	id := e.say(thread, "also fix this")
-	e.waitFor("the eyes reaction", func() bool { m, _ := e.message(id); return m.Reaction == "👀" || m.Reaction == "👍" })
+	e.waitFor("the message to be typed", func() bool { return len(e.pastes()) == 1 })
+	if m, _ := e.message(id); m.Reaction != "" {
+		t.Fatalf("reaction before transcript confirmation = %q", m.Reaction)
+	}
 	path := filepath.Join(e.home, ".claude", "projects", "-work-proj", "sess-vim.jsonl")
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
