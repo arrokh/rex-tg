@@ -151,7 +151,7 @@ func TestOnlyAnswersAndAlertsMakeASound(t *testing.T) {
 	// The waiting notice, while the agent is busy.
 	p.User("busy work")
 	p.ToolCall("c1", "sleep 5")
-	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏱") })
+	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏳ Working…") })
 	e.say(thread, "also this")
 	if waiting := e.waitText(thread, "Waiting until the agent is idle"); !waiting.Silent {
 		t.Errorf("the waiting notice made a sound: %+v", waiting)

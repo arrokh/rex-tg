@@ -176,7 +176,7 @@ func TestQueuedControlSurvivesARestart(t *testing.T) {
 	e, p, thread := controlsTopic(t, "pi-ctl-restart")
 	p.User("busy work")
 	p.ToolCall("c1", "sleep 5")
-	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏱") })
+	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏳ Working…") })
 	cmd := e.say(thread, "/effort high")
 	e.waitText(thread, "Waiting until the agent is idle")
 	e.waitFor("the pending command kept", func() bool {

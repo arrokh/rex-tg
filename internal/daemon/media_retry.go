@@ -98,7 +98,6 @@ func (d *daemon) enqueueFileRetryNotice(th store.Thread, updateID, attempt int64
 		d.log.Warn("enqueue file retry", "thread", th.ID, "err", err)
 		return false
 	}
-	d.markBelow(th.ID)
 	d.snd.Wake()
 	return true
 }
@@ -130,7 +129,6 @@ func (d *daemon) fileDownloadFailed(th store.Thread, updateID int64, f fileRetry
 		d.replyTopic(th, fmt.Sprintf("file:%d", updateID), fileFailText)
 		return
 	}
-	d.markBelow(th.ID)
 	d.snd.Wake()
 }
 

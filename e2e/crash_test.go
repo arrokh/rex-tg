@@ -412,7 +412,7 @@ func TestCrashDuringProgress(t *testing.T) {
 	var progress int64
 	eventually(t, 20*time.Second, "the progress message", func() bool {
 		for _, m := range e.bots(e.thread) {
-			if strings.Contains(m.Text, "make all") && strings.Contains(m.Text, "⏱") {
+			if m.Text == "⏳ Working…" {
 				progress = m.ID
 				return true
 			}
@@ -428,13 +428,13 @@ func TestCrashDuringProgress(t *testing.T) {
 	eventually(t, 20*time.Second, "the progress message to end as a summary or be removed", func() bool {
 		for _, m := range e.tg.Messages(chatID) {
 			if m.ID == progress {
-				return m.Deleted || (strings.Contains(m.Text, "Done") && !strings.Contains(m.Text, "⏱"))
+				return m.Deleted || m.Text == "✅ Done"
 			}
 		}
 		return false
 	})
 	time.Sleep(time.Second)
-	if n := e.count(e.thread, "⏱"); n != 0 {
+	if n := e.count(e.thread, "⏳ Working…"); n != 0 {
 		t.Errorf("%d stale progress messages remain", n)
 	}
 	if n := e.count(e.thread, "make finished"); n != 1 {

@@ -83,9 +83,6 @@ func newEnvSerial(t *testing.T) *env {
 	cfg.State.Dir = filepath.Join(t.TempDir(), "state")
 	cfg.Rex.ScanInterval = config.Duration{Duration: 200 * time.Millisecond}
 	cfg.Display.ProgressDelay = config.Duration{Duration: 150 * time.Millisecond}
-	cfg.Display.ProgressEditInterval = config.Duration{Duration: 100 * time.Millisecond}
-	// The tests count edits and check answers as HTML, with no animation.
-	cfg.Display.ProgressAnimation = config.Duration{}
 	cfg.Display.SummaryAfter = config.Duration{} // tests check the summaries
 	cfg.MiniApp.Listen = "127.0.0.1:0"           // tests run side by side: any free port
 	cfg.InputSettings.JoinWindow = config.Duration{Duration: 50 * time.Millisecond}
@@ -167,7 +164,6 @@ var testTiming = daemon.Timing{
 	Spool:            100 * time.Millisecond,
 	AnswerGrace:      600 * time.Millisecond,
 	StoppedGrace:     200 * time.Millisecond,
-	Typing:           500 * time.Millisecond,
 	NewAgentWait:     3 * time.Second,
 	NewAgentPoll:     50 * time.Millisecond,
 	RecreateExitWait: time.Second,

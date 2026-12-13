@@ -189,9 +189,6 @@ func (d *daemon) bookmarkMessage(u telegram.Update, m *telegram.Message, threadI
 	if !inserted {
 		return
 	}
-	if threadID > 0 {
-		d.markBelow(threadID)
-	}
 	if _, hasBookmarkButton := bookmarkMarkupID(target.ReplyMarkup); hasBookmarkButton {
 		d.updateBookmarkKeyboard(target, 0, false)
 	}

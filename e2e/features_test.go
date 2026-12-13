@@ -50,7 +50,6 @@ func TestFeatureTour(t *testing.T) {
 	cfg.Rex.CLI = rexBin
 	cfg.Rex.ScanInterval = config.Duration{Duration: 500 * time.Millisecond}
 	cfg.Display.ProgressDelay = config.Duration{Duration: 500 * time.Millisecond}
-	cfg.Display.ProgressEditInterval = config.Duration{Duration: 500 * time.Millisecond}
 	cfg.InputSettings.JoinWindow = config.Duration{Duration: 200 * time.Millisecond}
 	cfg.InputSettings.JoinWindowLong = config.Duration{Duration: 400 * time.Millisecond}
 	cfg.InputSettings.BusyAfterTyping = config.Duration{Duration: 300 * time.Millisecond}

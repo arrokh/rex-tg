@@ -167,9 +167,7 @@ func (d *daemon) agentPeekButton(cb *telegram.CallbackQuery, mode string, pane, 
 			d.editMessage(cb.Message.Chat.ID, cb.Message.MessageID, text, markup)
 			return
 		}
-		if _, sendErr := d.sendNow(cb.Message.Chat.ID, cb.Message.MessageThreadID, text, markup); sendErr != nil {
-			d.log.Warn("conversation preview: send", "result", telegram.Classify(sendErr).String())
-		}
+		_, _ = d.sendNow(cb.Message.Chat.ID, cb.Message.MessageThreadID, text, markup)
 	})
 }
 

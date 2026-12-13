@@ -14,7 +14,7 @@ rex-tg connects coding agents that run in Rex panes to Telegram.
 
 - **Main chat.** A terminal agent started after rex-tg starts gets a Telegram topic automatically when discovered. Sessions already running at daemon startup stay manual; use `/agents` to open one.
 - **A topic follows the agent session.** When you start a new session in the same pane (`/clear`, `/new`), the new session takes over the topic. After a Rex restart, the topic follows the session to the pane that continues it. So in practice, one pane keeps one topic.
-- **Agent to Telegram.** When the agent writes new lines to its session JSONL file, the bot shows them in the topic. The display follows OpenClaw and Hermes Agent: one live progress message while the agent works, then the answer as a normal message.
+- **Agent to Telegram.** When the agent writes new lines to its session JSONL file, the bot shows its answer in the topic. In progress mode, one static `⏳ Working…` message appears for a long turn, then becomes a short summary.
 - **Telegram to agent.** When you write in the topic, rex-tg types your text into the pane. While the agent works, the text joins the current run, as typing on the Mac does (`[input] while_busy`, D11).
 - **No duplicates.** SQLite records what was sent. A transcript entry goes to a topic at most once.
 
@@ -37,11 +37,11 @@ Not supported: group chats and more than one Telegram user. Photos, files, and v
 | D7 | Delivery guarantee | At most once per (topic, transcript entry). rex-tg never resends on its own when the outcome of a send is unknown. | Proposed |
 | D8 | Language | Go | Decided (Q7) |
 | D9 | Process model | One daemon, which only one copy may run, owns the database. Hooks only write small JSON files to a spool folder. | Proposed |
-| D10 | Display style | Like OpenClaw's `progress` mode and Hermes's grouped tool progress: one edited progress message per turn, then the answer as a new message | Decided (Q2) |
+| D10 | Display style | One static `⏳ Working…` message for a long turn, then the answer as a new message | Decided (Q2; simplified) |
 | D11 | Text sent while the agent works | Steer: it joins the current run at once (`[input] while_busy = "steer"`). `while_busy = "wait"` waits until the agent is idle. | Decided (Q3; changed to steer on 2026-11-13) |
 | D12 | History when a topic opens | The last 3 final answers | Decided (Q4) |
-| D13 | Progress message at the end of a turn | It becomes one summary line, with the tool rows in a collapsed quote | Decided (Q9) |
-| D14 | Label of a shell row | The agent's own description when it gives one. Otherwise the start of the command, after secret removal. | Decided (Q10) |
+| D13 | Progress message at the end of a turn | It becomes a short summary label, with no tool rows | Decided (Q9; simplified) |
+| D14 | Progress details | The live progress message contains no agent text, tool labels, or output | Decided (static-progress change) |
 | D15 | Bot commands and agent commands | In a topic, text that starts with `/` goes to the agent, except the bot's own commands. `//name` sends `/name` to the agent. | Proposed |
 
 Why at most once (D7): Telegram has no idempotency key. If rex-tg crashes after a send leaves but before Telegram answers, it cannot know whether the message arrived. Resending could duplicate it. So rex-tg marks it "unknown" and asks you instead.
@@ -127,14 +127,13 @@ sequenceDiagram
   participant T as Telegram API
   A->>F: prompt line, then tool call lines
   F-->>B: tailer reads complete lines
-  B->>T: after 2 s without an answer: sendMessage (progress message, silent)
+  B->>T: after 2 s without an answer: sendMessage (static progress, silent)
   loop while the agent works
     A->>F: tool call, tool result, commentary
-    B->>T: editMessageText (meaningful change, at most every 1 min)
   end
   A->>F: final answer line
-  B->>T: editMessageText immediately (progress message becomes a summary line)
   B->>T: sendMessage (answer, with sound)
+  B->>T: editMessageText (progress becomes a short summary)
 ```
 
 Every new line passes through the outbox (section 9), so each transcript entry is shown at most once.
@@ -178,11 +177,11 @@ How the sources combine:
 - Each signal has a time: when rex-tg received the Rex event, the time that the hook wrote into its spool file, or the timestamp of the transcript line. The newest signal sets the state.
 - A prompt line or a `UserPromptSubmit` hook always means `working`, even when Rex still shows an older `done`. Rex keeps `done` until the agent reports again, so it can be stale.
 - A waiting message is delivered only after an `idle` or `done` signal that is newer than the last `working` signal. Silence never counts as idle.
-- If no signal arrives for 2 minutes while the state is `working`, rex-tg stops "typing…" but keeps the state. `/info` shows the state and the time of its last signal. `⚡ Send now` stays available.
+- If no signal arrives for 2 minutes while the state is `working`, rex-tg keeps the state without sending a typing action. `/info` shows the state and the time of its last signal. `⚡ Send now` stays available.
 
 What the states drive:
 
-- `working`: the turn tracker starts or continues a turn. "typing…" is shown in the topic you used last.
+- `working`: the turn tracker starts or continues a turn. Progress mode may show one static `⏳ Working…` message after its delay.
 - `blocked` with kind `permission` or `question`: post the prompt with answer buttons (section 8.6). An untyped blocked screen gets answer buttons only when it parses as a question or an explicit Yes/No `Do you want to proceed?` confirmation. Other blocked screens still get a redacted, no-button alert, so a prompt is not silent; rex-tg sends no guessed keys.
 - `done` or `idle`: end the turn, and deliver the next waiting message.
 - `error`: post a short notice.
@@ -353,51 +352,25 @@ Rules:
 
 ## 8. Telegram display
 
-The display follows two references:
+The earlier detailed progress display took ideas from OpenClaw and Hermes Agent. The current progress message is intentionally simpler and static. Section 14 lists those sources for historical context.
 
-- OpenClaw's Telegram channel, in its default `progress` mode.
-- Hermes Agent's Telegram gateway, with its default tool progress: all tools, grouped in one message that is edited in place.
-
-Section 14 lists the sources and their settings.
-
-OpenClaw and Hermes run the model loop themselves, so they get the answer token by token. rex-tg reads the agent's JSONL file, which holds only complete blocks. So it streams what each agent gives it, as a draft (section 8.1a): pi word by word, through its extension, and Claude Code and Codex block by block. Tool calls, tool results, and commentary arrive one by one, which is enough for a live progress message.
+OpenClaw and Hermes run the model loop themselves, so they get the answer token by token. rex-tg reads the agent's JSONL file, which holds only complete blocks. Drafts (section 8.1a) still show agent text when enabled; the static progress message does not.
 
 ### 8.1 A turn in a topic
 
-While the agent works, one progress message is edited in place:
+In progress mode, a turn that lasts longer than `progress_delay` gets one silent message:
 
 ```
-◓ Running the parser tests to find the failure
-✅ 📖 Read · src/parser.go
-✅ 🔍 Grep · "func parseLine"
-✅ ✏️ Edit · src/parser.go
-▸ 💻 Bash · Run the parser tests
-⏱ 1m 12s · 4 tools
+⏳ Working…
 ```
 
-- **Headline.** The first line of the agent's latest commentary as plain text (Markdown marks such as `**` dropped), or "Working…" before there is any. Its icon is an hourglass (⏳ ⌛) that turns with meaningful progress edits. Timer-only edits are disabled; the legacy `[display] progress_animation` setting is accepted but ignored. New progress changes merge, and non-final edits are at most once a minute by default. While the turn waits for an answer, the message stays as it is.
-- **A reply to a steered prompt.** In progress mode, when you send a Telegram message while the agent is already working, the first non-final assistant text after it is posted as a separate answer message. It is removed from the progress headline, which returns to "Working…" while the tool rows continue. The agent stays in the same turn and topic.
-- **Rows.** One row per tool call: `▸` while it runs, `✅` when it ends, `❌` when it fails. Repeated calls of the same tool in a row collapse, for example `📖 Read ×3`. At most 8 rows of at most 120 characters, as in OpenClaw. Older rows drop off the top.
-- **Labels (D14).** A row shows a short label: Claude's Bash `description`, a file path relative to the project, or a search pattern. For a shell call without a description, it shows the start of the command after secret removal. A row never shows tool output or file contents.
-- **Footer.** Elapsed time and the number of tools. The displayed time changes when meaningful progress content changes; there are no timer-only refreshes while the agent thinks or a long tool runs.
-- **When it appears.** Only after 2 seconds without an answer, so that quick answers do not flash a progress message first. When the turn ends before the progress message could go out (the chat's budget went to answers first), none is posted: a late "Working… 0s" below newer messages would only confuse.
-- **Silent.** The progress message is sent with `disable_notification`, as Hermes does with tool progress. Edits never make a sound. Only the agent's answer (its first message) and a prompt that waits for the user (an alert or its reminder) make a sound; notices, the waiting notice, command replies, block-mode text, and prompts typed on the Mac are silent.
-- **Edits.** At most one non-final edit every minute per topic by default (`[display] progress_edit_interval`). Updates coalesce. Final summaries are immediate. Edits also share the chat's progress edit budget (section 9.3).
-- **It stays at the bottom.** If other messages arrive below it while the turn runs, rex-tg posts a new progress message and deletes the old one, as OpenClaw does. This counts the agent's own posts, alerts, reminders, waiting notices, other notices, and your own messages, so the last message of a running turn is always the one that shows its progress. While the turn waits for your answer, the alert stays the last message; the progress message moves below it once the turn goes on.
-- **At the end (D13).** rex-tg edits the progress message into one summary line, with the tool rows in a collapsed quote. Then it sends the answer as a new message:
-
-```
-✅ Done · 1m 12s · 4 tools
-┃ 📖 Read · src/parser.go
-┃ 🔍 Grep · "func parseLine"
-┃ … (tap to show all)
-```
-
-- The collapsed quote holds at most 30 rows. Longer turns end with a row such as `… and 12 more`.
-- When the turn ends without an answer, the summary line says so, for example `⏹ Interrupted · 1m 12s · 4 tools`, or `❌ Error: <first line>`.
-- **Short turns leave no summary.** A turn that ends with its answer in less than `[display] summary_after` (2 minutes) deletes its progress message instead (the sender's `Remove`), so an agent that works in many short turns leaves just its answers. A longer turn, an error, a stop, and an interrupted turn keep the summary. `Remove` deletes only the running turn's progress message: a kept summary of an earlier turn stays, and a message whose send outcome is unknown has no number to delete. One exception stays: when the answer comes only after the turn ended without one (after the answer grace), the summary was already posted and stays.
-
-Emoji per tool kind: 📖 read, ✏️ edit or write, 💻 shell, 🔍 search, 🌐 web, 🤖 subagent, 📝 plan or to-do, 🧩 other.
+- The message has no agent commentary, tool names or labels, command text, output, or elapsed time. A new message never changes while its turn runs, including when a prompt blocks the agent or another message appears below it. On recovery, an active message created by an older version is edited to remove its old details and show `⏳ Working…`; another restart during that turn may repeat the same safe edit. rex-tg sends no Telegram typing action for agent progress.
+- **A reply to a steered prompt.** When you send a Telegram message while the agent is already working, the first non-final assistant text after it is posted as a separate answer message. The progress message stays unchanged; the agent remains in the same turn and topic.
+- **When it appears.** The default delay is 2 seconds, so a quick answer does not flash a progress message first. If an answer arrives before the message is sent, no progress message appears.
+- **Silent.** The progress message is sent with `disable_notification`. Only the agent's answer (its first message) and a prompt that waits for you (an alert or its reminder) make a sound; notices, the waiting notice, command replies, block-mode text, and prompts typed on the Mac are silent.
+- **At the end (D13).** A kept progress message becomes one short summary label: `✅ Done`, `⏹ Interrupted`, `🔴 Stopped`, or `❌ Error`. The answer is sent as a normal message. Summary labels do not expose agent text or tool details.
+- **Short turns leave no summary.** A turn that ends with its answer in less than `[display] summary_after` (2 minutes) deletes its progress message instead (the sender's `Remove`), so short turns leave just their answers. A longer turn, an error, a stop, and an interrupted turn keep the summary. `Remove` deletes only the running turn's progress message: a kept summary of an earlier turn stays, and a message whose send outcome is unknown has no number to delete. An answer that arrives after an interrupted summary does not restore a removed message.
+- **Restart.** A shown progress message stays linked to its turn. If the turn has ended, rex-tg turns it into the corresponding summary; it does not repost a working message just to move it below newer messages.
 
 ### 8.1a Drafts: the text while it is written
 
@@ -471,7 +444,7 @@ The user may write in the pane on the Mac for a while, then go on from the phone
 | 👎 on your message | it was refused or failed; a reply says why |
 | `⏳ Waiting until the prompt is answered` (or `… the agent is idle`, `… for the agent to take your last message`; `⏳ 2 messages wait …` for several) | your message is queued (D11) for 3 seconds or more, with buttons `⚡ Send now` and `✖ Cancel` (`Send all now`, `Cancel all` for several). A topic has one such notice, on its oldest waiting message; it counts the others, and its buttons act on all of them. The text says what they wait for and lists each queued message with a whitespace-collapsed preview of up to 25 characters (with `…` when truncated). The notice is deleted when the message leaves the queue: it was typed, refused or expired (👎 and a reply that says why), or typing failed. `✖ Cancel` turns it into `✖ Cancelled`. |
 | `⛔ Not sent: the pane now runs zsh, not pi.` | the safety check refused it |
-| "typing…" | the agent is working; refreshed about every 5 seconds, only in the topic you used last |
+| `⏳ Working…` | a progress-mode turn is still active; this one static status appears after the configured delay |
 | `💻 In use on the Mac` | you work in the pane on the Mac; the replies stay there until you write in the topic (8.4a) |
 | `💻 You (on Mac): …` | with `mac_notice = false`: a prompt you typed in the pane on the Mac. A prompt that the agent's own program wrote, such as Claude Code's notice that a background task ended, is not shown. |
 | `── pi · new session ──` | a new session took over the topic |
@@ -741,7 +714,7 @@ Telegram errors:
 | 429 Too Many Requests | Wait for `retry_after`, then retry. Telegram posted nothing. A wait of 5 minutes or more holds the whole chat until it ends (see 9.3). |
 | 400 "can't parse entities" | Send the same part again as plain text. Telegram posted nothing. |
 | 400 "message is not modified" | The edit counts as done. |
-| 400 "message to edit not found" | The progress message is gone. Post a new one. |
+| 400 "message to edit not found" | The progress message is gone. The final summary is dropped; rex-tg does not repost it. |
 | 400 "message to delete not found" | The delete counts as done. |
 | 400 "message thread not found" | Independently check the saved topic with `editForumTopic`. An exact deletion response detaches the local link; rex-tg preserves the Rex pane because Rex has no atomic occupant-guarded close. Other or uncertain results do not confirm deletion. |
 | 403 "bot was blocked by the user" | Stop sending. `/status` and `rex-tg doctor` report it. |
@@ -769,11 +742,9 @@ All topics are in one private chat, so they share one budget. The [Telegram FAQ]
 - The held messages go out when the wait ends. Some may come before the note below.
 - When the wait ends, the main chat gets one silent note with the start and end of the wait. If the wait ended while rex-tg was stopped, the note comes after the next start.
 - `/status` shows the hold in one line while it lasts.
-- Progress edits have their own budget: 20 per minute for the chat, with a burst of 3 (`sender.Options.EditsPerMinute`). An edit over the budget waits, and newer edits of its topic merge into it. The first post and the final summary are not counted. The official FAQ gives 20 messages per minute for a group, and no limit for edits in a private chat. The budget of 20 is rex-tg's own choice.
-- After a 429 from Telegram, the edit budget runs at half its rate for one hour. The client's own refusals during a hold do not restart that hour.
+- Progress mode sends one silent working message and, when retained, edits it once into the final summary. It makes no routine non-final progress edits or typing-action calls; recovery may edit a pre-static message once. The sender's legacy progress-edit budget remains for compatibility; the final summary edit is not counted.
 - Each 429 from Telegram is logged with its method and wait.
-- When the budget is short, work goes in this order: answers, alerts, new progress messages, progress edits, "typing…".
-- Several pending progress changes merge into one edit.
+- When the budget is short, answers and alerts take priority over new progress messages.
 
 ### 9.4 Text length
 
@@ -1037,7 +1008,7 @@ The rules that make this work:
 - **One transaction per batch of lines.** The tailer commits the outbox rows, cursor, and tracker snapshot together. It stages tracker changes on an independent copy and discards that copy if the commit fails, so replay cannot append a tool call twice. Backfill answers and their end cursor also commit together. A restarted live topic without a cursor retries its configured backfill. `UNIQUE (thread_id, event_key)` ignores repeated outgoing events.
 - **Keys survive session changes.** Each key contains the session ID. When a topic changes sessions, old and new keys never collide.
 - **The poll offset moves after the insert.** An update is stored in `inbound` before the `getUpdates` offset moves past it. If the daemon stops in between, Telegram sends the update again, and the primary key ignores it. Telegram keeps unread updates for 24 hours.
-- **Progress messages survive restarts.** After a restart, rex-tg reads the `progress` rows. It keeps editing a progress message whose turn still runs. It turns the others into a summary line.
+- **Progress messages survive restarts.** After a restart, rex-tg reads the `progress` rows. It keeps the static working message of a live turn and turns an ended turn into its short summary.
 
 Housekeeping:
 
@@ -1051,9 +1022,9 @@ Housekeeping:
 - **Pairing.** `rex-tg login` stores the bot token, then shows a one-time code. You send `/start <code>` to the bot. The daemon saves your user ID and chat ID as the owner. Until then, the bot answers nobody. The code is random, works once, and expires after 10 minutes. Wrong codes are counted for each sender: a sender is locked after 5 wrong codes, even if the next code is right. Other senders can still pair until the global cap of 200 wrong attempts for that code locks everyone. A wrong code gets no answer; a right code that expired gets an answer that says so. A new code (`rex-tg pair`) clears all counts.
 - **Allowlist.** After pairing, rex-tg accepts updates only from the owner's user ID in the owner's private chat. It drops everything else and logs only `update_id` and `from.id`.
 - **Token.** The bot token is stored in the macOS Keychain. It is never in the config file, the logs, or the dotfiles repository. `rex-tg login` runs `security add-generic-password -U -s rex-tg -a bot-token -w` with no value after `-w`, so `security` asks for the token, and the token never appears in a process list. The daemon reads it with `security find-generic-password`. Because `security` created the item, launchd can start the daemon without a Keychain dialog (Phase 1 checks this).
-- **Telegram is not end-to-end encrypted for bots.** Agent replies pass through Telegram's servers. rex-tg removes common secret formats before it sends text: API keys (OpenAI, Anthropic, Google, Stripe, npm), GitHub tokens, AWS keys, Slack tokens, private key blocks, JWTs, bot tokens, `Bearer` and `Basic` credentials, and the value of an assignment whose name ends in a secret word (`GITHUB_TOKEN=…`, `"api_key": "…"`, `password: …`; `tokenizer` or `max_tokens` do not count). The removal also runs on progress labels, screen captures, backfill, session titles, and topic names. It is a best effort, not a guarantee.
+- **Telegram is not end-to-end encrypted for bots.** Agent replies pass through Telegram's servers. rex-tg removes common secret formats before it sends text: API keys (OpenAI, Anthropic, Google, Stripe, npm), GitHub tokens, AWS keys, Slack tokens, private key blocks, JWTs, bot tokens, `Bearer` and `Basic` credentials, and the value of an assignment whose name ends in a secret word (`GITHUB_TOKEN=…`, `"api_key": "…"`, `password: …`; `tokenizer` or `max_tokens` do not count). The removal also runs on answer text, screen captures, backfill, session titles, and topic names. It is a best effort, not a guarantee.
 - **Requests stay encrypted.** The token is part of every request URL, so `telegram.api_base` must be an `https` URL; plain `http` is accepted only for a local test server. `state.dir` must be an absolute path, so the hooks and the daemon use the same folder.
-- **Progress rows hold no output.** Like OpenClaw's progress drafts, rows show only tool names and short labels, never tool output, file contents, or full arguments. `/verbose full` is the only way to show output, and you turn it on per topic.
+- **Progress is static.** The working status contains no agent text, tool labels, or output. `/verbose full` can still send tool output as separate messages when enabled per topic.
 - **Typing only into agents.** The check in 9.5 stops rex-tg from typing into anything but the session's agent process.
 - **Starting agents.** `/new` runs an agent's `launch` command (section 12) in a folder you name. Only the owner can use it, and it starts nothing while typing is paused.
 - **No server start.** rex-tg calls `rex` with `--autostart=false`.
@@ -1110,8 +1081,8 @@ show_mac_prompts = true
 mac_notice = true            # hold Mac turns behind one notice (8.4a)
 turn_images = 4              # images the agent looked at that come after an answer that names no image file (0 = off)
 progress_delay = "2s"
-progress_edit_interval = "1m"
-progress_animation = "0s" # accepted for compatibility; timer-only progress edits are disabled
+progress_edit_interval = "1m" # accepted for compatibility; static progress ignores it
+progress_animation = "0s" # accepted for compatibility; ignored
 quick_replies = []
 show_changes = true
 
@@ -1191,13 +1162,13 @@ testdata/                   synthetic transcripts and golden files only, in some
 | --- | --- | --- |
 | Daemon is down | Nothing is sent or typed. | Hooks keep writing spool files. On start, tailers continue from their offsets, and the unique keys stop repeats. Telegram keeps updates for 24 hours. |
 | A second daemon starts | Two copies would poll and send. | The instance lock stops the second copy. |
-| Daemon restarts during a turn | A progress message may be left behind. | The `progress` table lists it. rex-tg keeps editing it, or turns it into a summary line. |
+| Daemon restarts during a turn | A progress message may be left behind. | The `progress` table lists it. rex-tg keeps the static working message, or turns an ended turn into a summary line. |
 | Rex server is not running | No pane can be read or typed into. | rex-tg retries every 10 seconds and never starts a server. Start Rex to resume pane access. |
 | Rex server restarts | Block IDs and the session ID stayed the same after one restart (spike S5). A new block ID is still possible. | Topics follow their sessions when the agents resume (section 7). Input is refused until then. |
 | A hook cannot write its spool file | One report is lost. | The hook still exits 0 without output. The next hook event or the next scan fills the gap. |
 | Transcript replaced or shortened | The offset no longer fits the file. | A new `dev_ino`, or a size below the offset, starts a read from byte 0. Every batch of that re-read carries `Reset` until it reaches the end of the file, so the replay guard and the unique keys (section 6) absorb repeats also in a long transcript. |
 | A transcript read fails | The follower stops. | It starts again from the stored cursor after 5 seconds. A missing file is not a failure: the follower waits for it. |
-| Telegram is unreachable | Outbox rows wait. A file download may fail. | Outbox rows are sent later, in order. A failed file download gets a `↻ Retry download` button; a tap tries it again. Stale progress edits are dropped. |
+| Telegram is unreachable | Outbox rows wait. A file download may fail. | Outbox rows are sent later, in order. A failed file download gets a `↻ Retry download` button; a tap tries it again. A final summary edit retries safely; no intermediate progress edits are queued. |
 | The Mini App address is in use or not valid | The buttons still show, but their pages do not open. | The daemon logs `mini app: listen` and runs without the Mini App server. Set `[miniapp] listen`, then restart. |
 | Another program polls with the same token | Telegram answers 409. | Polling stops, and `rex-tg doctor` reports it. |
 | A line is not complete yet | A half line is at the end of the file. | The tailer reads only up to the last newline. |

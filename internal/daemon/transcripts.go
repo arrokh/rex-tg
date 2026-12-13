@@ -193,9 +193,6 @@ func (d *daemon) onTailScan(e evTailScan) {
 			d.retryTailScan(e)
 			return
 		}
-		for _, it := range items {
-			d.markBelow(it.ThreadID)
-		}
 		d.snd.Wake()
 	}
 	delete(d.pending, e.conv.ID)
@@ -276,14 +273,6 @@ func (d *daemon) stopAllTailers() {
 	}
 }
 
-// progressEditInterval keeps an unset interval at the daemon's 1-minute default.
-func progressEditInterval(configured time.Duration) time.Duration {
-	if configured <= 0 {
-		return time.Minute
-	}
-	return configured
-}
-
 // tracker returns the turn tracker of a topic. After a restart it is rebuilt
 // from the snapshot in the key-value table.
 func (d *daemon) tracker(th store.Thread) *turn.Tracker {
@@ -291,13 +280,11 @@ func (d *daemon) tracker(th store.Thread) *turn.Tracker {
 		return t
 	}
 	cfg := turn.Config{
-		ProgressDelay:  d.cfg.Display.ProgressDelay.Duration,
-		EditInterval:   progressEditInterval(d.cfg.Display.ProgressEditInterval.Duration),
-		SummaryAfter:   d.cfg.Display.SummaryAfter.Duration,
-		AnswerGrace:    d.timing.AnswerGrace,
-		StoppedGrace:   d.timing.StoppedGrace,
-		TypingInterval: d.timing.Typing,
-		Redact:         format.Redact,
+		ProgressDelay: d.cfg.Display.ProgressDelay.Duration,
+		SummaryAfter:  d.cfg.Display.SummaryAfter.Duration,
+		AnswerGrace:   d.timing.AnswerGrace,
+		StoppedGrace:  d.timing.StoppedGrace,
+		Redact:        format.Redact,
 	}
 	set := d.settings(th)
 	var t *turn.Tracker
@@ -431,8 +418,8 @@ func (d *daemon) work(th store.Thread, acts []turn.Action) []store.OutboxItem {
 			if len(parts) == 0 {
 				continue
 			}
-			// Only the agent's answer makes a sound; its other posts (block
-			// mode text, prompts typed on the Mac, tool rows) are progress.
+			// Only the agent's answer makes a sound; other posts (block-mode
+			// text, prompts typed on the Mac, tool summaries) stay silent.
 			fullText := ""
 			if a.Kind == "answer" && a.HTML == "" {
 				fullText = format.Redact(a.Markdown)
@@ -451,18 +438,12 @@ func (d *daemon) work(th store.Thread, acts []turn.Action) []store.OutboxItem {
 			}
 		case turn.ShowProgress:
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Show, HTML: a.HTML})
-		case turn.EditProgress:
+		case turn.NormalizeProgress:
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Edit, HTML: a.HTML})
-		case turn.RepostProgress:
-			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Repost, HTML: a.HTML})
 		case turn.FinishProgress:
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Finish, HTML: a.HTML})
 		case turn.RemoveProgress:
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Remove})
-		case turn.Typing:
-			if d.lastThread == th.ID {
-				d.snd.Typing(th.ChatID, th.MessageThreadID)
-			}
 		case turn.MacNotice:
 			d.closeDraft(th.ID)
 			d.showMacNotice(th, a.HTML)

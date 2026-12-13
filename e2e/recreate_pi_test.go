@@ -61,7 +61,6 @@ func TestRecreatePiResumesExactConversationInSameTopic(t *testing.T) {
 	cfg.Rex.CLI = rexBin
 	cfg.Rex.ScanInterval = config.Duration{Duration: 250 * time.Millisecond}
 	cfg.Display.ProgressDelay = config.Duration{Duration: 200 * time.Millisecond}
-	cfg.Display.ProgressEditInterval = config.Duration{Duration: 200 * time.Millisecond}
 	cfg.InputSettings.JoinWindow = config.Duration{Duration: 100 * time.Millisecond}
 	cfg.InputSettings.JoinWindowLong = config.Duration{Duration: 200 * time.Millisecond}
 	cfg.InputSettings.BusyAfterTyping = config.Duration{Duration: 250 * time.Millisecond}

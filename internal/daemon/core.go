@@ -205,11 +205,6 @@ type daemon struct {
 	answering  sync.Map      // alert ids whose answer is being sent
 	alertEdits sync.Map      // alert id -> *sync.Mutex, see alertLock
 	polled     *atomic.Int64 // when a getUpdates call last finished, unix ns
-	// below holds the topics where a message came below the progress
-	// message from outside the turn (any goroutine); tick hands them to
-	// the trackers (core).
-	belowMu sync.Mutex
-	below   map[int64]bool
 	// promptChecks are the sessions whose transcript went on while their
 	// pane may be blocked, by when to read the screen (checkPromptGone).
 	promptChecks map[int64]time.Time
@@ -311,7 +306,6 @@ func newDaemon(cfg config.Config, home string, log *slog.Logger, now func() time
 		polled:          &atomic.Int64{}, // Run shares its own with the sender
 		kb:              &keyboardSource{},
 		logins:          &miniLogins{},
-		below:           map[int64]bool{},
 		promptChecks:    map[int64]time.Time{},
 		promptReads:     map[int64]int{},
 		blockedSince:    map[int64]time.Time{},
@@ -589,14 +583,6 @@ func (d *daemon) handle(ev any) {
 // messages, the scan, tailers waiting to stop, and housekeeping.
 func (d *daemon) tick() {
 	now := d.now()
-	d.belowMu.Lock()
-	for tid := range d.below {
-		if tr := d.trackers[tid]; tr != nil {
-			tr.MessageBelow()
-		}
-		delete(d.below, tid)
-	}
-	d.belowMu.Unlock()
 	for tid, tr := range d.trackers {
 		th, err := d.st.Thread(d.ctx, tid)
 		if err != nil || th.Status == store.ThreadClosed {
@@ -777,25 +763,11 @@ func (d *daemon) nextN(key string) int64 {
 	return n
 }
 
-// markBelow notes that a message goes below the topic's progress message, so
-// the progress message moves down (any goroutine).
-func (d *daemon) markBelow(threadID int64) {
-	if threadID == 0 {
-		return
-	}
-	d.belowMu.Lock()
-	d.below[threadID] = true
-	d.belowMu.Unlock()
-}
-
 // enqueue puts an item in the outbox and wakes the sender. It reports whether
 // the row is durable.
 func (d *daemon) enqueue(it store.OutboxItem) bool {
 	if len(it.Parts) == 0 && !it.Skip {
 		return false
-	}
-	if !it.Skip {
-		d.markBelow(it.ThreadID)
 	}
 	if _, _, err := d.st.Enqueue(d.ctx, it); err != nil {
 		d.log.Warn("enqueue", "thread", it.ThreadID, "kind", it.Kind, "err", err)
@@ -846,7 +818,7 @@ func (d *daemon) sendMsgKeys(chatID, threadID int64, html string, markup *telegr
 		return err
 	})
 	if err != nil && d.ctx.Err() == nil {
-		d.log.Warn("send message", "chat", chatID, "thread", threadID, "err", err)
+		d.log.Warn("send message", "result", telegram.Classify(err).String())
 	}
 	return msg, err
 }
@@ -858,7 +830,7 @@ func (d *daemon) answerCallback(id, text string, alert bool) {
 			return tg.AnswerCallbackQuery(ctx, id, text, alert)
 		})
 		if err != nil && d.ctx.Err() == nil {
-			d.log.Debug("answer callback", "err", err)
+			d.log.Debug("answer callback", "result", telegram.Classify(err).String())
 		}
 	})
 }

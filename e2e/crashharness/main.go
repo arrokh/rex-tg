@@ -38,7 +38,6 @@ func main() {
 	cfg.Rex.CLI = *bin
 	cfg.Rex.ScanInterval = d(200 * time.Millisecond)
 	cfg.Display.ProgressDelay = d(150 * time.Millisecond)
-	cfg.Display.ProgressEditInterval = d(100 * time.Millisecond)
 	cfg.InputSettings.JoinWindow = d(50 * time.Millisecond)
 	cfg.InputSettings.JoinWindowLong = d(100 * time.Millisecond)
 	cfg.InputSettings.BusyAfterTyping = d(400 * time.Millisecond)

@@ -334,9 +334,8 @@ Pure. One `Tracker` per topic. Times come from the caller.
 type State string // "idle", "working", "done", "blocked", "error"
 type Settings struct{ Mode, Verbose string; Reasoning, ShowMacPrompts, MacNotice bool } // Mode: progress|block|final; Verbose: off|on|full
 type Config struct {
-	ProgressDelay, EditInterval, AnswerGrace, TypingInterval time.Duration // 2s, 2s, 5s, 5s standalone fallbacks; the daemon passes [display] values (progress_edit_interval defaults to 1m)
-	MaxRows, MaxSummaryRows, MaxRowRunes                     int           // 8, 30, 120
-	Redact                                                   func(string) string
+	ProgressDelay, AnswerGrace, StoppedGrace, SummaryAfter time.Duration // 2s, 5s, 2s; SummaryAfter is configured per display
+	Redact                                                  func(string) string
 }
 func New(cfg Config, s Settings) *Tracker
 func (t *Tracker) SetSettings(s Settings)
@@ -349,11 +348,11 @@ func (t *Tracker) Snapshot() Snapshot
 func Restore(cfg Config, s Settings, snap Snapshot) *Tracker
 ```
 
-Actions: `Post{Key, Kind, Markdown, HTML string; Silent bool}` (Kind: answer, block, tool, output, prompt, reasoning; HTML overrides Markdown when set), `ShowProgress{HTML}`, `EditProgress{HTML}`, `RepostProgress{HTML}`, `FinishProgress{HTML}`, `Typing{}`, and for the Mac hold (design 8.4a) `MacNotice{HTML}` (post the notice once, silently, then edit it), `MacBack{}` (stop editing it), and `HeldAnswer{Key, Markdown}` (keep it for `📄 Last answer`; do not post it).
+Actions: `Post{Key, Kind, Markdown, HTML string; Silent bool}` (Kind: answer, block, tool, output, prompt, reasoning; HTML overrides Markdown when set), `ShowProgress{HTML}`, `NormalizeProgress{HTML}` (one edit per recovery for an active rich message restored from an older version; a later restart may safely repeat it), `FinishProgress{HTML}`, `RemoveProgress{}`, and for the Mac hold (design 8.4a) `MacNotice{HTML}` (post the notice once, silently, then edit it), `MacBack{}` (stop editing it), and `HeldAnswer{Key, Markdown}` (keep it for `📄 Last answer`; do not post it).
 
 With `MacNotice` on, a prompt typed on the Mac (not an echo, not `Auto`) starts a hold. A turn that starts during a hold posts nothing and shows no typing or progress; its end updates the notice. An echo ends the hold, and the rest of its turn is shown. A turn that already shows progress, or that has an echo, is never held. The hold is part of the `Snapshot`.
 
-Behavior is design sections 4.4 and 8.1–8.5: the progress message appears after `ProgressDelay` without an answer, is edited at most every `EditInterval`, moves to the bottom when a `Post` lands below it, and ends as the summary line (D13). A final answer is posted at once. After a Telegram prompt delivered while a turn is already working, the first non-final assistant text is posted as a separate answer and removed from the progress headline; the tool progress continues in the same topic. On `idle` or `done` without an answer, the tracker waits `AnswerGrace`; then it posts the last unposted commentary as the answer, if there is one, and finishes the progress message. All dynamic text in HTML is escaped and passed through `Redact`.
+Behavior is design sections 4.4 and 8.1–8.5: after `ProgressDelay` without an answer, progress mode shows one static `⏳ Working…` message. It contains no agent text or tool details, is never edited or reposted during normal operation, and makes no Telegram typing-action calls. Recovery emits one `NormalizeProgress` action for an active rich message from an older version. The snapshot keeps the old `LastHTML` until the turn ends, so another restart may repeat this idempotent edit if needed. At turn end, a retained message becomes a short summary, or is deleted for a short answered turn under `SummaryAfter`. A final answer is posted at once. After a Telegram prompt delivered while a turn is already working, the first non-final assistant text is posted as a separate answer; the static progress remains unchanged. On `idle` or `done` without an answer, the tracker waits `AnswerGrace`; then it posts the last unposted commentary as the answer, if there is one, and finishes the progress message. The summary does not include agent text.
 
 ## internal/install and extensions
 
@@ -409,7 +408,14 @@ type Config struct {
 		PiArgv0, ClaudeArgv0, ClaudeExecGlob, CodexNames []string
 		Pi, Claude, Codex                                RuntimeInput
 	}
-	Display struct{ Mode string; Backfill, TurnImages int; ShowMacPrompts, MacNotice, ShowChanges bool; ProgressDelay, ProgressEditInterval Duration; QuickReplies []string }
+	Display struct {
+		Mode string
+		Backfill, TurnImages int
+		ShowMacPrompts, MacNotice, ShowChanges bool
+		ProgressDelay Duration
+		ProgressEditInterval Duration // accepted for compatibility; ignored
+		QuickReplies []string
+	}
 	MiniApp struct{ URL, Listen string; AnswerPreview int; Files, Changes bool } // URL empty disables Telegram Mini App; local Board is still loopback-only
 	Alerts  struct{ RemindAfter Duration; Reminders int } // 10m, 3; 0 turns reminders off
 	Input   struct{ QueueExpiry, JoinWindow, JoinWindowLong, BusyAfterTyping Duration; MaxUploadMB int }
@@ -509,7 +515,7 @@ type Options struct{ RatePerSecond float64; Burst int; Now func() time.Time; Log
 func New(st *store.Store, tg *telegram.Client, opt Options) *Sender
 func (s *Sender) Run(ctx context.Context) error // until ctx ends
 func (s *Sender) Wake()                         // new outbox rows exist
-func (s *Sender) Progress(threadID int64, op ProgressOp)  // ProgressOp{Kind: Show|Edit|Repost|Finish; HTML string}; latest pending edit per topic wins
+func (s *Sender) Progress(threadID int64, op ProgressOp)  // static progress uses Show, Finish, and Remove; legacy Edit/Repost remain supported
 func (s *Sender) React(chatID, messageID int64, emoji string)
 func (s *Sender) Typing(chatID, threadID int64)          // dropped when no budget is free
 func (s *Sender) Call(prio Priority, fn func(ctx context.Context, tg *telegram.Client) error) error // other calls (topics, alerts, callback answers), waits for the result
@@ -517,9 +523,9 @@ func (s *Sender) Events() <-chan Event // Event{Kind: ThreadGone|Blocked|Conflic
 func (s *Sender) Recover(ctx context.Context) error // at start: sending parts become unknown; unknown parts with a floor are checked
 ```
 
-Rules: outbox parts per design section 9.1 (claims with the floor, parse-error fallback to plain text, 429 waits, an unknown part is checked against the chat's message numbers and sent again only when they prove it never arrived, else a notice with key `notice:unknown:<outbox id>:<part>` or the check's note edited into it, row state from parts), documents through `SendDocument`, muted topics send answers silently, progress messages through the `progress` table (Show, Edit with "not modified" as success and "edit target gone" as a new Show, Repost as new then delete old, Finish as the last edit then the row is deleted; an unknown Show is never retried), edits and deletes retried with backoff, priorities answers > alerts > new progress > progress edits > typing.
+Rules: outbox parts per design section 9.1 (claims with the floor, parse-error fallback to plain text, 429 waits, an unknown part is checked against the chat's message numbers and sent again only when they prove it never arrived, else a notice with key `notice:unknown:<outbox id>:<part>` or the check's note edited into it, row state from parts), documents through `SendDocument`, muted topics send answers silently, progress messages through the `progress` table (static Show, Finish as the final summary edit, Remove for short turns; an unknown Show is never retried), edits and deletes retried with backoff. The sender retains legacy Edit and Repost operations, but the turn tracker does not produce them.
 
-Holds and the edit budget: a short 429 pauses the bucket for its `retry_after` (`pauseBucket`). A hold does not pause the bucket (`pauseFor`, `APIError.Held`). During a hold, a part of a topic waits in `partHold`, a job waits in its `notBefore`, and a progress operation waits in `requeue`, each until the hold ends (`execute`, `takeHeld`). `Call` fails a held draft or `answerCallbackQuery` at once, and `Typing` drops its action. A progress edit (`Edit`, not the first post or the finish) takes a token of the edit budget (`edits`, `editWait`, `editRate`, `editBurst` 3). After a 429 from Telegram, the budget runs at half rate for an hour (`slowAfter429`, `slowUntil`). The client's own refusals (`APIError.Local`) do not restart that hour.
+Holds and the edit budget: a short 429 pauses the bucket for its `retry_after` (`pauseBucket`). A hold does not pause the bucket (`pauseFor`, `APIError.Held`). During a hold, a part of a topic waits in `partHold`, a job waits in its `notBefore`, and a progress operation waits in `requeue`, each until the hold ends (`execute`, `takeHeld`). `Call` fails a held draft or `answerCallbackQuery` at once, and `Typing` drops its action. Legacy progress `Edit` operations take a token of the edit budget; static turn progress produces none, and the final summary edit is not counted. After a 429 from Telegram, the budget runs at half rate for an hour (`slowAfter429`, `slowUntil`). The client's own refusals (`APIError.Local`) do not restart that hour.
 
 ## Wave 3 packages
 

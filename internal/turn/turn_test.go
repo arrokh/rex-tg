@@ -82,16 +82,6 @@ func find[T turn.Action](t *testing.T, as []turn.Action) T {
 	return z
 }
 
-func without(as []turn.Action) []turn.Action {
-	var out []turn.Action
-	for _, a := range as {
-		if _, ok := a.(turn.Typing); !ok {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
 var progress = turn.Settings{Mode: "progress"}
 
 func TestQuickAnswerNoProgress(t *testing.T) {
@@ -105,7 +95,7 @@ func TestQuickAnswerNoProgress(t *testing.T) {
 	if p.Key != "a1" || p.Kind != "answer" || p.Markdown != "Hello" || p.Silent {
 		t.Errorf("post = %+v", p)
 	}
-	if got := x.tick(1.6); types(without(got)) != "" {
+	if got := x.tick(1.6); types(got) != "" {
 		t.Errorf("tick after answer: %s", types(got))
 	}
 	if got := x.tick(30); got != nil {
@@ -113,94 +103,42 @@ func TestQuickAnswerNoProgress(t *testing.T) {
 	}
 }
 
-func TestLongTurnProgressAndSummary(t *testing.T) {
+func TestWorkingProgressIsStatic(t *testing.T) {
 	x := newH(t, turn.Config{}, progress)
-	x.ev(prompt("p1", "fix it"), 0)
-	x.ev(call("c1", "t1", "Read", agents.ToolRead, "src/parser.go"), 0.5)
-	x.ev(result("r1", "t1", true, "x"), 0.6)
-	if got := without(x.tick(1.9)); len(got) != 0 {
+	x.ev(prompt("p1", "private task text"), 0)
+	x.ev(call("c1", "t1", "Read", agents.ToolRead, "private/file.go"), 0.5)
+	if got := x.tick(1.9); len(got) != 0 {
 		t.Fatalf("before delay: %s", types(got))
 	}
-	as := x.tick(2)
-	show := find[turn.ShowProgress](t, as)
-	golden(t, "show_first", show.HTML)
-
-	// Changes within the interval are coalesced.
-	x.ev(call("c2", "t2", "Grep", agents.ToolSearch, `"func parseLine"`), 2.2)
-	x.ev(result("r2", "t2", true, ""), 2.3)
-	x.ev(text("m1", agents.Commentary, "Running the parser tests to find the failure\nsecond line"), 2.4)
-	x.ev(call("c3", "t3", "Edit", agents.ToolEdit, "src/parser.go"), 2.5)
-	x.ev(result("r3", "t3", true, ""), 2.6)
-	x.ev(call("c4", "t4", "Bash", agents.ToolShell, "Run the parser tests"), 3.0)
-	if got := without(x.tick(3.9)); len(got) != 0 {
-		t.Fatalf("throttle: %s", types(got))
-	}
-	as = x.tick(4)
-	ed := find[turn.EditProgress](t, as)
-	golden(t, "edit_running", ed.HTML)
-	if got := without(x.tick(8)); len(got) != 0 {
-		t.Errorf("no change, no edit: %s", types(got))
+	show := find[turn.ShowProgress](t, x.tick(2)).HTML
+	if show != "⏳ Working…" {
+		t.Fatalf("progress = %q", show)
 	}
 
-	x.ev(result("r4", "t4", false, "boom"), 70)
-	as = x.ev(text("a1", agents.Final, "Done."), 72)
-	if types(as) != "Post,FinishProgress" {
-		t.Fatalf("got %s", types(as))
+	x.ev(text("m1", agents.Commentary, "private commentary"), 2.2)
+	x.ev(call("c2", "t2", "Bash", agents.ToolShell, "private command"), 2.3)
+	x.ev(result("r2", "t2", true, "private output"), 2.4)
+	for _, sec := range []float64{3, 60, 3600} {
+		if got := x.tick(sec); len(got) != 0 {
+			t.Fatalf("progress changed at %gs: %s", sec, types(got))
+		}
 	}
-	golden(t, "summary_failed", as[1].(turn.FinishProgress).HTML)
+
+	as := x.ev(text("a1", agents.Final, "Done."), 3601)
+	if types(as) != "Post,FinishProgress" || as[1].(turn.FinishProgress).HTML != "✅ Done" {
+		t.Fatalf("final output = %s", types(as))
+	}
 }
 
-func TestCollapseRowCapAndSummaryMore(t *testing.T) {
-	cfg := turn.Config{MaxRows: 3, MaxSummaryRows: 4}
-	x := newH(t, cfg, progress)
-	x.ev(prompt("p", "go"), 0)
-	for i := 0; i < 3; i++ {
-		id := fmt.Sprintf("r%d", i)
-		x.ev(call("k"+id, id, "Read", agents.ToolRead, fmt.Sprintf("f%d.go", i)), 0.1)
-	}
-	x.ev(result("o0", "r0", true, ""), 0.2)
-	x.ev(result("o1", "r1", true, ""), 0.2)
-	as := x.tick(2)
-	html := find[turn.ShowProgress](t, as).HTML
-	if !strings.Contains(html, "▸ 📖 Read ×3 · f2.go") {
-		t.Errorf("collapse running: %s", html)
-	}
-	x.ev(result("o2", "r2", false, ""), 2.1)
-	x.ev(call("kb", "b", "Bash", agents.ToolShell, ""), 2.2)
-	x.ev(call("kg", "g", "Grep", agents.ToolSearch, "x"), 2.3)
-	x.ev(call("kw", "w", "WebFetch", agents.ToolWeb, "u"), 2.3)
-	x.ev(call("ka", "a", "Task", agents.ToolSubagent, "sub"), 2.3)
-	x.ev(call("kp", "p", "Todo", agents.ToolPlan, "plan"), 2.3)
-	x.ev(call("kx", "x", "Mystery", agents.ToolOther, "?"), 2.3)
-	html = find[turn.EditProgress](t, x.tick(4.5)).HTML
-	golden(t, "row_cap", html)
-	as = x.ev(text("a", agents.Final, "ok"), 5)
-	if types(as) != "Post,FinishProgress" {
-		t.Fatalf("final output must be immediate: %s", types(as))
-	}
-	golden(t, "summary_more", as[1].(turn.FinishProgress).HTML)
-}
-
-func TestRepostAfterPost(t *testing.T) {
+func TestProgressDoesNotRepostAfterToolPosts(t *testing.T) {
 	x := newH(t, turn.Config{}, turn.Settings{Mode: "progress", Verbose: "on"})
 	x.ev(prompt("p", "go"), 0)
 	x.tick(2)
-	as := x.ev(call("c1", "t1", "Read", agents.ToolRead, "a.go"), 2.5)
-	if types(as) != "Post" {
-		t.Fatalf("got %s", types(as))
+	if got := x.ev(call("c1", "t1", "Read", agents.ToolRead, "a.go"), 2.5); types(got) != "Post" {
+		t.Fatalf("tool post = %s", types(got))
 	}
-	if got := without(x.tick(3)); len(got) != 0 {
-		t.Fatalf("throttled: %s", types(got))
-	}
-	as = x.tick(4)
-	find[turn.RepostProgress](t, as)
-	if got := without(x.tick(6.5)); len(got) != 0 {
-		t.Errorf("repost once: %s", types(got))
-	}
-	// the answer ends the turn: finish, no repost
-	as = x.ev(text("a", agents.Final, "x"), 7)
-	if types(as) != "Post,FinishProgress" {
-		t.Errorf("got %s", types(as))
+	if got := x.tick(3); len(got) != 0 {
+		t.Fatalf("tool post caused progress work: %s", types(got))
 	}
 }
 
@@ -226,7 +164,7 @@ func TestIdleGraceCommentaryBecomesAnswer(t *testing.T) {
 		t.Errorf("post = %+v", p)
 	}
 	fin := as[1].(turn.FinishProgress).HTML
-	if !strings.HasPrefix(fin, "✅ Done · 10s · 1 tool\n") {
+	if fin != "✅ Done" {
 		t.Errorf("summary: %q", fin)
 	}
 	golden(t, "summary_idle_commentary", fin)
@@ -243,7 +181,7 @@ func TestCommentaryBeforeToolIsNotAnswer(t *testing.T) {
 	if types(as) != "FinishProgress" {
 		t.Fatalf("got %s", types(as))
 	}
-	if !strings.HasPrefix(as[0].(turn.FinishProgress).HTML, "✅ Done · 3s · 1 tool") {
+	if as[0].(turn.FinishProgress).HTML != "✅ Done" {
 		t.Errorf("%q", as[0])
 	}
 }
@@ -255,8 +193,8 @@ func TestSteeredPromptCommentaryIsPostedOutsideProgress(t *testing.T) {
 	x.ev(text("m1", agents.Commentary, "Working through the task"), 0.6)
 	x.ev(call("c2", "t2", "Bash", agents.ToolShell, "run tests"), 1)
 	show := find[turn.ShowProgress](t, x.tick(2))
-	if !strings.Contains(show.HTML, "Working through the task") {
-		t.Fatalf("initial commentary should remain in progress: %q", show.HTML)
+	if show.HTML != "⏳ Working…" {
+		t.Fatalf("progress = %q", show.HTML)
 	}
 
 	// This prompt joins the running Telegram turn. Its first commentary is a
@@ -277,12 +215,8 @@ func TestSteeredPromptCommentaryIsPostedOutsideProgress(t *testing.T) {
 	}
 
 	x.ev(call("c3", "t3", "Edit", agents.ToolEdit, "a.go"), 2.6)
-	repost := find[turn.RepostProgress](t, x.tick(4))
-	if strings.Contains(repost.HTML, "Here is the answer") || strings.Contains(repost.HTML, "Working through the task") {
-		t.Fatalf("progress still contains a reply or stale commentary: %q", repost.HTML)
-	}
-	if !strings.Contains(repost.HTML, "Working…") {
-		t.Fatalf("progress should show work without a commentary headline: %q", repost.HTML)
+	if got := x.tick(4); len(got) != 0 {
+		t.Fatalf("tool activity edited the stable progress: %s", types(got))
 	}
 }
 
@@ -338,14 +272,14 @@ func TestLateFinalCorrectsSummary(t *testing.T) {
 	x.tick(2)
 	x.k.State(turn.StateIdle, at(10))
 	as := x.tick(15)
-	if got := as[0].(turn.FinishProgress).HTML; got != "⏹ Interrupted · 10s · 0 tools" {
+	if got := as[0].(turn.FinishProgress).HTML; got != "⏹ Interrupted" {
 		t.Fatalf("first summary %q", got)
 	}
 	as = x.ev(text("a", agents.Final, "Late answer"), 20)
 	if types(as) != "Post,FinishProgress" {
 		t.Fatalf("got %s", types(as))
 	}
-	if got := as[1].(turn.FinishProgress).HTML; got != "✅ Done · 10s · 0 tools" {
+	if got := as[1].(turn.FinishProgress).HTML; got != "✅ Done" {
 		t.Errorf("corrected %q", got)
 	}
 	// A new prompt starts a fresh turn; its final does not finish the old message.
@@ -377,45 +311,42 @@ func TestWorkingDuringGraceResumes(t *testing.T) {
 	x.k.State(turn.StateIdle, at(5))
 	x.k.State(turn.StateWorking, at(6))
 	// The turn goes on, but the timer alone does not edit progress.
-	if got := without(x.tick(12)); len(got) != 0 {
+	if got := x.tick(12); len(got) != 0 {
 		t.Errorf("got %s", types(got))
 	}
 }
 
-// TestTimerDoesNotEditProgressAlone: unchanged content does not generate
-// timer-only edits, even during a long tool run. Meaningful changes are still
-// coalesced to the configured interval, and the final summary is immediate.
-func TestTimerDoesNotEditProgressAlone(t *testing.T) {
-	x := newH(t, turn.Config{EditInterval: time.Minute}, progress)
+func TestAgentActivityDoesNotEditStaticProgress(t *testing.T) {
+	x := newH(t, turn.Config{}, progress)
 	x.ev(prompt("p", "go"), 0)
-	if got := types(without(x.tick(2))); got != "ShowProgress" {
-		t.Fatalf("show: got %s", got)
+	if got := find[turn.ShowProgress](t, x.tick(2)).HTML; got != "⏳ Working…" {
+		t.Fatalf("show: %q", got)
 	}
 	for _, s := range []float64{12, 216, 660} {
-		if got := without(x.tick(s)); len(got) != 0 {
+		if got := x.tick(s); len(got) != 0 {
 			t.Fatalf("timer-only tick %v: got %s", s, types(got))
 		}
 	}
 
 	x.ev(text("m", agents.Commentary, "meaningful update"), 700)
-	if got := types(without(x.tick(700))); got != "EditProgress" {
-		t.Fatalf("meaningful update: got %s", got)
+	x.ev(call("c", "t", "Bash", agents.ToolShell, "make test"), 700)
+	if got := x.tick(700); len(got) != 0 {
+		t.Fatalf("agent activity edited progress: %s", types(got))
 	}
-	// A final answer one second after the non-final edit is not held back.
 	as := x.ev(text("f", agents.Final, "done"), 701)
-	if types(as) != "Post,FinishProgress" {
-		t.Fatalf("final: got %s", types(as))
+	if types(as) != "Post,FinishProgress" || as[1].(turn.FinishProgress).HTML != "✅ Done" {
+		t.Fatalf("final: %s", types(as))
 	}
 }
 
-func TestTimerWaitsWhileBlocked(t *testing.T) {
+func TestBlockedTurnDoesNotEditStaticProgress(t *testing.T) {
 	x := newH(t, turn.Config{}, progress)
 	x.ev(prompt("p", "go"), 0)
 	x.tick(2)
 	x.k.State(turn.StateBlocked, at(3))
-	x.tick(5) // the edit to "Waiting for your answer"
+	x.tick(5) // the blocked status does not change the static message
 	for _, s := range []float64{20, 100, 400} {
-		if got := without(x.tick(s)); len(got) != 0 {
+		if got := x.tick(s); len(got) != 0 {
 			t.Fatalf("tick %v while blocked: got %s", s, types(got))
 		}
 	}
@@ -451,10 +382,8 @@ func TestBlockAndFinalModes(t *testing.T) {
 			}
 			x.ev(call("c", "t", "Read", agents.ToolRead, "a"), 2)
 			for _, s := range []float64{3, 10, 30} {
-				for _, a := range x.tick(s) {
-					if _, ok := a.(turn.Typing); !ok {
-						t.Errorf("unexpected %T", a)
-					}
+				if got := x.tick(s); len(got) != 0 {
+					t.Errorf("unexpected action in %s mode: %s", mode, types(got))
 				}
 			}
 			x.k.State(turn.StateIdle, at(40))
@@ -518,9 +447,9 @@ func TestReasoning(t *testing.T) {
 	if as := off.ev(th, 0); len(as) != 0 {
 		t.Errorf("off posted")
 	}
-	// thinking still starts a turn: typing shows
-	if types(off.tick(0)) != "Typing" {
-		t.Errorf("no typing")
+	// Thinking starts a turn, but no chat-action typing indicator is sent.
+	if !off.k.Running() || len(off.tick(0)) != 0 {
+		t.Errorf("turn not active or unexpected progress action")
 	}
 }
 
@@ -550,56 +479,41 @@ func TestAutoPromptStartsATurnUnseen(t *testing.T) {
 	if as := x.k.Event(e, false, at(0)); len(as) != 0 {
 		t.Fatalf("auto prompt posted: %+v", as)
 	}
-	if types(x.tick(0)) != "Typing" {
-		t.Errorf("auto prompt did not start a turn")
+	if !x.k.Running() || len(x.tick(0)) != 0 {
+		t.Errorf("auto prompt did not start a quiet turn")
 	}
 }
 
-func TestTypingCadence(t *testing.T) {
+func TestAgentTurnDoesNotEmitTypingActions(t *testing.T) {
 	x := newH(t, turn.Config{}, progress)
-	if got := x.tick(0); got != nil {
-		t.Fatalf("no turn: %s", types(got))
-	}
 	x.k.State(turn.StateWorking, at(0))
-	var times []float64
 	for s := 0.0; s <= 16; s += 1 {
 		for _, a := range x.tick(s) {
-			if _, ok := a.(turn.Typing); ok {
-				times = append(times, s)
+			if strings.Contains(fmt.Sprintf("%T", a), "Typing") {
+				t.Fatalf("agent turn emitted a typing action: %T", a)
 			}
 		}
 	}
-	if fmt.Sprint(times) != "[0 5 10 15]" {
-		t.Errorf("typing at %v", times)
-	}
-	x.k.State(turn.StateIdle, at(16))
-	if as := x.tick(18); types(as) != "" {
-		t.Errorf("typing must stop at idle: %s", types(as))
+	if got := types(x.tick(18)); got != "" {
+		t.Errorf("idle tick: %s", got)
 	}
 }
 
-func TestBlockedHeadline(t *testing.T) {
+func TestBlockedStateKeepsStaticProgress(t *testing.T) {
 	x := newH(t, turn.Config{}, progress)
 	x.ev(prompt("p", "go"), 0)
 	x.ev(text("m", agents.Commentary, "Running things"), 0.5)
 	x.tick(2)
 	x.k.State(turn.StateBlocked, at(3))
-	as := x.tick(5)
-	if types(as) != "EditProgress" {
-		t.Fatalf("got %s (typing must stop)", types(as))
+	if got := x.tick(5); len(got) != 0 {
+		t.Fatalf("blocked state changed static progress: %s", types(got))
 	}
-	html := as[0].(turn.EditProgress).HTML
-	golden(t, "blocked", html)
 	if got := x.tick(10); len(got) != 0 {
 		t.Errorf("blocked tick: %s", types(got))
 	}
 	x.ev(call("c", "t", "Read", agents.ToolRead, "a"), 11)
-	as = x.tick(13)
-	if types(as) != "Typing,EditProgress" {
-		t.Fatalf("after unblock: %s", types(as))
-	}
-	if strings.Contains(as[1].(turn.EditProgress).HTML, "Waiting") || !strings.Contains(strings.SplitN(as[1].(turn.EditProgress).HTML, "\n", 2)[0], " Running things") {
-		t.Errorf("%s", as[1])
+	if got := x.tick(13); len(got) != 0 {
+		t.Fatalf("unblocked state changed static progress: %s", types(got))
 	}
 }
 
@@ -610,7 +524,7 @@ func TestProgressGone(t *testing.T) {
 	x.k.ProgressGone()
 	as := x.tick(3)
 	find[turn.ShowProgress](t, as)
-	if got := without(x.tick(10)); len(got) != 0 {
+	if got := x.tick(10); len(got) != 0 {
 		t.Errorf("got %s", types(got))
 	}
 }
@@ -623,7 +537,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	x.ev(text("m", agents.Commentary, "Headline here"), 0.2)
 	x.ev(call("c1", "t1", "Read", agents.ToolRead, "a.go"), 0.5)
 	x.tick(2)
-	x.ev(call("c2", "t2", "Bash", agents.ToolShell, "go test"), 2.5) // posts, pending repost + dirty
+	x.ev(call("c2", "t2", "Bash", agents.ToolShell, "go test"), 2.5) // verbose tool output is a separate message
 
 	raw, err := json.Marshal(x.k.Snapshot())
 	if err != nil {
@@ -635,19 +549,36 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	}
 	y := turn.Restore(cfg, s, snap)
 
-	if got := without(y.Tick(at(3))); len(got) != 0 {
-		t.Errorf("throttle must survive: %s", types(got))
+	if got := y.Tick(at(3)); len(got) != 0 {
+		t.Errorf("restored static progress changed: %s", types(got))
 	}
 	a := x.tick(4.5)
 	b := y.Tick(at(4.5))
-	if fmt.Sprint(a) != fmt.Sprint(b) || types(b) != "RepostProgress" {
-		t.Errorf("restored differs:\n%v\n%v", a, b)
+	if len(a) != 0 || len(b) != 0 {
+		t.Errorf("tool progress must stay static:\n%v\n%v", a, b)
 	}
 	y.Event(result("r2", "t2", true, ""), false, at(5))
 	as := y.Event(text("a", agents.Final, "ok"), false, at(7))
 	fin := find[turn.FinishProgress](t, as).HTML
-	if !strings.HasPrefix(fin, "✅ Done · 7s · 2 tools") {
+	if fin != "✅ Done" {
 		t.Errorf("%q", fin)
+	}
+}
+
+func TestRestoreNormalizesLegacyProgressOncePerRecovery(t *testing.T) {
+	x := newH(t, turn.Config{}, progress)
+	x.ev(prompt("p", "go"), 0)
+	x.tick(2)
+	snap := x.k.Snapshot()
+	snap.LastHTML = "◓ Running… · ✅ 📖 Read · source.go"
+
+	y := turn.Restore(turn.Config{}, progress, snap)
+	actions := y.Tick(at(3))
+	if types(actions) != "NormalizeProgress" || find[turn.NormalizeProgress](t, actions).HTML != "⏳ Working…" {
+		t.Fatalf("legacy progress was not normalized: %v", actions)
+	}
+	if got := y.Tick(at(4)); len(got) != 0 {
+		t.Fatalf("legacy progress normalized more than once: %s", types(got))
 	}
 }
 
@@ -668,49 +599,22 @@ func TestEscapingAndRedact(t *testing.T) {
 	}
 	as := x.ev(text("e", agents.Error, "bad <sk-SECRET>"), 4)
 	fin := find[turn.FinishProgress](t, as).HTML
-	if !strings.HasPrefix(fin, "❌ Error: bad &lt;[redacted]&gt;") {
+	if fin != "❌ Error" {
 		t.Errorf("%s", fin)
 	}
 }
 
-func TestTruncationAndElapsed(t *testing.T) {
-	x := newH(t, turn.Config{MaxRowRunes: 20}, progress)
+func TestFinishIsImmediateAfterStaticProgress(t *testing.T) {
+	x := newH(t, turn.Config{}, progress)
 	x.ev(prompt("p", "go"), 0)
-	x.ev(text("m", agents.Commentary, strings.Repeat("é", 50)), 0)
-	x.ev(call("c", "t", "Read", agents.ToolRead, strings.Repeat("x", 100)), 0)
-	html := find[turn.ShowProgress](t, x.tick(2)).HTML
-	for _, l := range strings.Split(html, "\n")[:2] {
-		if n := len([]rune(l)); n > 20+len([]rune("⏳ ")) {
-			t.Errorf("line too long (%d): %s", n, l)
-		}
-	}
-	if !strings.Contains(html, "…") {
-		t.Errorf("no ellipsis: %s", html)
-	}
-	y := newH(t, turn.Config{}, progress)
-	y.ev(prompt("p", "go"), 0)
-	y.ev(call("c", "t", "Read", agents.ToolRead, "q"), 0)
-	for _, c := range []struct {
-		sec  float64
-		want string
-	}{{8, "⏱ 8s · 1 tool"}, {72, "⏱ 1m 12s · 1 tool"}, {3780, "⏱ 1h 3m · 1 tool"}} {
-		y.k.ProgressGone()
-		html := find[turn.ShowProgress](t, y.tick(c.sec)).HTML
-		if !strings.HasSuffix(html, c.want) {
-			t.Errorf("%s: want suffix %q", html, c.want)
-		}
-	}
-}
-
-func TestFinishIsImmediateAfterRecentProgressEdit(t *testing.T) {
-	x := newH(t, turn.Config{EditInterval: time.Minute}, progress)
-	x.ev(prompt("p", "go"), 0)
-	x.tick(2) // show
+	x.tick(2)
 	x.ev(call("c", "t", "Read", agents.ToolRead, "a"), 2.5)
-	find[turn.EditProgress](t, x.tick(62)) // non-final edit after the interval
+	if got := x.tick(62); len(got) != 0 {
+		t.Fatalf("tool activity changed progress: %s", types(got))
+	}
 	as := x.ev(text("a", agents.Final, "ans"), 63)
 	if types(as) != "Post,FinishProgress" || as[0].(turn.Post).Kind != "answer" ||
-		!strings.HasPrefix(as[1].(turn.FinishProgress).HTML, "✅ Done · 1m 3s · 1 tool") {
+		as[1].(turn.FinishProgress).HTML != "✅ Done" {
 		t.Fatalf("final output must be immediate: %s", types(as))
 	}
 	if got := x.tick(120); len(got) != 0 {
@@ -728,13 +632,13 @@ func TestFinishImmediateWhenLastEditOld(t *testing.T) {
 }
 
 func TestLateFinalCorrectionUpdatesSummaryImmediately(t *testing.T) {
-	x := newH(t, turn.Config{EditInterval: time.Minute}, progress)
+	x := newH(t, turn.Config{}, progress)
 	x.ev(prompt("p", "go"), 0)
 	x.tick(2)
 	x.k.State(turn.StateIdle, at(10))
 	x.tick(15) // interrupted summary at 15
 	as := x.ev(text("a", agents.Final, "late"), 16)
-	if types(as) != "Post,FinishProgress" || as[1].(turn.FinishProgress).HTML != "✅ Done · 10s · 0 tools" {
+	if types(as) != "Post,FinishProgress" || as[1].(turn.FinishProgress).HTML != "✅ Done" {
 		t.Errorf("late final should update summary immediately: %s", types(as))
 	}
 }
@@ -777,7 +681,7 @@ func TestSnapshotFlushesLegacyHeldFinishImmediately(t *testing.T) {
 	snap.FinishHeld = true // persisted by older versions that delayed summaries
 	y := turn.Restore(cfg, progress, snap)
 	as := y.Tick(at(3.5))
-	if types(as) != "FinishProgress" || !strings.HasPrefix(as[0].(turn.FinishProgress).HTML, "✅ Done · 3s") {
+	if types(as) != "FinishProgress" || as[0].(turn.FinishProgress).HTML != "✅ Done" {
 		t.Errorf("legacy held summary should flush immediately: %v", as)
 	}
 }
@@ -805,7 +709,7 @@ func TestStoppedTurnSummary(t *testing.T) {
 	if len(as) == 0 {
 		t.Fatal("no action after the stop")
 	}
-	if got := as[0].(turn.FinishProgress).HTML; got != "🔴 Stopped · 7s · 0 tools" {
+	if got := as[0].(turn.FinishProgress).HTML; got != "🔴 Stopped" {
 		t.Fatalf("summary %q", got)
 	}
 }
@@ -858,7 +762,7 @@ func TestTelegramMessageEndsTheMacHold(t *testing.T) {
 	x.ev(prompt("p1", "on the mac"), 0)
 	x.ev(text("a1", agents.Final, "ok"), 1)
 
-	// Typing a Telegram message reports "working" before its prompt line.
+	// Agent work starts before its prompt echo; no typing action is sent.
 	x.k.State(turn.StateWorking, at(10))
 	if got := x.tick(10); got != nil {
 		t.Errorf("held before the echo: %s", types(got))
@@ -868,8 +772,8 @@ func TestTelegramMessageEndsTheMacHold(t *testing.T) {
 		t.Fatalf("echo: %s, want MacBack", types(as))
 	}
 	got := x.ticks(11, 13)
-	if !strings.Contains(types(got), "Typing") || !strings.Contains(types(got), "ShowProgress") {
-		t.Errorf("Telegram turn not shown: %s", types(got))
+	if types(got) != "ShowProgress" || find[turn.ShowProgress](t, got).HTML != "⏳ Working…" {
+		t.Errorf("Telegram turn not shown quietly: %s", types(got))
 	}
 	as = x.ev(text("a2", agents.Final, "done"), 14)
 	if p := find[turn.Post](t, as); p.Kind != "answer" || p.Markdown != "done" {
@@ -1001,74 +905,22 @@ func TestStreaming(t *testing.T) {
 	}
 }
 
-// TestMessageBelowMovesTheProgressDown: a message from outside the turn
-// below the progress message moves it down at the next edit, but not while
-// the turn waits for an answer: then the alert stays the last message.
-func TestMessageBelowMovesTheProgressDown(t *testing.T) {
+func TestProgressStaysStaticAcrossAgentAndStateChanges(t *testing.T) {
 	x := newH(t, turn.Config{}, progress)
 	x.ev(prompt("p", "go"), 0)
-	x.tick(2) // shown
-	x.k.MessageBelow()
-	if got := types(without(x.tick(4))); got != "RepostProgress" {
-		t.Fatalf("after a message below: got %s", got)
+	if got := find[turn.ShowProgress](t, x.tick(2)).HTML; got != "⏳ Working…" {
+		t.Fatalf("show = %q", got)
 	}
-	x.k.State(turn.StateBlocked, at(5))
-	x.k.MessageBelow() // the alert
-	for _, s := range []float64{7, 9, 30} {
-		for _, a := range x.tick(s) {
-			if _, ok := a.(turn.RepostProgress); ok {
-				t.Fatalf("tick %v: the progress moved below the waiting alert", s)
-			}
-		}
+	x.k.State(turn.StateBlocked, at(3))
+	if got := x.tick(4); len(got) != 0 {
+		t.Fatalf("blocked state changed progress: %s", types(got))
 	}
-	x.k.State(turn.StateWorking, at(31))
-	if got := types(without(x.tick(33))); got != "RepostProgress" {
-		t.Fatalf("after the answer: got %s", got)
-	}
-}
-
-// Progress content changes turn the hourglass; elapsed time alone does not.
-func TestSpinnerTurnsOnlyWithMeaningfulEdits(t *testing.T) {
-	x := newH(t, turn.Config{}, progress)
-	x.ev(prompt("p", "go"), 0)
-	if show := find[turn.ShowProgress](t, x.tick(2)).HTML; !strings.HasPrefix(show, "⏳ Working…") {
-		t.Fatalf("show = %q", show)
-	}
-	if got := without(x.tick(4)); len(got) != 0 {
-		t.Fatalf("timer-only edit: %s", types(got))
-	}
-	x.ev(call("c1", "t1", "Read", agents.ToolRead, "a.go"), 5)
-	as := without(x.tick(5))
-	if types(as) != "EditProgress" || !strings.HasPrefix(as[0].(turn.EditProgress).HTML, "⌛ ") {
-		t.Fatalf("first meaningful edit: %+v", as)
-	}
-	x.ev(result("r1", "t1", true, ""), 8)
-	as = without(x.tick(8))
-	if types(as) != "EditProgress" || !strings.HasPrefix(as[0].(turn.EditProgress).HTML, "⏳ ") {
-		t.Fatalf("second meaningful edit: %+v", as)
-	}
-}
-
-func TestProgressDoesNotRefreshWithoutContentChanges(t *testing.T) {
-	x := newH(t, turn.Config{EditInterval: 3 * time.Second}, progress)
-	x.ev(prompt("p", "go"), 0)
-	x.tick(2)
-	for _, s := range []float64{5, 8, 3703} {
-		if got := without(x.tick(s)); len(got) != 0 {
-			t.Fatalf("unchanged progress at %vs: %s", s, types(got))
-		}
-	}
-}
-
-// The headline shows the commentary's first line as plain text, without the
-// Markdown marks that a message would render.
-func TestHeadlineDropsMarkdownMarks(t *testing.T) {
-	x := newH(t, turn.Config{}, progress)
-	x.ev(prompt("p", "go"), 0)
-	x.ev(text("m", agents.Commentary, "No report found for **Full Stack Engineer APAC** in `docs`\nmore"), 0.5)
-	html := find[turn.ShowProgress](t, x.tick(2)).HTML
-	if first := strings.SplitN(html, "\n", 2)[0]; first != "⏳ No report found for Full Stack Engineer APAC in docs" {
-		t.Errorf("headline = %q", first)
+	x.k.State(turn.StateWorking, at(5))
+	x.ev(text("m", agents.Commentary, "private commentary"), 5.1)
+	x.ev(call("c", "t", "Read", agents.ToolRead, "private/file.go"), 5.2)
+	x.ev(result("r", "t", true, "private output"), 5.3)
+	if got := x.tick(6); len(got) != 0 {
+		t.Fatalf("agent activity changed progress: %s", types(got))
 	}
 }
 
