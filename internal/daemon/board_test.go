@@ -105,4 +105,23 @@ func TestBoardEditsOnlyForChangesOrExplicitRefresh(t *testing.T) {
 	now = now.Add(time.Hour)
 	d.tickBoard(now)
 	check(4, "working · 1h")
+
+	// A single permanent rejection used to cause 120 calls in six
+	// minutes without another change, even with the age-free digest.
+	srv.FailNext("editMessageText", 1, 400, "Bad Request: can't parse entities", 0)
+	setState("idle")
+	for range 120 {
+		now = now.Add(d.timing.BoardEdit)
+		d.boardDirty()
+		d.tickBoard(now)
+		drain()
+	}
+	check(5, "working · 1h")
+	setState("working")
+	now = now.Add(d.timing.BoardEdit)
+	if err := d.st.SetThreadStatus(d.ctx, f.th.ID, store.ThreadLive); err != nil {
+		t.Fatal(err)
+	}
+	d.tickBoard(now)
+	check(6, "working · now")
 }

@@ -51,7 +51,10 @@ var botCommands = []telegram.BotCommand{
 // chats (found live: the menu showed old commands).
 func (d *daemon) setCommands(ctx context.Context, tg *telegram.Client) {
 	if err := tg.SetMyCommands(ctx, botCommands, nil); err != nil {
-		d.log.Warn("setMyCommands", "err", err)
+		d.log.Warn("setMyCommands", "result", telegram.Classify(err).String())
+		if telegram.IsRateLimited(err) {
+			return // optional menu: do not delay startup or try the second scope
+		}
 	}
 	if d.ownerChat == 0 {
 		return

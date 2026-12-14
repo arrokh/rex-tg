@@ -40,6 +40,9 @@ func (s *Sender) judge(err error, threadID int64) verdict {
 		s.netDown()
 		return vRetry
 	case telegram.ClassUnknownOutcome:
+		if telegram.IsRateLimited(err) {
+			s.pauseFor(err) // still vUnknown: a 429 with a success body
+		}
 	default:
 		s.netUp() // Telegram answered
 	}

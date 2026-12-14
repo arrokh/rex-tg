@@ -22,6 +22,13 @@ type APIError struct {
 }
 
 // Error implements error.
+// IsRateLimited reports a wait even when a conflicting success body
+// means the operation's outcome is unknown. Use Classify for delivery.
+func IsRateLimited(err error) bool {
+	var api *APIError
+	return errors.As(err, &api) && api.Code == 429
+}
+
 func (e *APIError) Error() string {
 	s := fmt.Sprintf("telegram %s: %d %s", e.Method, e.Code, e.Description)
 	if e.RetryAfter > 0 {
@@ -101,6 +108,10 @@ func Classify(err error) Class {
 	if errors.As(err, &ns) {
 		return ClassNotSent
 	}
+	var unknown *UnknownOutcomeError
+	if errors.As(err, &unknown) {
+		return ClassUnknownOutcome
+	}
 	var api *APIError
 	if !errors.As(err, &api) {
 		return ClassUnknownOutcome
@@ -108,6 +119,8 @@ func Classify(err error) Class {
 	d := strings.ToLower(api.Description)
 	has := func(s string) bool { return strings.Contains(d, s) }
 	switch {
+	case api.Code == 429:
+		return ClassRateLimited
 	case api.Code >= 500:
 		return ClassUnknownOutcome
 	case has("can't parse entities"):
@@ -120,8 +133,6 @@ func Classify(err error) Class {
 		return ClassDeleteTargetGone
 	case has("message thread not found"), has("topic_deleted"), has("topic_id_invalid"), has("topic_closed"), has("thread not found"):
 		return ClassThreadNotFound
-	case api.Code == 429:
-		return ClassRateLimited
 	case api.Code == 403:
 		return ClassBlocked
 	case api.Code == 409:

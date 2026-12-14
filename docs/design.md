@@ -733,10 +733,13 @@ The sender handles each topic's rows in `id` order, with one request in flight p
 All topics are in one private chat, so they share one budget. The [Telegram FAQ](https://core.telegram.org/bots/faq) says: "In a single chat, avoid sending more than one message per second." Edits count against the same limits.
 
 - One token bucket for the chat: 1 request per second, with bursts of up to 5. Both values are config settings. The bucket also honors 429 responses.
-- A 429 with a short wait (under 5 minutes) pauses the whole bucket for its `retry_after`. That is the chat's normal limit.
+- A short 429 on a chat write pauses the bucket for at least `retry_after`. After a short wait or a long hold, start with one request and refill at the configured rate. Do not spend burst credit from the wait.
+- Progress and reaction updates stop after six unsuccessful attempts with exponential backoff. This limit does not apply to durable answers. A hold does not spend attempts. If an alert edit ends in a 429, skip the extra edit to remove its buttons.
+- Automatic topic renames and live list edits recompute the latest value before retrying. One worker per topic combines pending name changes. Stop retrying a rejected value after a permanent error or six transient failures. A changed value can resume after the wait.
 - A 429 with a long wait (5 minutes or more) is a hold. rex-tg holds the whole chat for it. On 2026-11-14 Telegram asked rex-tg to wait about 95 minutes. sendMessage, sendRichMessage, and editMessageText then each answered 429 with the same time left (spike S1).
 - Telegram's documents do not say whether a wait covers one method or the whole chat. A Telegram developer wrote that `retry_after` is for one API call (spike S1). The same time left on three methods does not fit that. So rex-tg treats the wait as one for the whole chat.
 - During a hold, the client refuses every Bot API call except `getUpdates`, `getMe`, `getFile`, the command-menu calls, and the webhook calls, which post nothing. The refusal does not ask Telegram. So nothing that posts reaches Telegram during the hold. This is a precaution: no source shows that a request during a wait makes it longer.
+- Calls outside the chat hold respect a separate wait per method in memory. If the default command menu hits a 429, skip the second scope rather than delaying startup.
 - The hold is kept in the store (KV `telegram_hold`). A restart does not post during the wait.
 - Work that meets the hold waits for its end, without using its attempts. Typing, drafts, and answers to button presses fail at once.
 - The held messages go out when the wait ends. Some may come before the note below.

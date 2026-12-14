@@ -32,29 +32,31 @@ type Hold struct {
 // unheld are the methods that a hold lets through: they post nothing to the
 // chat.
 var unheld = map[string]bool{
-	"getUpdates": true, "getMe": true, "getFile": true,
+	"getUpdates": true, "getMe": true, "getFile": true, "downloadFile": true,
 	"setMyCommands": true, "getMyCommands": true, "deleteMyCommands": true,
 	"deleteWebhook": true, "getWebhookInfo": true,
 }
 
 type holds struct {
-	mu sync.Mutex
-	h  Hold
-	on func(Hold)
+	mu      sync.Mutex
+	h       Hold
+	on      func(Hold)
+	methods map[string]time.Time // separate retry_after for calls outside the chat budget
 }
 
 // held returns the refusal for a call during a hold, or nil.
 func (c *Client) held(method string) error {
-	if unheld[method] {
-		return nil
-	}
 	c.holds.mu.Lock()
 	defer c.holds.mu.Unlock()
-	left := c.holds.h.Until.Sub(c.now())
+	until := c.holds.h.Until
+	if unheld[method] {
+		until = c.holds.methods[method]
+	}
+	left := until.Sub(c.now())
 	if left <= 0 {
 		return nil
 	}
-	return &APIError{Method: method, Code: 429, Description: "Too Many Requests: waiting for Telegram's retry_after", RetryAfter: left, Held: true, Local: true}
+	return &APIError{Method: method, Code: 429, Description: "Too Many Requests: waiting for Telegram's retry_after", RetryAfter: left, Held: !unheld[method], Local: true}
 }
 
 // noteLimit logs a 429 from Telegram and, when the wait is long, holds the
@@ -69,7 +71,17 @@ func (c *Client) noteLimit(ctx context.Context, err error) {
 		h       Hold
 		changed bool
 	)
-	if api.RetryAfter >= HoldAfter && !unheld[api.Method] {
+	if unheld[api.Method] {
+		until := c.now().Add(max(time.Second, api.RetryAfter))
+		c.holds.mu.Lock()
+		if c.holds.methods == nil {
+			c.holds.methods = make(map[string]time.Time)
+		}
+		if until.After(c.holds.methods[api.Method]) {
+			c.holds.methods[api.Method] = until
+		}
+		c.holds.mu.Unlock()
+	} else if api.RetryAfter >= HoldAfter {
 		api.Held = true
 		now := c.now()
 		until := now.Add(api.RetryAfter)
@@ -105,11 +117,12 @@ func (c *Client) CurrentHold() (Hold, bool) {
 }
 
 // SetHold puts back a hold that an earlier run met, so that a restart does
-// not ask Telegram during the wait. A shorter or ended hold changes nothing.
+// not ask Telegram during the wait. Keep an expired deadline for paced
+// startup, but never shorten a newer hold. CurrentHold reports it inactive.
 func (c *Client) SetHold(h Hold) {
 	c.holds.mu.Lock()
 	defer c.holds.mu.Unlock()
-	if h.Until.After(c.holds.h.Until) && h.Until.After(c.now()) {
+	if h.Until.After(c.holds.h.Until) {
 		c.holds.h = h
 	}
 }

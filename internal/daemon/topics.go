@@ -144,7 +144,7 @@ func (d *daemon) onChanges(chs []registry.Change) {
 				name := "The agent"
 				if conv, err := d.st.Conversation(d.ctx, c.ConversationID); err == nil {
 					name = string(conv.Runtime)
-					d.rename(th, conv) // the 🔴 goes away
+					d.rename(th.ID) // the 🔴 goes away
 				}
 				d.notice(th.ID, fmt.Sprintf("live:%d:%d", th.ID, n), "🟢 "+format.Escape(name)+" is running again.")
 				d.dirty[th.ID] = true
@@ -205,7 +205,7 @@ func (d *daemon) attach(c registry.Change) {
 	d.tracker(th)
 	d.dirty[th.ID] = true
 	if c.Kind == registry.TakeOver {
-		d.rename(th, conv)
+		d.rename(th.ID)
 	}
 }
 
@@ -241,9 +241,7 @@ func (d *daemon) onRename(e evRename) {
 	if err != nil || th.Status == store.ThreadClosed {
 		return
 	}
-	if conv, err := d.st.Conversation(d.ctx, th.CurrentConversationID); err == nil {
-		d.rename(th, conv)
-	}
+	d.rename(th.ID)
 }
 
 // nameSyncInterval is how often topic names are compared with their pane and
@@ -261,63 +259,104 @@ func (d *daemon) syncNames() {
 		if th.CurrentConversationID == 0 {
 			continue
 		}
-		if conv, err := d.st.Conversation(d.ctx, th.CurrentConversationID); err == nil {
-			d.rename(th, conv)
-		}
+		d.rename(th.ID)
 	}
 }
 
-// rename gives a topic the name of its session and pane, when it changed.
-// The title may come from the transcript, so the work runs in a worker. The
-// new name is saved only once Telegram took it, so a rename that failed is
-// tried again at the next check (syncNames).
-func (d *daemon) rename(th store.Thread, conv store.Conversation) {
+// nameSync has one worker per topic. Requests during an edit collapse
+// into one fresh read, including a possible change of conversation.
+type nameSync struct {
+	running, dirty bool     // under topicLockMu
+	retry          autoEdit // only the running worker accesses this
+}
+
+func (d *daemon) rename(id int64) {
+	d.topicLockMu.Lock()
+	if d.nameSyncs == nil {
+		d.nameSyncs = make(map[int64]*nameSync)
+	}
+	s := d.nameSyncs[id]
+	if s == nil {
+		s = &nameSync{}
+		d.nameSyncs[id] = s
+	}
+	if s.running {
+		s.dirty = true
+		d.topicLockMu.Unlock()
+		return
+	}
+	s.running = true
+	d.topicLockMu.Unlock()
+
 	d.spawn(func() {
-		unlock := d.lockTopic(th.ID)
-		defer unlock()
-		// Another rename may have run since the caller read th: work from
-		// the stored state, so an older rename cannot undo a newer one.
-		if fresh, err := d.st.Thread(d.ctx, th.ID); err == nil {
-			th = fresh
-		}
-		if th.Status == store.ThreadClosed {
-			return
-		}
-		var name string
-		if th.Status == store.ThreadOffline {
-			// The session left its pane, so the pane's name is not known any
-			// more: keep the name and mark it.
-			old := strings.TrimPrefix(th.Name, offlineMark)
-			if t := tidyName(old, folderBase(conv.CWD)); t != "" {
-				old = shortName(t, maxTopicName) // a name from before tidyName
+		for {
+			d.syncTopicName(id, &s.retry)
+			d.topicLockMu.Lock()
+			if !s.dirty || d.ctx.Err() != nil {
+				s.running = false
+				if s.retry.key == "" || d.ctx.Err() != nil {
+					delete(d.nameSyncs, id)
+				}
+				d.topicLockMu.Unlock()
+				return
 			}
-			name = statusName(th, old)
-		} else {
-			name = d.desiredName(th, conv)
-		}
-		if name == th.Name {
-			d.syncTab(th, conv) // the tab may differ although the topic does not
-			return
-		}
-		err := d.editTopicFor(th, name, "topic_name_sync")
-		switch c := telegram.Classify(err); c {
-		case telegram.ClassNone, telegram.ClassNotModified:
-			if err := d.st.SetThreadName(d.ctx, th.ID, name); err != nil {
-				d.log.Warn("rename topic", "err", err)
-			}
-			// The evidence of a rename: Telegram sends the bot no notice of
-			// its own renames in a private chat (seen live). "not_modified":
-			// Telegram says the topic has the name already.
-			d.log.Info("topic renamed", "thread", th.ID, "telegram", c.String())
-			d.syncTab(th, conv)
-		case telegram.ClassThreadNotFound:
-			d.emit(evSender{sender.Event{Kind: sender.ThreadGone, ThreadID: th.ID}}) // the user deleted it
-		default:
-			if d.ctx.Err() == nil {
-				d.log.Warn("editForumTopic", "result", c.String())
-			}
+			s.dirty = false
+			d.topicLockMu.Unlock()
 		}
 	})
+}
+
+func (d *daemon) syncTopicName(id int64, retry *autoEdit) {
+	unlock := d.lockTopic(id)
+	defer unlock()
+	th, err := d.st.Thread(d.ctx, id)
+	if err != nil || th.Status == store.ThreadClosed || th.CurrentConversationID == 0 {
+		*retry = autoEdit{}
+		return
+	}
+	conv, err := d.st.Conversation(d.ctx, th.CurrentConversationID)
+	if err != nil {
+		return
+	}
+	var name string
+	if th.Status == store.ThreadOffline {
+		// The session left its pane, so the pane's name is not known any
+		// more: keep the name and mark it.
+		old := strings.TrimPrefix(th.Name, offlineMark)
+		if t := tidyName(old, folderBase(conv.CWD)); t != "" {
+			old = shortName(t, maxTopicName) // a name from before tidyName
+		}
+		name = statusName(th, old)
+	} else {
+		name = d.desiredName(th, conv)
+	}
+	if name == th.Name {
+		d.syncTab(th, conv) // the tab may differ although the topic does not
+		return
+	}
+	if !retry.ready(name, d.now()) {
+		return
+	}
+	err = d.editTopicFor(th, name, "topic_name_sync")
+	switch c := telegram.Classify(err); c {
+	case telegram.ClassNone, telegram.ClassNotModified:
+		*retry = autoEdit{}
+		if err := d.st.SetThreadName(d.ctx, th.ID, name); err != nil {
+			d.log.Warn("rename topic", "err", err)
+		}
+		// The evidence of a rename: Telegram sends the bot no notice of
+		// its own renames in a private chat (seen live). "not_modified":
+		// Telegram says the topic has the name already.
+		d.log.Info("topic renamed", "thread", th.ID, "telegram", c.String())
+		d.syncTab(th, conv)
+	case telegram.ClassThreadNotFound:
+		d.emit(evSender{sender.Event{Kind: sender.ThreadGone, ThreadID: th.ID}}) // the user deleted it
+	default:
+		retry.failed(name, err, d.now())
+		if d.ctx.Err() == nil {
+			d.log.Warn("editForumTopic", "result", c.String())
+		}
+	}
 }
 
 // tabSessionTTL is how long syncTab reuses the list of Rex sessions: one
@@ -736,7 +775,7 @@ func (d *daemon) openTopic(paneID, replyThread int64, source string, answer func
 			switch d.checkTopicFor(th, "topic_open_existing_check") {
 			case topicCheckPresent:
 				if name != th.Name {
-					d.rename(th, conv)
+					d.rename(th.ID)
 				}
 				answer("", false)
 				d.say(chat, replyThread, "↗ "+format.Escape(noAutoLink(name)), linkMarkup("Open topic", d.topicLink(th.MessageThreadID)))
@@ -1043,7 +1082,7 @@ func (d *daemon) onTopicCreated(e evTopicCreated) {
 	if err := d.startTailer(conv, th.ID, registry.TailStart{AtEnd: true, Backfill: true}); err != nil {
 		d.log.Warn("start tailer", "thread", th.ID, "err", err)
 	}
-	d.rename(th, conv) // the tab takes the topic's name
+	d.rename(th.ID) // the tab takes the topic's name
 }
 
 // introCard is the first message of a topic (design section 8.7).

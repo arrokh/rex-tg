@@ -519,12 +519,17 @@ func (s *Sender) Wake()                         // new outbox rows exist
 func (s *Sender) Progress(threadID int64, op ProgressOp)  // static progress uses Show, Finish, and Remove; legacy Edit/Repost remain supported
 func (s *Sender) React(chatID, messageID int64, emoji string)
 func (s *Sender) Typing(chatID, threadID int64)          // dropped when no budget is free
+func (s *Sender) TryEdit(fn func(context.Context, *telegram.Client) error) error // one budgeted attempt; caller owns retry
 func (s *Sender) Call(prio Priority, fn func(ctx context.Context, tg *telegram.Client) error) error // other calls (topics, alerts, callback answers), waits for the result
 func (s *Sender) Events() <-chan Event // Event{Kind: ThreadGone|Blocked|Conflict|PartUnknown; ThreadID, OutboxID int64; Part int}
 func (s *Sender) Recover(ctx context.Context) error // at start: sending parts become unknown; unknown parts with a floor are checked
 ```
 
 Rules: outbox parts per design section 9.1 (claims with the floor, parse-error fallback to plain text, 429 waits, an unknown part is checked against the chat's message numbers and sent again only when they prove it never arrived, else a notice with key `notice:unknown:<outbox id>:<part>` or the check's note edited into it, row state from parts), documents through `SendDocument`, muted topics send answers silently, progress messages through the `progress` table (static Show, Finish as the final summary edit, Remove for short turns; an unknown Show is never retried), edits and deletes retried with backoff. The sender retains legacy Edit and Repost operations, but the turn tracker does not produce them.
+
+Automatic board and name edits use `TryEdit`. Each target tracks its last rejected digest or name in memory. A permanent rejection stops that value. A temporary failure backs off from 5 seconds, doubling between attempts, up to six attempts per value. A new value still respects the wait. One worker per topic reads the current binding and merges concurrent sync requests. Progress and reactions use up to six attempts with exponential backoff. A long hold costs no attempts. These limits never release or abandon an outbox answer.
+
+After a short chat pause or a hold, the first request gets at most one token. This includes a stored hold that expired while the daemon was down. A 429 with a success body still imposes the wait, but delivery stays unknown. The bucket then refills normally. Calls outside the chat hold have separate in-memory waits per method, including file downloads. A 429 uses the longer of the Bot API delay and the HTTP `Retry-After` header.
 
 Holds and the edit budget: a short 429 pauses the bucket for its `retry_after` (`pauseBucket`). A hold does not pause the bucket (`pauseFor`, `APIError.Held`). During a hold, a part of a topic waits in `partHold`, a job waits in its `notBefore`, and a progress operation waits in `requeue`, each until the hold ends (`execute`, `takeHeld`). `Call` fails a held draft or `answerCallbackQuery` at once, and `Typing` drops its action. Legacy progress `Edit` operations take a token of the edit budget; static turn progress produces none, and the final summary edit is not counted. After a 429 from Telegram, the budget runs at half rate for an hour (`slowAfter429`, `slowUntil`). The client's own refusals (`APIError.Local`) do not restart that hour.
 

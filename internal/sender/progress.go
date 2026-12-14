@@ -154,6 +154,10 @@ func (p *progRun) retry(delay time.Duration) { p.s.requeue(p.th.ID, p.op, delay)
 // backoffOrDrop retries an idempotent request later; it reports false when the
 // attempts ran out.
 func (p *progRun) backoffOrDrop() bool {
+	if h := p.s.takeHeld(); h > 0 {
+		p.retry(h)
+		return true
+	}
 	p.op.attempts++
 	if p.op.attempts >= maxAttempts {
 		p.s.log.Warn("progress: giving up", "thread", p.th.ID, "kind", p.op.kind)
@@ -244,7 +248,7 @@ func (p *progRun) post(html string, keepOld int64) {
 				p.drop()
 			}
 		}
-		p.retry(0)
+		p.backoffOrDrop()
 	case vBlocked:
 		if keepOld == 0 {
 			p.drop()
@@ -277,9 +281,7 @@ func (p *progRun) edit() {
 		p.drop()
 		p.has = false
 		p.post(p.op.html, 0)
-	case vRetry:
-		p.retry(0)
-	case vUnknown:
+	case vRetry, vUnknown:
 		p.backoffOrDrop()
 	case vGone:
 		p.drop()
@@ -334,9 +336,7 @@ func (p *progRun) finish() {
 		p.row.TurnKey = finishedTurnKey
 		p.save(p.row)
 		p.s.setFinished(p.th.ID, true)
-	case vRetry:
-		p.retry(0)
-	case vUnknown:
+	case vRetry, vUnknown:
 		if !p.backoffOrDrop() {
 			p.drop()
 		}
@@ -368,9 +368,10 @@ func (s *Sender) deleteMessage(th store.Thread, messageID int64) {
 			return jobResult{}
 		}
 		switch s.judge(s.tg.DeleteMessage(ctx, th.ChatID, messageID), th.ID) {
-		case vRetry:
-			return jobResult{retry: true}
-		case vUnknown:
+		case vRetry, vUnknown:
+			if h := s.takeHeld(); h > 0 {
+				return jobResult{retry: true, delay: h}
+			}
 			if j.attempts++; j.attempts < maxAttempts {
 				return jobResult{retry: true, delay: backoff(j.attempts - 1)}
 			}

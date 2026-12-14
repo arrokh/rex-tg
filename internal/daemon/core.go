@@ -169,6 +169,7 @@ type daemon struct {
 	tabSessionsAt  time.Time
 	topicLockMu    sync.Mutex
 	topicLocks     map[int64]*sync.Mutex
+	nameSyncs      map[int64]*nameSync
 	recreateMu     sync.Mutex // serializes durable /recreate operation records
 	paneInputLocks sync.Map   // stable Rex block ID -> *sync.Mutex; serializes pane input with /recreate
 	cfg            config.Config
