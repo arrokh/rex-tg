@@ -407,7 +407,9 @@ func (d *daemon) finishAlert(chatID, messageID, alertID int64, outcome string) {
 		})
 		if err != nil && d.ctx.Err() == nil {
 			d.log.Debug("finish alert", "err", err)
-			d.removeButtons(chatID, messageID) // at least the buttons go
+			if !telegram.IsRateLimited(err) {
+				d.removeButtons(chatID, messageID) // at least the buttons go
+			}
 		}
 	})
 }

@@ -250,6 +250,36 @@ func TestParseErrorFallsBackToPlain(t *testing.T) {
 	}
 }
 
+func TestRestartAfterExpiredHoldPacesBacklog(t *testing.T) {
+	e := newEnv(t, sender.Options{})
+	th := e.topic(1)
+	e.enqueue(th, "first", store.FormatPlain, "first")
+	last := e.enqueue(th, "second", store.FormatPlain, "second")
+	tg := e.srv.Client(telegram.WithClock(e.clk.Now))
+	tg.SetHold(telegram.Hold{Until: t0.Add(-time.Minute)})
+	if _, active := tg.CurrentHold(); active {
+		t.Fatal("expired hold must not block delivery")
+	}
+	e.s = sender.New(e.st, tg, sender.Options{Now: e.clk.Now, Sleep: e.clk.Sleep})
+	e.start()
+	e.waitState(last, store.OutboxSent)
+	if elapsed := e.clk.Now().Sub(t0); elapsed != time.Second {
+		t.Fatalf("two queued answers after expired hold took %v, want 1s", elapsed)
+	}
+}
+
+func TestShortLimitsDoNotExhaustAnswer(t *testing.T) {
+	e := newEnv(t, sender.Options{})
+	th := e.topic(1)
+	id := e.enqueue(th, "answer", store.FormatPlain, "once")
+	e.srv.FailNext("sendMessage", 7, 429, "wait", 2)
+	e.start()
+	e.waitState(id, store.OutboxSent)
+	if got := len(e.visible()); got != 1 || len(e.srv.Calls("sendMessage")) != 8 || e.clk.Now().Sub(t0) < 14*time.Second {
+		t.Fatalf("visible=%d attempts=%d elapsed=%v", got, len(e.srv.Calls("sendMessage")), e.clk.Now().Sub(t0))
+	}
+}
+
 func TestRateLimitWaitsAndRetriesOnce(t *testing.T) {
 	e := newEnv(t, sender.Options{})
 	th := e.topic(1)
@@ -329,8 +359,8 @@ func TestLongRateLimitHoldsTheChat(t *testing.T) {
 	if n, m := len(e.srv.Calls("sendRichMessage")), len(e.srv.Calls("sendMessage")); n != 2 || m != 2 {
 		t.Errorf("sendRichMessage, sendMessage calls = %d, %d; want 2, 2", n, m)
 	}
-	if waited := e.clk.Now().Sub(start); waited < time.Hour-time.Minute {
-		t.Errorf("sent after %v, want the hour of the hold", waited)
+	if waited := e.clk.Now().Sub(start); waited < time.Hour+2*time.Second {
+		t.Errorf("sent after %v, want the hold plus two refill intervals", waited)
 	}
 	var texts []string
 	for _, m := range e.visible() {

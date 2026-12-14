@@ -309,6 +309,13 @@ func (c *Client) attempt(ctx context.Context, hc *http.Client, method string, ti
 	if resp.StatusCode >= 500 {
 		return c.unknown(method, "HTTP %d", resp.StatusCode)
 	}
+	if resp.StatusCode == http.StatusTooManyRequests && jsonErr == nil && env.OK {
+		// A conflicting success body is not proof that a send failed.
+		return &UnknownOutcomeError{Method: method, Err: c.rateLimit(method, resp, env)}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests || (jsonErr == nil && !env.OK && env.ErrorCode == 429) {
+		return c.rateLimit(method, resp, env)
+	}
 	if jsonErr == nil && !env.OK {
 		code := env.ErrorCode
 		if code == 0 {
@@ -336,6 +343,19 @@ func (c *Client) attempt(ctx context.Context, hc *http.Client, method string, ti
 		}
 	}
 	return nil
+}
+
+// Bot API errors normally carry parameters.retry_after. A file server or
+// proxy may instead use an HTTP Retry-After header. Honor the longer wait.
+func (c *Client) rateLimit(method string, resp *http.Response, env envelope) *APIError {
+	wait := time.Duration(env.Parameters.RetryAfter * float64(time.Second))
+	header := resp.Header.Get("Retry-After")
+	if seconds, err := strconv.ParseUint(header, 10, 32); err == nil {
+		wait = max(wait, time.Duration(seconds)*time.Second)
+	} else if until, err := http.ParseTime(header); err == nil {
+		wait = max(wait, until.Sub(c.now()))
+	}
+	return &APIError{Method: method, Code: 429, Description: c.scrub(env.Description), RetryAfter: wait}
 }
 
 func (c *Client) callJSON(ctx context.Context, method string, timeout time.Duration, params any, out any) error {
@@ -679,6 +699,9 @@ func (c *Client) GetFile(ctx context.Context, fileID string) (File, error) {
 // copy of at most maxBytes. maxBytes <= 0 means no limit.
 func (c *Client) DownloadFile(ctx context.Context, filePath string, w io.Writer, maxBytes int64) error {
 	const method = "downloadFile"
+	if err := c.held(method); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.downloadTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/file/bot"+c.token+"/"+strings.TrimLeft(filePath, "/"), nil)
@@ -695,6 +718,13 @@ func (c *Client) DownloadFile(ctx context.Context, filePath string, w io.Writer,
 		return c.wrapErr(method, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		var env envelope
+		_ = json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes)).Decode(&env)
+		err := c.rateLimit(method, resp, env)
+		c.noteLimit(ctx, err)
+		return err
+	}
 	if resp.StatusCode >= 500 {
 		return c.unknown(method, "HTTP %d", resp.StatusCode)
 	}

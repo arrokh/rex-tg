@@ -302,6 +302,16 @@ func (s *Sender) addJob(j *job) error {
 // prio, and returns fn's error. A 429 answer pauses the budget and runs fn
 // again. Use it for topics, alerts, and callback answers.
 func (s *Sender) Call(prio Priority, fn func(ctx context.Context, tg *telegram.Client) error) error {
+	return s.call(prio, fn, true)
+}
+
+// TryEdit spends one request from the same budget as Call. The caller owns
+// retries so a later attempt can recompute the current board or topic name.
+func (s *Sender) TryEdit(fn func(context.Context, *telegram.Client) error) error {
+	return s.call(PriorityEdit, fn, false)
+}
+
+func (s *Sender) call(prio Priority, fn func(context.Context, *telegram.Client) error, retry bool) error {
 	j := &job{prio: prio, done: make(chan error, 1)}
 	j.run = func(ctx context.Context, j *job) jobResult {
 		if err := s.token(ctx); err != nil {
@@ -311,15 +321,27 @@ func (s *Sender) Call(prio Priority, fn func(ctx context.Context, tg *telegram.C
 		switch telegram.Classify(err) {
 		case telegram.ClassNone:
 			s.netUp()
+		case telegram.ClassUnknownOutcome:
+			if telegram.IsRateLimited(err) {
+				s.pauseFor(err) // honor the wait without replaying fn
+			}
 		case telegram.ClassRateLimited:
+			// Pairing updates the optional command menu outside the chat
+			// limit. The client enforces that method's own cooldown.
+			var api *telegram.APIError
+			if errors.As(err, &api) && api.Method == "setMyCommands" {
+				return jobResult{err: err}
+			}
 			s.pauseFor(err)
+			if !retry {
+				s.takeHeld()
+				return jobResult{err: err}
+			}
 			if heldErr(err) {
 				// Typing, a draft, or the answer to a button press is worth
 				// nothing an hour later (Telegram drops a button's answer
 				// after seconds). Other work waits for the end of the hold
 				// (execute), without using its attempts.
-				var api *telegram.APIError
-				errors.As(err, &api)
 				if j.prio >= PriorityTyping || api.Method == "answerCallbackQuery" {
 					s.takeHeld()
 					return jobResult{err: err}
@@ -327,11 +349,11 @@ func (s *Sender) Call(prio Priority, fn func(ctx context.Context, tg *telegram.C
 				return jobResult{retry: true}
 			}
 			if j.attempts++; j.attempts < maxAttempts {
-				return jobResult{retry: true}
+				return jobResult{retry: true, delay: backoff(j.attempts - 1)}
 			}
 		case telegram.ClassNotSent:
 			s.netDown()
-			if j.attempts++; j.attempts < maxAttempts {
+			if j.attempts++; retry && j.attempts < maxAttempts {
 				return jobResult{retry: true}
 			}
 		case telegram.ClassBlocked:
@@ -396,6 +418,7 @@ func (s *Sender) queueReaction(r store.PendingReaction) {
 		if errors.As(err, &apiErr) {
 			apiCode = apiErr.Code
 		}
+		retry := (v == vRetry || v == vUnknown) && (heldErr(err) || j.attempts+1 < maxAttempts)
 		s.log.Info(reactionTraceTag+" result",
 			"method", "setMessageReaction",
 			"emoji", r.Emoji,
@@ -403,14 +426,14 @@ func (s *Sender) queueReaction(r store.PendingReaction) {
 			"class", telegram.Classify(err).String(),
 			"api_code", apiCode,
 			"elapsed_ms", time.Since(started).Milliseconds(),
-			"retry", v == vRetry || v == vUnknown,
+			"retry", retry,
 		)
-		if v == vRetry {
-			return jobResult{retry: true}
-		}
-		if v == vUnknown {
-			// setMessageReaction is idempotent, so retrying after a lost
-			// answer can confirm the desired state without duplicating work.
+		if retry {
+			// Reactions are idempotent. A long hold defers the desired
+			// reaction without spending attempts.
+			if heldErr(err) {
+				return jobResult{retry: true}
+			}
 			j.attempts++
 			return jobResult{retry: true, delay: backoff(j.attempts - 1)}
 		}
@@ -473,6 +496,9 @@ func (s *Sender) Run(ctx context.Context) error {
 	s.mu.Lock()
 	s.blocked = false
 	s.stopped = false
+	// An expired persisted hold can still have a backlog at startup.
+	h, _ := s.tg.CurrentHold()
+	s.bucket.recoverAt(h.Until)
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -559,6 +585,7 @@ func (s *Sender) token(ctx context.Context) error {
 func (s *Sender) pauseBucket(d time.Duration) {
 	s.mu.Lock()
 	s.bucket.pause(s.now(), d)
+	s.bucket.recoverAt(s.bucket.pausedUntil)
 	s.mu.Unlock()
 }
 
@@ -578,8 +605,12 @@ func (s *Sender) pauseFor(err error) {
 		s.mu.Unlock()
 	}
 	if isAPI && api.Held {
+		// Use the client's deadline. Adding retry_after again after
+		// logging/persisting the hold would leave a burst window.
+		hold, _ := s.tg.CurrentHold()
 		s.mu.Lock()
 		s.held = max(s.held, api.RetryAfter)
+		s.bucket.recoverAt(hold.Until)
 		s.mu.Unlock()
 		return
 	}
@@ -852,6 +883,7 @@ func backoff(attempts int) time.Duration {
 type bucket struct {
 	rate, burst, tokens float64
 	last, pausedUntil   time.Time
+	restart             time.Time // first reservation after a wait cannot use saved burst credit
 }
 
 func newBucket(rate float64, burst int, now time.Time) bucket {
@@ -862,6 +894,10 @@ func (b *bucket) refill(now time.Time) {
 	if now.After(b.last) {
 		b.tokens = min(b.burst, b.tokens+now.Sub(b.last).Seconds()*b.rate)
 		b.last = now
+	}
+	if !b.restart.IsZero() && !now.Before(b.restart) {
+		// A pause must not grant extra credit at very low refill rates.
+		b.tokens, b.restart = min(1, b.tokens), time.Time{}
 	}
 }
 
@@ -891,5 +927,13 @@ func (b *bucket) reserve(now time.Time) time.Duration {
 func (b *bucket) pause(now time.Time, d time.Duration) {
 	if until := now.Add(d); until.After(b.pausedUntil) {
 		b.pausedUntil = until
+	}
+}
+
+// A chat hold still permits local refusals and unheld methods. Reset
+// burst credit on release without blocking that work during the hold.
+func (b *bucket) recoverAt(until time.Time) {
+	if until.After(b.restart) {
+		b.restart = until
 	}
 }

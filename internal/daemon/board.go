@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"rex-tg/internal/registry"
-	"rex-tg/internal/sender"
 	"rex-tg/internal/telegram"
 )
 
@@ -25,9 +24,10 @@ const boardKey = "agents_board"
 // board is the live /agents message (core).
 type board struct {
 	chat, msg int64
-	digest    string    // last confirmed content, excluding elapsed times
-	dirty     bool      // the agents may have changed
-	busy      bool      // a redraw is on its way
+	digest    string // last confirmed content, excluding elapsed times
+	dirty     bool   // the agents may have changed
+	busy      bool   // a redraw is on its way
+	retry     autoEdit
 	last      time.Time // the last redraw
 }
 
@@ -36,9 +36,9 @@ type board struct {
 type evBoard struct {
 	chat, msg int64
 	digest    string
-	redraw    bool // the end of a redraw, not a new board
-	gone      bool // the message was deleted
-	failed    bool // the edit failed: draw again at the next chance
+	redraw    bool  // the end of a redraw, not a new board
+	gone      bool  // the message was deleted
+	failed    error // failed edit of digest; never mark it as shown
 }
 
 // boardDigest includes button targets: a new session may have the same
@@ -103,14 +103,16 @@ func (d *daemon) onBoard(e evBoard) {
 			}
 			return
 		}
-		if e.failed {
-			b.dirty = true // spaced by Timing.BoardEdit; the sender backs off too
+		if e.failed != nil {
+			b.retry.failed(e.digest, e.failed, d.now())
+			b.dirty = b.retry.failures < maxAutoEdits || b.dirty
 			return
 		}
 		if b.digest == e.digest {
 			return
 		}
 		b.digest = e.digest
+		b.retry = autoEdit{}
 	} else {
 		// A change may have come between the drawing and now.
 		d.board = &board{chat: e.chat, msg: e.msg, digest: e.digest, last: d.now(), dirty: true}
@@ -124,7 +126,7 @@ func (d *daemon) onBoard(e evBoard) {
 // checks local state every Timing.BoardRefresh for changes without an event.
 func (d *daemon) tickBoard(now time.Time) {
 	b := d.boardOf()
-	if b == nil || b.busy {
+	if b == nil || b.busy || now.Before(b.retry.next) {
 		return
 	}
 	if now.Sub(b.last) >= d.timing.BoardRefresh {
@@ -134,7 +136,7 @@ func (d *daemon) tickBoard(now time.Time) {
 		return
 	}
 	b.dirty, b.busy, b.last = false, true, now
-	chat, msg, shown := b.chat, b.msg, b.digest
+	chat, msg, shown, retry := b.chat, b.msg, b.digest, b.retry
 	mac := d.macThreads()
 	d.spawn(func() {
 		res := evBoard{chat: chat, msg: msg, digest: shown, redraw: true}
@@ -144,11 +146,11 @@ func (d *daemon) tickBoard(now time.Time) {
 			return
 		}
 		digest := d.boardDigest(views, mac)
-		if digest == shown {
+		if digest == shown || !retry.ready(digest, now) {
 			return
 		}
 		text, markup := d.renderAgents(views, mac, d.now())
-		err = d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
+		err = d.snd.TryEdit(func(ctx context.Context, tg *telegram.Client) error {
 			_, err := tg.EditMessageText(telegram.WithSource(ctx, "agents_board"), telegram.EditMessageTextParams{
 				ChatID: chat, MessageID: msg, Text: text, ParseMode: "HTML", ReplyMarkup: markup,
 			})
@@ -163,7 +165,7 @@ func (d *daemon) tickBoard(now time.Time) {
 		case telegram.Classify(err) == telegram.ClassEditTargetGone:
 			res.gone = true
 		case d.ctx.Err() == nil:
-			res.failed = true
+			res.digest, res.failed = digest, err
 			d.log.Debug("agents board: edit", "result", telegram.Classify(err).String())
 		}
 	})

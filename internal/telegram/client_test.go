@@ -437,6 +437,49 @@ func TestClassifyOverTheWire(t *testing.T) {
 	}
 }
 
+func TestDirectMethodRespectsOwnWait(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	s, c := setup(t, telegram.WithClock(func() time.Time { return now }))
+	s.FailNext("setMyCommands", 1, 429, "wait", 600)
+	for i := 0; i < 2; i++ {
+		err := c.SetMyCommands(t.Context(), nil, nil)
+		var api *telegram.APIError
+		if !errors.As(err, &api) || api.Held || api.Local != (i == 1) || api.RetryAfter != 10*time.Minute {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+	}
+	if n := len(s.Calls("setMyCommands")); n != 1 {
+		t.Fatalf("remote requests = %d", n)
+	}
+	send(t, c, 0, "chat still works")
+	now = now.Add(10 * time.Minute)
+	if err := c.SetMyCommands(t.Context(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHTTPRetryAfterOnDownloadAndAPI(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(429)
+		fmt.Fprint(w, `{"ok":false,"error_code":429,"parameters":{"retry_after":30}}`)
+	}))
+	defer srv.Close()
+	c := telegram.New("1:"+"T", telegram.WithBaseURL(srv.URL), telegram.WithClock(func() time.Time { return now }))
+	for _, call := range []func() error{
+		func() error { return c.DownloadFile(t.Context(), "file", &bytes.Buffer{}, 100) },
+		func() error { _, err := c.GetFile(t.Context(), "id"); return err },
+	} {
+		for i := 0; i < 2; i++ {
+			var api *telegram.APIError
+			if err := call(); !errors.As(err, &api) || api.Local != (i == 1) || api.RetryAfter != 2*time.Minute {
+				t.Fatalf("attempt %d: %v", i, err)
+			}
+		}
+	}
+}
+
 func TestRetryAfter(t *testing.T) {
 	s, c := setup(t)
 	s.FailNext("sendMessage", 2, 429, "Too Many Requests: retry after 7", 7)

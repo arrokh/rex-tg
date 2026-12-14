@@ -217,6 +217,6 @@ func (d *daemon) onAttachAgent(e evAttachAgent) {
 		Kind: registry.Resume, ThreadID: th.ID, ConversationID: conv.ID,
 		Start: registry.TailStart{AtEnd: true, Backfill: true},
 	})
-	d.rename(th, conv)
+	d.rename(th.ID)
 	d.boardDirty()
 }

@@ -248,13 +248,17 @@ func (d *daemon) editTopicFor(th store.Thread, name, operation string) error {
 		return d.editTopicFn(th, name)
 	}
 	attempt := 0
-	return d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
+	edit := func(ctx context.Context, tg *telegram.Client) error {
 		attempt++
 		started := time.Now()
 		err := tg.EditForumTopic(telegram.WithSource(ctx, operation), th.ChatID, th.MessageThreadID, name)
 		d.logTelegramOperation(operation, "editForumTopic", attempt, started, err, "thread", th.ID)
 		return err
-	})
+	}
+	if operation == "topic_name_sync" {
+		return d.snd.TryEdit(edit)
+	}
+	return d.snd.Call(sender.PriorityEdit, edit)
 }
 
 type tabResult int
