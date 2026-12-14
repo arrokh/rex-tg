@@ -20,7 +20,13 @@ These figures describe message sending. The [`editForumTopic` reference](https:/
 
 The Bot API's [`ResponseParameters.retry_after`](https://core.telegram.org/bots/api/types/responseparameters.md) is the number of seconds left before the request can be repeated after exceeding flood control. When Telegram provides it, wait at least that long.
 
-## What rex-tg does
+## Follow-up: idle traffic (2026-12-14)
+
+A fake Bot API test with five unchanged topics and no user messages reproduced 600 `editForumTopic` calls in one simulated hour on v0.6.38 and v0.6.44, versus zero on v0.6.37. Disabling only periodic verification returned the count to zero. The live `/agents` list could also edit its age labels without a state change. Neither result proves which calls Telegram counts toward a long wait.
+
+The fix removes periodic topic probes and skips automatic list edits when only ages change. Checks on open and after a missing-topic error remain. The daemon now logs aggregate HTTP attempt counts and the source of a 429. The hold policy is unchanged.
+
+## Behavior at the time of the original review (2026-12-12)
 
 - A long `retry_after` (five minutes or more) creates a client-wide chat-write hold. Read-only methods such as `getUpdates` continue. Topic creation and edits are not exempt.
 - A held `Sender.Call` waits and retries after the hold. The call is in memory; a daemon restart cancels it. The hold itself is persisted, so a user can reopen an agent after a restart.
@@ -37,7 +43,7 @@ The Mini App's **New agent** action uses the same launch flow as `/new`. Rex tab
 
 If the user requests Open while a long hold is active, `createForumTopic` is locally held and `Sender.Call` waits for the hold to end. If the daemon stays up, it retries. If the daemon restarts, reopen the agent from `/agents` after the hold. A 429 is a known rejection, so waiting is safe. An unknown outcome is different: Telegram may have created the topic, so do not retry automatically without checking.
 
-## Recommendations
+## Original recommendations
 
 1. Keep honoring `retry_after`. Never retry an unknown create or send outcome on a guess.
 2. Reduce unnecessary topic probes. Consider a slower, smaller round-robin check, while keeping checks after a failed send and when the user opens a topic. This is a risk-reduction measure, not a documented Telegram quota.

@@ -3352,9 +3352,14 @@ func buttonURL(m tgtest.Message, sub string) string {
 func TestDeletedTopicDetachesAutomaticallyFromAgents(t *testing.T) {
 	e, _, thread := piTopic(t, "pi-deleted")
 	createCalls := len(e.tg.Calls("createForumTopic"))
-	e.tg.DeleteTopic(chatID, thread) // the user deletes the topic in Telegram
-
+	e.stop()
+	e.tg.DeleteTopic(chatID, thread) // no update reaches the bot
+	before := len(e.tg.Calls("editForumTopic"))
+	e.start()
 	list := e.agentsList()
+	if got := len(e.tg.Calls("editForumTopic")); got != before {
+		t.Fatalf("restart or listing probed an idle topic: %d extra edits", got-before)
+	}
 	data := buttonData(list, "Open")
 	if data == "" || buttonURL(list, "Open") != "" {
 		t.Fatalf("the topic button must report the tap, not open a link: %+v", list.Markup)
@@ -3366,23 +3371,6 @@ func TestDeletedTopicDetachesAutomaticallyFromAgents(t *testing.T) {
 	})
 	if got := len(e.tg.Calls("createForumTopic")); got != createCalls {
 		t.Fatalf("verified deletion created a replacement Telegram topic: calls %d, want %d", got, createCalls)
-	}
-}
-
-// An idle deleted topic is found by bounded name sync, without a Telegram send
-// or a user opening /agents.
-func TestDeletedIdleTopicDetachesLocally(t *testing.T) {
-	e, _, thread := piTopic(t, "pi-deleted-idle")
-	createCalls := len(e.tg.Calls("createForumTopic"))
-	e.stop()
-	e.tg.DeleteTopic(chatID, thread)
-	e.start() // name sync runs as soon as this daemon starts
-	e.waitFor("idle deleted topic to detach locally", func() bool {
-		th, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, thread)
-		return err == nil && ok && th.Status == store.ThreadClosed
-	})
-	if got := len(e.tg.Calls("createForumTopic")); got != createCalls {
-		t.Fatalf("idle deletion created a replacement Telegram topic: calls %d, want %d", got, createCalls)
 	}
 }
 
@@ -3492,8 +3480,7 @@ func TestTopicNameFollowsThePaneAndTheSession(t *testing.T) {
 		pane, ok, _ := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
 		return ok && pane.Label == "api work"
 	})
-	// A name sync verifies the existing topic before it tries the rename.
-	e.tg.FailNext("editForumTopic", 2, 502, "Bad Gateway", 0)
+	e.tg.FailNext("editForumTopic", 1, 502, "Bad Gateway", 0)
 	calls := len(e.tg.Calls("editForumTopic"))
 	skew.Add(int64(31 * time.Second))
 	e.waitFor("the failed rename", func() bool { return len(e.tg.Calls("editForumTopic")) > calls })

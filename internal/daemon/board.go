@@ -2,9 +2,12 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"time"
 
+	"rex-tg/internal/registry"
 	"rex-tg/internal/sender"
 	"rex-tg/internal/telegram"
 )
@@ -14,15 +17,15 @@ import (
 // rex-tg edits it when an agent comes, goes, or changes its state. So one
 // message tells at a glance which agent works, waits, or is idle; pin it to
 // keep it at hand. Edits make no sound, are spaced by Timing.BoardEdit, and
-// happen only when the text changes. The board's chat and message number are
-// kept in the store (kv "agents_board"), so it stays live after a restart.
+// happen only when the list or its buttons change. Keep a digest alongside
+// the chat and message number so a restart doesn't refresh just the ages.
 
 const boardKey = "agents_board"
 
 // board is the live /agents message (core).
 type board struct {
 	chat, msg int64
-	shown     string    // the HTML that Telegram has
+	digest    string    // last confirmed content, excluding elapsed times
 	dirty     bool      // the agents may have changed
 	busy      bool      // a redraw is on its way
 	last      time.Time // the last redraw
@@ -32,10 +35,19 @@ type board struct {
 // end of a redraw.
 type evBoard struct {
 	chat, msg int64
-	html      string
+	digest    string
 	redraw    bool // the end of a redraw, not a new board
 	gone      bool // the message was deleted
 	failed    bool // the edit failed: draw again at the next chance
+}
+
+// boardDigest includes button targets: a new session may have the same
+// visible name. A zero clock omits only the relative ages. Keep neither the
+// rendered text nor the button payloads in the board's store entry.
+func (d *daemon) boardDigest(views []registry.AgentView, mac map[int64]bool) string {
+	text, markup := d.renderAgents(views, mac, time.Time{})
+	buttons, _ := json.Marshal(markup)
+	return fmt.Sprintf("%x", sha256.Sum256(append(buttons, text...)))
 }
 
 // macThreads lists the topics whose session is in use on the Mac (core), for
@@ -61,7 +73,8 @@ func (d *daemon) boardOf() *board {
 		return nil
 	}
 	b := &board{dirty: true} // redraw once: the agents may have changed while it was down
-	if _, err := fmt.Sscanf(v, "%d:%d", &b.chat, &b.msg); err != nil || b.msg == 0 {
+	// Older entries have no digest. Reconcile them once.
+	if n, _ := fmt.Sscanf(v, "%d:%d:%s", &b.chat, &b.msg, &b.digest); n < 2 || b.msg == 0 {
 		return nil
 	}
 	d.board = b
@@ -90,22 +103,25 @@ func (d *daemon) onBoard(e evBoard) {
 			}
 			return
 		}
-		b.shown = e.html
 		if e.failed {
 			b.dirty = true // spaced by Timing.BoardEdit; the sender backs off too
+			return
 		}
-		return
+		if b.digest == e.digest {
+			return
+		}
+		b.digest = e.digest
+	} else {
+		// A change may have come between the drawing and now.
+		d.board = &board{chat: e.chat, msg: e.msg, digest: e.digest, last: d.now(), dirty: true}
 	}
-	// A change may have come between the drawing and now, while this was not
-	// the board yet: draw it once more (no edit when nothing changed).
-	d.board = &board{chat: e.chat, msg: e.msg, shown: e.html, last: d.now(), dirty: true}
-	if err := d.st.Set(d.ctx, boardKey, fmt.Sprintf("%d:%d", e.chat, e.msg)); err != nil {
+	if err := d.st.Set(d.ctx, boardKey, fmt.Sprintf("%d:%d:%s", e.chat, e.msg, e.digest)); err != nil {
 		d.log.Warn("agents board: save", "err", err)
 	}
 }
 
 // tickBoard redraws the board when it may have changed (core). It also
-// redraws it every Timing.BoardRefresh, so the times in it stay right.
+// checks local state every Timing.BoardRefresh for changes without an event.
 func (d *daemon) tickBoard(now time.Time) {
 	b := d.boardOf()
 	if b == nil || b.busy {
@@ -118,21 +134,22 @@ func (d *daemon) tickBoard(now time.Time) {
 		return
 	}
 	b.dirty, b.busy, b.last = false, true, now
-	chat, msg, shown := b.chat, b.msg, b.shown
+	chat, msg, shown := b.chat, b.msg, b.digest
 	mac := d.macThreads()
 	d.spawn(func() {
-		res := evBoard{chat: chat, msg: msg, html: shown, redraw: true}
+		res := evBoard{chat: chat, msg: msg, digest: shown, redraw: true}
 		defer func() { d.emit(res) }()
 		views, err := d.reg.Agents(d.ctx) // the registry's state; no Rex scan
 		if err != nil {
 			return
 		}
-		text, markup := d.renderAgents(views, mac, d.now())
-		if text == shown {
+		digest := d.boardDigest(views, mac)
+		if digest == shown {
 			return
 		}
+		text, markup := d.renderAgents(views, mac, d.now())
 		err = d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
-			_, err := tg.EditMessageText(ctx, telegram.EditMessageTextParams{
+			_, err := tg.EditMessageText(telegram.WithSource(ctx, "agents_board"), telegram.EditMessageTextParams{
 				ChatID: chat, MessageID: msg, Text: text, ParseMode: "HTML", ReplyMarkup: markup,
 			})
 			if telegram.Classify(err) == telegram.ClassNotModified {
@@ -142,12 +159,12 @@ func (d *daemon) tickBoard(now time.Time) {
 		})
 		switch {
 		case err == nil:
-			res.html = text
+			res.digest = digest
 		case telegram.Classify(err) == telegram.ClassEditTargetGone:
 			res.gone = true
 		case d.ctx.Err() == nil:
 			res.failed = true
-			d.log.Debug("agents board: edit", "err", err)
+			d.log.Debug("agents board: edit", "result", telegram.Classify(err).String())
 		}
 	})
 }

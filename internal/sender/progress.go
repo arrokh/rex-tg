@@ -102,7 +102,7 @@ func (s *Sender) runProgress(ctx context.Context, tid int64, op *progOp) {
 		row.State = store.ProgressUnknown
 		_ = s.st.SaveProgress(bg, row)
 	}
-	pr := &progRun{s: s, ctx: ctx, bg: bg, th: th, row: row, has: has, op: op}
+	pr := &progRun{s: s, ctx: telegram.WithSource(ctx, "progress"), bg: bg, th: th, row: row, has: has, op: op}
 	switch op.kind {
 	case Show:
 		if !has && op.attempts == 0 && op.notBefore.IsZero() && s.finishQueued(tid) {

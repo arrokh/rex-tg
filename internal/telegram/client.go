@@ -59,6 +59,7 @@ type Client struct {
 	log             *slog.Logger
 	fo              *failover // nil unless a proxy and a fallback are set
 	holds           holds     // methods that wait for a long 429 (hold.go)
+	counts          requestCounts
 	now             func() time.Time
 }
 
@@ -143,7 +144,7 @@ func WithProxy(u *url.URL) Option { return func(c *Client) { c.proxy = u } }
 // and has no effect with WithHTTPClient.
 func WithFallback(on bool) Option { return func(c *Client) { c.fallback = on } }
 
-// WithLogger sets the logger of route switches (default: none).
+// WithLogger enables route, rate limit and request count logs (default: none).
 func WithLogger(l *slog.Logger) Option { return func(c *Client) { c.log = l } }
 
 // WithClock sets the clock that times the hold of a method after a long 429
@@ -254,7 +255,7 @@ func (c *Client) call(ctx context.Context, method string, timeout time.Duration,
 	if herr := c.held(method); herr != nil {
 		return herr
 	}
-	defer func() { c.noteLimit(err) }()
+	defer func() { c.noteLimit(ctx, err) }()
 	if c.fo == nil {
 		return c.attempt(ctx, c.hc, method, timeout, contentType, body, out)
 	}
@@ -290,6 +291,7 @@ func (c *Client) attempt(ctx context.Context, hc *http.Client, method string, ti
 			}
 		},
 	}))
+	c.countRequest(ctx, method)
 	resp, err := hc.Do(req)
 	if err != nil {
 		if !wrote.Load() {
@@ -685,8 +687,9 @@ func (c *Client) DownloadFile(ctx context.Context, filePath string, w io.Writer,
 	}
 	hc := c.hc
 	if c.fo != nil {
-		_, hc = c.fo.current() // follows the route, but a download does not count
+		_, hc = c.fo.current() // follows the route, but does not affect failover
 	}
+	c.countRequest(ctx, method)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return c.wrapErr(method, err)

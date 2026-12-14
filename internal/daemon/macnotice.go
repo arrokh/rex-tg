@@ -101,6 +101,7 @@ func (d *daemon) pushMacNotice(th store.Thread, n *macNote) {
 	d.spawn(func() {
 		ev := evMacSent{thread: thread, note: n, msg: msg, html: html, button: button}
 		ev.err = d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
+			ctx = telegram.WithSource(ctx, "mac_notice")
 			if msg == 0 {
 				m, err := tg.SendMessage(ctx, telegram.SendMessageParams{
 					ChatID: chat, MessageThreadID: topic, Text: html, ParseMode: "HTML",

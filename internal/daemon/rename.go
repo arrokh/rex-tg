@@ -219,7 +219,7 @@ func (d *daemon) renameTopicNow(pl renamePlan, rep *renameReport) {
 		return
 	default:
 		if d.ctx.Err() == nil {
-			d.log.Warn("editForumTopic", "err", err)
+			d.log.Warn("editForumTopic", "result", c.String())
 		}
 		why := "Telegram refused it"
 		switch c {
@@ -251,7 +251,7 @@ func (d *daemon) editTopicFor(th store.Thread, name, operation string) error {
 	return d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
 		attempt++
 		started := time.Now()
-		err := tg.EditForumTopic(ctx, th.ChatID, th.MessageThreadID, name)
+		err := tg.EditForumTopic(telegram.WithSource(ctx, operation), th.ChatID, th.MessageThreadID, name)
 		d.logTelegramOperation(operation, "editForumTopic", attempt, started, err, "thread", th.ID)
 		return err
 	})

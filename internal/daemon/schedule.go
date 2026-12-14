@@ -227,7 +227,7 @@ func (d *daemon) sayQuiet(th store.Thread, html string) {
 	chat, topic := th.ChatID, th.MessageThreadID
 	d.spawn(func() {
 		err := d.snd.Call(sender.PriorityAnswer, func(ctx context.Context, tg *telegram.Client) error {
-			_, err := tg.SendMessage(ctx, telegram.SendMessageParams{
+			_, err := tg.SendMessage(telegram.WithSource(ctx, "schedule"), telegram.SendMessageParams{
 				ChatID: chat, MessageThreadID: topic, Text: html, ParseMode: "HTML", DisableNotification: true,
 			})
 			return err
