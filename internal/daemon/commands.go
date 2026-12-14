@@ -146,7 +146,7 @@ func stateEmoji(state string) (string, string) {
 // been in it. mac holds the topics whose session is in use on the Mac. Each
 // button reports the tap to the daemon, also for an agent that has a topic:
 // Telegram does not report a topic that the user deleted, so openTopic checks
-// it first and makes a new one when it is gone.
+// it first and detaches a verified deletion without replacing the topic.
 func (d *daemon) renderAgents(views []registry.AgentView, mac map[int64]bool, now time.Time) (string, *telegram.InlineKeyboardMarkup) {
 	views = slices.Clone(views)
 	slices.SortStableFunc(views, func(a, b registry.AgentView) int {
@@ -202,7 +202,7 @@ func (d *daemon) renderAgents(views []registry.AgentView, mac map[int64]bool, no
 		fmt.Fprintf(&b, "\n… and %d more (the ones that wait for you come first).", more)
 	}
 	if len(views) > 0 {
-		b.WriteString("\n\n<i>This list updates by itself.</i>")
+		b.WriteString("\n\n<i>This list updates by itself when agents change. Tap Refresh for current times.</i>")
 	}
 	rows = append(rows, []telegram.InlineKeyboardButton{{Text: "↻ Refresh", CallbackData: "ag:r"}})
 	return b.String(), &telegram.InlineKeyboardMarkup{InlineKeyboard: rows}
@@ -215,8 +215,7 @@ const (
 	maxBoardText   = 3500
 )
 
-// agoText is a short, coarse age, such as "3m" or "2h". It changes seldom,
-// so the live board needs few edits.
+// agoText is a short, coarse age, such as "3m" or "2h".
 func agoText(now, at time.Time) string {
 	if at.IsZero() || at.After(now) {
 		return ""
@@ -233,7 +232,7 @@ func agoText(now, at time.Time) string {
 	}
 }
 
-func (d *daemon) agentsView(mac map[int64]bool) (string, *telegram.InlineKeyboardMarkup, error) {
+func (d *daemon) agentsView(mac map[int64]bool) (string, *telegram.InlineKeyboardMarkup, string, error) {
 	ctx, cancel := context.WithTimeout(d.ctx, 15*time.Second)
 	defer cancel()
 	if err := d.scanAndWait(ctx); err != nil && d.ctx.Err() == nil {
@@ -241,34 +240,34 @@ func (d *daemon) agentsView(mac map[int64]bool) (string, *telegram.InlineKeyboar
 	}
 	views, err := d.reg.Agents(d.ctx)
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	text, markup := d.renderAgents(views, mac, d.now())
-	return text, markup, nil
+	return text, markup, d.boardDigest(views, mac), nil
 }
 
 // sendAgents posts the /agents list (worker). It becomes the live board.
 func (d *daemon) sendAgents(chat, thread int64, mac map[int64]bool) {
-	text, markup, err := d.agentsView(mac)
+	text, markup, digest, err := d.agentsView(mac)
 	if err != nil {
 		d.log.Warn("agents", "err", err)
 		d.sendNow(chat, thread, "Could not list the agents.", nil)
 		return
 	}
 	if m, err := d.sendNow(chat, thread, text, markup); err == nil && m.MessageID != 0 {
-		d.emit(evBoard{chat: chat, msg: m.MessageID, html: text})
+		d.emit(evBoard{chat: chat, msg: m.MessageID, digest: digest})
 	}
 }
 
 // refreshAgents is "↻ Refresh" (worker). The refreshed list becomes the live
 // board.
 func (d *daemon) refreshAgents(chat, msg int64, mac map[int64]bool) {
-	text, markup, err := d.agentsView(mac)
+	text, markup, digest, err := d.agentsView(mac)
 	if err != nil {
 		return
 	}
 	err = d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
-		_, err := tg.EditMessageText(ctx, telegram.EditMessageTextParams{
+		_, err := tg.EditMessageText(telegram.WithSource(ctx, "agents_refresh"), telegram.EditMessageTextParams{
 			ChatID: chat, MessageID: msg, Text: text, ParseMode: "HTML", ReplyMarkup: markup,
 		})
 		if telegram.Classify(err) == telegram.ClassNotModified {
@@ -278,11 +277,11 @@ func (d *daemon) refreshAgents(chat, msg int64, mac map[int64]bool) {
 	})
 	if err != nil {
 		if d.ctx.Err() == nil {
-			d.log.Debug("refresh agents", "err", err)
+			d.log.Debug("refresh agents", "result", telegram.Classify(err).String())
 		}
 		return
 	}
-	d.emit(evBoard{chat: chat, msg: msg, html: text})
+	d.emit(evBoard{chat: chat, msg: msg, digest: digest})
 }
 
 // --- /topics and /status ---

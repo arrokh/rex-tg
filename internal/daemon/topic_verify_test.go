@@ -6,36 +6,29 @@ import (
 	"rex-tg/internal/store"
 )
 
-func TestTopicVerificationBatchRoundRobin(t *testing.T) {
-	const count = topicVerificationBatchSize + 3
-	threads := make([]store.Thread, count)
-	for i := range threads {
-		threads[i].ID = int64(i + 1)
-	}
-
-	var cursor int64
-	seen := make(map[int64]bool, count)
-	for pass := 0; pass < 3; pass++ {
-		first := cursor + 1
-		if first > count {
-			first = 1
-		}
-		batch, next := topicVerificationBatch(threads, cursor, topicVerificationBatchSize)
-		if len(batch) > topicVerificationBatchSize {
-			t.Fatalf("batch size %d exceeds limit %d", len(batch), topicVerificationBatchSize)
-		}
-		if len(batch) == 0 {
-			t.Fatal("round-robin batch unexpectedly empty")
-		}
-		if batch[0].ID != first {
-			t.Fatalf("batch after cursor %d starts at topic %d, want %d", cursor, batch[0].ID, first)
-		}
-		for _, th := range batch {
-			seen[th.ID] = true
-		}
-		cursor = next
-	}
-	if len(seen) != count {
-		t.Fatalf("round-robin scan starved a topic: visited %v", seen)
+// A name sync also runs on startup. It must not send a same-name edit to
+// Telegram to find out whether an otherwise idle topic still exists.
+func TestSyncNamesSkipsUnchangedTopics(t *testing.T) {
+	for _, status := range []string{store.ThreadLive, store.ThreadOffline} {
+		t.Run(status, func(t *testing.T) {
+			f := newRenameFixture(t, false, false)
+			d := f.d
+			if err := d.st.SetThreadStatus(d.ctx, f.th.ID, status); err != nil {
+				t.Fatal(err)
+			}
+			f.th.Status = status
+			f.th.Name = statusName(f.th, d.desiredName(f.th, f.conv))
+			if err := d.st.SetThreadName(d.ctx, f.th.ID, f.th.Name); err != nil {
+				t.Fatal(err)
+			}
+			d.syncNames()
+			d.wg.Wait()
+			if len(f.edit) != 0 {
+				t.Fatalf("unchanged topic: got %d editForumTopic calls, want 0", len(f.edit))
+			}
+			if got := d.checkTopic(f.th); got != topicCheckPresent || len(f.edit) != 1 {
+				t.Fatalf("on-demand check: result %v, edits %d", got, len(f.edit))
+			}
+		})
 	}
 }

@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"time"
@@ -58,7 +59,7 @@ func (c *Client) held(method string) error {
 
 // noteLimit logs a 429 from Telegram and, when the wait is long, holds the
 // chat until it ends.
-func (c *Client) noteLimit(err error) {
+func (c *Client) noteLimit(ctx context.Context, err error) {
 	var api *APIError
 	if !errors.As(err, &api) || api.Code != 429 || api.Local {
 		return
@@ -87,7 +88,8 @@ func (c *Client) noteLimit(err error) {
 		c.holds.mu.Unlock()
 	}
 	if c.log != nil {
-		c.log.Warn("Telegram rate limit", "method", api.Method, "retry_after", api.RetryAfter.String(), "held", api.Held)
+		c.log.Warn("Telegram rate limit", "method", api.Method, "source", requestSource(ctx), "retry_after", api.RetryAfter.String(), "held", api.Held)
+		c.FlushRequestCounts()
 	}
 	if changed && fn != nil {
 		fn(h)

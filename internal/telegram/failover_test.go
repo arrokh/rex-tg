@@ -122,6 +122,18 @@ func TestFailoverSwitchesAndSwitchesBack(t *testing.T) {
 	}
 }
 
+func TestRequestCountsIncludeFallbackAttempt(t *testing.T) {
+	c, proxy, _, logs := failoverClient(t)
+	proxy.set("notsent")
+	if _, err := c.GetMe(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c.FlushRequestCounts()
+	if !strings.Contains(logs.String(), "direct.getMe:2") {
+		t.Fatalf("expected two HTTP attempts: %s", logs.String())
+	}
+}
+
 func TestFailoverBothRoutesDownReturnsNotSent(t *testing.T) {
 	c, proxy, direct, _ := failoverClient(t)
 	proxy.set("notsent")

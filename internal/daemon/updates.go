@@ -545,7 +545,7 @@ func (d *daemon) cancelButton(cb *telegram.CallbackQuery, id int64) {
 	chat, msg := cb.Message.Chat.ID, cb.Message.MessageID
 	d.spawn(func() {
 		_ = d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
-			_, err := tg.EditMessageText(ctx, telegram.EditMessageTextParams{ChatID: chat, MessageID: msg, Text: text})
+			_, err := tg.EditMessageText(telegram.WithSource(ctx, "wait_notice"), telegram.EditMessageTextParams{ChatID: chat, MessageID: msg, Text: text})
 			return err
 		})
 	})

@@ -257,7 +257,6 @@ func (d *daemon) syncNames() {
 	if err != nil {
 		return
 	}
-	d.verifyTopics(threads)
 	for _, th := range threads {
 		if th.CurrentConversationID == 0 {
 			continue
@@ -266,59 +265,6 @@ func (d *daemon) syncNames() {
 			d.rename(th, conv)
 		}
 	}
-}
-
-const topicVerificationBatchSize = 10
-
-// verifyTopics checks a bounded, round-robin batch of open topics. The sender
-// gives these edits lower priority than answers and alerts, so verification
-// cannot monopolize normal traffic.
-func (d *daemon) verifyTopics(threads []store.Thread) {
-	if !d.topicVerifyBusy.CompareAndSwap(false, true) {
-		return
-	}
-	batch, cursor := topicVerificationBatch(threads, d.topicVerifyCursor, topicVerificationBatchSize)
-	if len(batch) == 0 {
-		d.topicVerifyBusy.Store(false)
-		return
-	}
-	d.topicVerifyCursor = cursor
-	d.log.Info("topic verification batch scheduled", "count", len(batch), "batch_limit", topicVerificationBatchSize, "interval", nameSyncInterval.String())
-	d.spawn(func() {
-		defer d.topicVerifyBusy.Store(false)
-		for _, th := range batch {
-			if d.ctx.Err() != nil {
-				return
-			}
-			unlock := d.lockTopic(th.ID)
-			binding, ok := d.topicBinding(th.ID, th.CurrentConversationID)
-			if ok && d.checkTopicFor(binding.thread, "topic_periodic_verification") == topicCheckDeleted {
-				d.detachDeletedTopic(binding)
-			}
-			unlock()
-		}
-	})
-}
-
-// topicVerificationBatch selects up to limit topics after cursor, wrapping to
-// the beginning. Threads are ordered by ID by the store.
-func topicVerificationBatch(threads []store.Thread, cursor int64, limit int) ([]store.Thread, int64) {
-	if len(threads) == 0 || limit <= 0 {
-		return nil, cursor
-	}
-	start := 0
-	for i, th := range threads {
-		if th.ID > cursor {
-			start = i
-			break
-		}
-	}
-	n := min(limit, len(threads))
-	batch := make([]store.Thread, 0, n)
-	for i := 0; i < n; i++ {
-		batch = append(batch, threads[(start+i)%len(threads)])
-	}
-	return batch, batch[len(batch)-1].ID
 }
 
 // rename gives a topic the name of its session and pane, when it changed.
@@ -353,9 +299,7 @@ func (d *daemon) rename(th store.Thread, conv store.Conversation) {
 			d.syncTab(th, conv) // the tab may differ although the topic does not
 			return
 		}
-		err := d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
-			return tg.EditForumTopic(ctx, th.ChatID, th.MessageThreadID, name)
-		})
+		err := d.editTopicFor(th, name, "topic_name_sync")
 		switch c := telegram.Classify(err); c {
 		case telegram.ClassNone, telegram.ClassNotModified:
 			if err := d.st.SetThreadName(d.ctx, th.ID, name); err != nil {
@@ -370,7 +314,7 @@ func (d *daemon) rename(th store.Thread, conv store.Conversation) {
 			d.emit(evSender{sender.Event{Kind: sender.ThreadGone, ThreadID: th.ID}}) // the user deleted it
 		default:
 			if d.ctx.Err() == nil {
-				d.log.Warn("editForumTopic", "err", err)
+				d.log.Warn("editForumTopic", "result", c.String())
 			}
 		}
 	})
@@ -1030,7 +974,7 @@ func (d *daemon) resolveThreadGone(threadID int64) {
 	if !ok {
 		return
 	}
-	switch d.checkTopic(binding.thread) {
+	switch d.checkTopicFor(binding.thread, "topic_send_failure") {
 	case topicCheckDeleted:
 		d.detachDeletedTopic(binding)
 	case topicCheckThreadGone:

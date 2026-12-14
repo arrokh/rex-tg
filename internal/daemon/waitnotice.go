@@ -109,7 +109,7 @@ func (d *daemon) updateWaitNotice(threadID, updateID int64, text string, n int) 
 	d.waitSendables[updateID] = sendable
 	d.spawn(func() {
 		_ = d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
-			_, err := tg.EditMessageText(ctx, telegram.EditMessageTextParams{
+			_, err := tg.EditMessageText(telegram.WithSource(ctx, "wait_notice"), telegram.EditMessageTextParams{
 				ChatID: chat, MessageID: msg, Text: text, ParseMode: "HTML", ReplyMarkup: waitMarkup(updateID, n, sendable)})
 			return err
 		})

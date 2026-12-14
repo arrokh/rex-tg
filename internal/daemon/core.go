@@ -162,29 +162,27 @@ var _ rexClient = (*rex.Client)(nil)
 // daemon is the wiring. Fields marked "core" are touched only by the core
 // goroutine; the others are safe for concurrent use.
 type daemon struct {
-	lastHold          atomic.Pointer[telegram.Hold] // a long Telegram wait whose end note is due (hold.go)
-	holdMu            sync.Mutex                    // orders noteHold and checkHoldEnd
-	tabMu             sync.Mutex                    // serializes the choice of tab names (syncTab), and guards the two below
-	tabSessions       []rex.Session                 // the Rex sessions, cached for syncTab
-	tabSessionsAt     time.Time
-	topicLockMu       sync.Mutex
-	topicLocks        map[int64]*sync.Mutex
-	recreateMu        sync.Mutex // serializes durable /recreate operation records
-	paneInputLocks    sync.Map   // stable Rex block ID -> *sync.Mutex; serializes pane input with /recreate
-	topicVerifyBusy   atomic.Bool
-	topicVerifyCursor int64 // core-owned: last topic selected for periodic verification
-	cfg               config.Config
-	timing            Timing // fixed waits, with defaults filled in
-	home              string
-	log               *slog.Logger
-	now               func() time.Time
-	st                *store.Store
-	tg                *telegram.Client
-	rx                rexClient
-	reg               *registry.Registry
-	snd               *sender.Sender
-	adapters          map[agents.Runtime]agents.Adapter
-	rules             registry.Rules // how a process is told to be an agent
+	lastHold       atomic.Pointer[telegram.Hold] // a long Telegram wait whose end note is due (hold.go)
+	holdMu         sync.Mutex                    // orders noteHold and checkHoldEnd
+	tabMu          sync.Mutex                    // serializes the choice of tab names (syncTab), and guards the two below
+	tabSessions    []rex.Session                 // the Rex sessions, cached for syncTab
+	tabSessionsAt  time.Time
+	topicLockMu    sync.Mutex
+	topicLocks     map[int64]*sync.Mutex
+	recreateMu     sync.Mutex // serializes durable /recreate operation records
+	paneInputLocks sync.Map   // stable Rex block ID -> *sync.Mutex; serializes pane input with /recreate
+	cfg            config.Config
+	timing         Timing // fixed waits, with defaults filled in
+	home           string
+	log            *slog.Logger
+	now            func() time.Time
+	st             *store.Store
+	tg             *telegram.Client
+	rx             rexClient
+	reg            *registry.Registry
+	snd            *sender.Sender
+	adapters       map[agents.Runtime]agents.Adapter
+	rules          registry.Rules // how a process is told to be an agent
 	// hasProgram reports whether a program that /new can start (cux) is
 	// installed; see installed.
 	hasProgram      func(name string) bool
@@ -402,6 +400,7 @@ func (d *daemon) run(parent context.Context) error {
 		d.stopAllTailers()
 		d.flushUnknown(context.Background())
 		d.wg.Wait()
+		d.tg.FlushRequestCounts()
 	}()
 
 	if err := d.startup(ctx); err != nil {
@@ -434,6 +433,8 @@ func (d *daemon) run(parent context.Context) error {
 func (d *daemon) loop(ctx context.Context) error {
 	tick := time.NewTicker(d.timing.Tick)
 	defer tick.Stop()
+	requests := time.NewTicker(d.timing.RequestLog)
+	defer requests.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -442,6 +443,8 @@ func (d *daemon) loop(ctx context.Context) error {
 			d.handle(ev)
 		case <-tick.C:
 			d.tick()
+		case <-requests.C:
+			d.tg.FlushRequestCounts()
 		}
 		if d.fatal != nil {
 			return d.fatal
@@ -810,7 +813,7 @@ func (d *daemon) sendMsg(chatID, threadID int64, html string, markup *telegram.I
 func (d *daemon) sendMsgKeys(chatID, threadID int64, html string, markup *telegram.InlineKeyboardMarkup, kb *telegram.ReplyKeyboardMarkup, silent bool) (telegram.Message, error) {
 	var msg telegram.Message
 	err := d.snd.Call(sender.PriorityAnswer, func(ctx context.Context, tg *telegram.Client) error {
-		m, err := tg.SendMessage(ctx, telegram.SendMessageParams{
+		m, err := tg.SendMessage(telegram.WithSource(ctx, "immediate"), telegram.SendMessageParams{
 			ChatID: chatID, MessageThreadID: threadID, Text: html, ParseMode: "HTML", ReplyMarkup: markup, Keyboard: kb,
 			DisableNotification: silent, // only answers and prompts make a sound
 		})

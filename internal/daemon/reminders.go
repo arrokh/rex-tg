@@ -168,7 +168,7 @@ func (d *daemon) sendReminder(th store.Thread, a store.Alert, n int, now time.Ti
 		}
 		var msg telegram.Message
 		err := d.snd.Call(sender.PriorityAlert, func(ctx context.Context, tg *telegram.Client) error {
-			m, err := tg.SendMessage(ctx, telegram.SendMessageParams{
+			m, err := tg.SendMessage(telegram.WithSource(ctx, "reminder"), telegram.SendMessageParams{
 				ChatID: chat, MessageThreadID: topic, Text: text, ParseMode: "HTML",
 				DisableNotification: silent, ReplyToMessageID: reply, ReplyMarkup: dismissMarkup,
 			})

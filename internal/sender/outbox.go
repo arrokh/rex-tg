@@ -324,6 +324,7 @@ func (s *Sender) Recover(ctx context.Context) error {
 
 // sendPart claims one part, sends it, and records the outcome.
 func (s *Sender) sendPart(ctx context.Context, p store.Part) {
+	ctx = telegram.WithSource(ctx, "outbox")
 	bg := context.WithoutCancel(ctx)
 	// The newest message number known before the send: if the part arrives,
 	// its number is higher (see checkPart).
@@ -478,6 +479,7 @@ func (s *Sender) unknownPart(ctx context.Context, p store.Part) {
 // every half second for that, and gives up with the notice after
 // maxPollWait.
 func (s *Sender) checkPart(ctx context.Context, j *job, c *partCheck, outboxID int64, part int) jobResult {
+	ctx = telegram.WithSource(ctx, "delivery_check")
 	bg := context.WithoutCancel(ctx)
 	p, err := s.st.Part(ctx, outboxID, part)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

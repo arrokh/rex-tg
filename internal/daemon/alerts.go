@@ -230,7 +230,7 @@ func (d *daemon) createAlert(th store.Thread, kind, follow string) {
 	var msg telegram.Message
 	send := func(text string) error {
 		return d.snd.Call(sender.PriorityAlert, func(ctx context.Context, tg *telegram.Client) error {
-			m, err := tg.SendMessage(ctx, telegram.SendMessageParams{
+			m, err := tg.SendMessage(telegram.WithSource(ctx, "alert"), telegram.SendMessageParams{
 				ChatID: th.ChatID, MessageThreadID: th.MessageThreadID, Text: text, ParseMode: "HTML",
 				ReplyMarkup: alertMarkup(id, c.opts),
 			})
@@ -399,7 +399,7 @@ func (d *daemon) finishAlert(chatID, messageID, alertID int64, outcome string) {
 		defer mu.Unlock()
 		defer d.alertEdits.Delete(alertID) // done: a late refresh finds the alert closed
 		err := d.snd.Call(sender.PriorityAlert, func(ctx context.Context, tg *telegram.Client) error {
-			_, err := tg.EditMessageText(ctx, telegram.EditMessageTextParams{ChatID: chatID, MessageID: messageID, Text: text, ParseMode: "HTML"})
+			_, err := tg.EditMessageText(telegram.WithSource(ctx, "alert"), telegram.EditMessageTextParams{ChatID: chatID, MessageID: messageID, Text: text, ParseMode: "HTML"})
 			if telegram.Classify(err) == telegram.ClassNotModified {
 				return nil
 			}
@@ -662,7 +662,7 @@ func (d *daemon) refreshAlert(ctx context.Context, th store.Thread, pane store.P
 			return false
 		}
 		err = d.snd.Call(sender.PriorityAlert, func(ctx context.Context, tg *telegram.Client) error {
-			_, err := tg.EditMessageText(ctx, telegram.EditMessageTextParams{ChatID: chat, MessageID: msg, Text: text, ParseMode: "HTML", ReplyMarkup: markup})
+			_, err := tg.EditMessageText(telegram.WithSource(ctx, "alert"), telegram.EditMessageTextParams{ChatID: chat, MessageID: msg, Text: text, ParseMode: "HTML", ReplyMarkup: markup})
 			if telegram.Classify(err) == telegram.ClassNotModified {
 				return nil
 			}

@@ -1046,7 +1046,7 @@ func (d *daemon) openNewTopic(paneID, thread int64) {
 // markup removes the buttons.
 func (d *daemon) editMessage(chat, msg int64, html string, markup *telegram.InlineKeyboardMarkup) {
 	err := d.snd.Call(sender.PriorityAnswer, func(ctx context.Context, tg *telegram.Client) error {
-		_, err := tg.EditMessageText(ctx, telegram.EditMessageTextParams{
+		_, err := tg.EditMessageText(telegram.WithSource(ctx, "dialog"), telegram.EditMessageTextParams{
 			ChatID: chat, MessageID: msg, Text: html, ParseMode: "HTML", ReplyMarkup: markup,
 		})
 		if telegram.Classify(err) == telegram.ClassNotModified {
