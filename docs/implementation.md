@@ -563,7 +563,7 @@ type Options struct {
 	SelfPath  string                          // the binary launchd starts (install.StablePath); replaced: Run returns ErrUpdated; empty: off
 }
 var ErrAlreadyRunning error
-var ErrUpdated error // the binary was replaced; `rex-tg daemon` exits 75, so launchd starts the new one (design 9.6)
+var ErrUpdated error // the CLI refreshes the managed LaunchAgent; exit 75 is the fallback (design 9.6)
 func Run(ctx context.Context, opt Options) error                                   // until ctx ends
 func NewPairingCode(ctx context.Context, st *store.Store, now time.Time) (string, error) // used by `rex-tg login`
 ```

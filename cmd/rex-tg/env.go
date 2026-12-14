@@ -50,6 +50,9 @@ type Env struct {
 	UID string
 	// Interactive runs a command attached to the terminal.
 	Interactive func(ctx context.Context, name string, args ...string) error
+	// ReloadLaunchd starts the one-shot update handoff after RunDaemon returns.
+	ReloadLaunchd func(install.Paths) error
+
 	// RunDaemon is daemon.Run.
 	RunDaemon func(ctx context.Context, opt daemon.Options) error
 	// PairingCode is daemon.NewPairingCode.

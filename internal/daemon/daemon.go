@@ -31,8 +31,8 @@ import (
 var ErrAlreadyRunning = errors.New("daemon: another rex-tg daemon is already running")
 
 // ErrUpdated is returned by Run when the rex-tg binary was replaced (an
-// upgrade). The caller exits with an error, so launchd starts the new
-// binary; the topics, cursors, and queue are in the database and carry over.
+// upgrade). The CLI can now refresh the LaunchAgent registration. Topics,
+// cursors, and the queue are in the database and carry over.
 var ErrUpdated = errors.New("daemon: the rex-tg binary was replaced; restarting with the new one")
 
 // Options configures Run. Nil test seams use the real implementations.

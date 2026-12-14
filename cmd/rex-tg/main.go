@@ -30,12 +30,13 @@ func main() {
 func realEnv() Env {
 	home, _ := os.UserHomeDir()
 	return Env{
-		Stdin:    os.Stdin,
-		Stdout:   os.Stdout,
-		Stderr:   os.Stderr,
-		Getenv:   os.Getenv,
-		Home:     home,
-		Security: "/usr/bin/security",
+		Stdin:         os.Stdin,
+		Stdout:        os.Stdout,
+		Stderr:        os.Stderr,
+		Getenv:        os.Getenv,
+		Home:          home,
+		Security:      "/usr/bin/security",
+		ReloadLaunchd: install.ReloadLaunchd,
 		Executable: func() (string, error) {
 			exe, err := os.Executable()
 			if err != nil {
