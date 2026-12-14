@@ -11,8 +11,8 @@ import (
 // a stable path that survives an upgrade). When it changed and the new file
 // stayed the same for one more check (the copy is complete), the daemon
 // waits until no message is being typed and no send is under way, and
-// stops with ErrUpdated. launchd
-// starts it again from the same path, now the new binary.
+// stops with ErrUpdated. The CLI refreshes the LaunchAgent registration
+// so launchd starts the new binary with a fresh launch constraint.
 //
 // Nothing of the topics is lost: the links of topics and sessions, the
 // transcript cursors, the turn snapshots, the queue, and the outbox are in

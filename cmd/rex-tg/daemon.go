@@ -81,9 +81,17 @@ func daemonCmd(ctx context.Context, args []string, env Env) int {
 		logger.Info("daemon stopped")
 		return 0
 	case errors.Is(err, daemon.ErrUpdated):
-		// A non-zero status: launchd (KeepAlive, SuccessfulExit false)
-		// starts the new binary.
-		logger.Info("daemon stopped for the update; launchd starts the new binary")
+		if self != "" && env.ReloadLaunchd != nil {
+			p := install.DefaultPaths(env.Home, self)
+			p.Runner, p.UID = env.Runner, env.UID
+			if err := env.ReloadLaunchd(p); err == nil {
+				logger.Info("daemon stopped for the update; refreshing the LaunchAgent")
+				return 0 // avoid a competing KeepAlive restart
+			} else {
+				logger.Warn("could not schedule LaunchAgent refresh; using KeepAlive", "err", err)
+			}
+		}
+		logger.Info("daemon stopped for the update; falling back to KeepAlive")
 		return exitUpdated
 	case errors.Is(err, daemon.ErrAlreadyRunning):
 		fmt.Fprintln(env.Stderr, "rex-tg: another daemon is already running")
@@ -96,7 +104,7 @@ func daemonCmd(ctx context.Context, args []string, env Env) int {
 	}
 }
 
-// exitUpdated is the exit status after an update (EX_TEMPFAIL). It is not 0,
+// exitUpdated is the fallback after an update (EX_TEMPFAIL). It is not 0,
 // so launchd starts the daemon again, now from the new binary.
 const exitUpdated = 75
 
