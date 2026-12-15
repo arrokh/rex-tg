@@ -73,3 +73,53 @@ func TestRequestCountsSeparateSourcesAndExcludeLocalHolds(t *testing.T) {
 		t.Fatalf("429 source = %q, request counts = %v", limited, batches)
 	}
 }
+
+func TestRequestCountsClassifyPollingRetries(t *testing.T) {
+	var logs bytes.Buffer
+	s, c := setup(t, telegram.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+	ctx := t.Context()
+	if _, err := c.GetUpdates(ctx, 87654321, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetUpdates(telegram.WithRetry(ctx), 87654321, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SendMessage(telegram.WithRetry(telegram.WithSource(ctx, "outbox")),
+		telegram.SendMessageParams{ChatID: 918273645, Text: "private payload"}); err != nil {
+		t.Fatal(err)
+	}
+	c.FlushRequestCounts()
+
+	var got struct {
+		Msg      string
+		Attempts map[string]uint64
+		Initial  map[string]uint64
+		Retries  map[string]uint64
+		Fallback map[string]uint64
+	}
+	for line := range strings.Lines(logs.String()) {
+		var row struct {
+			Msg      string
+			Attempts map[string]uint64
+			Initial  map[string]uint64
+			Retries  map[string]uint64
+			Fallback map[string]uint64
+		}
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		if row.Msg == "Telegram requests" {
+			got = row
+		}
+	}
+	if !maps.Equal(got.Attempts, map[string]uint64{"polling.getUpdates": 2, "outbox.sendMessage": 1}) ||
+		!maps.Equal(got.Initial, map[string]uint64{"polling.getUpdates": 1}) ||
+		!maps.Equal(got.Retries, map[string]uint64{"polling.getUpdates": 1, "outbox.sendMessage": 1}) ||
+		len(got.Fallback) != 0 {
+		t.Fatalf("request counts = %+v", got)
+	}
+	if strings.Contains(logs.String(), "87654321") || strings.Contains(logs.String(), "918273645") ||
+		strings.Contains(logs.String(), "private payload") || strings.Contains(logs.String(), s.Token()) {
+		t.Fatal("request telemetry included request data or an identifier")
+	}
+}

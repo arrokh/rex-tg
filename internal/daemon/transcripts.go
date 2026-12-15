@@ -456,7 +456,7 @@ func (d *daemon) work(th store.Thread, acts []turn.Action) []store.OutboxItem {
 			d.holdAnswer(th.ID, a)
 			if n := d.storedMacNote(th); n != nil {
 				if n.want == "" { // after a restart: the text the tracker kept
-					n.want = d.tracker(th).MacNoticeHTML()
+					n.setWant(d.tracker(th).MacNoticeHTML())
 				}
 				if n.want != "" {
 					d.pushMacNotice(th, n) // the notice gets its "📄 Last answer" button

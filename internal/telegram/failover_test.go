@@ -12,13 +12,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // route is a fake route to Telegram. It counts the requests it gets and
 // fails them the way mode says.
 type route struct {
 	mu    sync.Mutex
-	mode  string // "ok", "notsent", or "unknown"
+	mode  string // "ok", "api", "notsent", or "unknown"
 	calls int
 }
 
@@ -48,10 +49,14 @@ func (r *route) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, errors.New("connection reset by peer")
 	}
+	body := `{"ok":true,"result":{"id":1}}`
+	if mode == "api" {
+		body = `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":30}}`
+	}
 	return &http.Response{
 		StatusCode: 200,
 		Header:     http.Header{},
-		Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"id":1}}`)),
+		Body:       io.NopCloser(strings.NewReader(body)),
 		Request:    req,
 	}, nil
 }
@@ -70,7 +75,7 @@ func failoverClient(t *testing.T) (c *Client, proxy, direct *route, logs *bytes.
 	return
 }
 
-func TestFailoverSwitchesAndSwitchesBack(t *testing.T) {
+func TestFailoverPrefersRouteThatResponds(t *testing.T) {
 	c, proxy, direct, logs := failoverClient(t)
 	ctx := context.Background()
 
@@ -81,13 +86,11 @@ func TestFailoverSwitchesAndSwitchesBack(t *testing.T) {
 		t.Fatalf("default route: proxy %d, direct %d", proxy.count(), direct.count())
 	}
 
-	// The proxy fails: each call is retried at once on the direct route, so
-	// it still succeeds. After a run of failures, the direct route is current.
+	// A not-sent proxy failure can be retried immediately on direct. Once
+	// direct responds, prefer it rather than paying for the failed proxy again.
 	proxy.set("notsent")
-	for i := 0; i < switchAfter; i++ {
-		if _, err := c.GetMe(ctx); err != nil {
-			t.Fatalf("call %d: %v", i, err)
-		}
+	if _, err := c.GetMe(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if r, _ := c.fo.current(); r != routeDirect {
 		t.Fatalf("route = %d, want direct", r)
@@ -97,19 +100,15 @@ func TestFailoverSwitchesAndSwitchesBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	if proxy.count() != before {
-		t.Error("the proxy was tried although the direct route is current")
-	}
-	if !strings.Contains(logs.String(), "Telegram route: direct") || !strings.Contains(logs.String(), "not_sent") {
-		t.Errorf("log: %q", logs.String())
+		t.Error("the failed proxy was retried after direct responded")
 	}
 
-	// The proxy is back and the direct route fails: switch back.
+	// When proxy recovers and direct fails, a response from the fallback
+	// route switches preference back immediately.
 	proxy.set("ok")
 	direct.set("notsent")
-	for i := 0; i < switchAfter; i++ {
-		if _, err := c.GetMe(ctx); err != nil {
-			t.Fatalf("call %d: %v", i, err)
-		}
+	if _, err := c.GetMe(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if r, _ := c.fo.current(); r != routeProxy {
 		t.Fatalf("route = %d, want proxy", r)
@@ -117,8 +116,26 @@ func TestFailoverSwitchesAndSwitchesBack(t *testing.T) {
 	if n := strings.Count(logs.String(), "Telegram route:"); n != 2 {
 		t.Errorf("%d route lines, want 2: %q", n, logs.String())
 	}
+	if !strings.Contains(logs.String(), "Telegram route: direct") || !strings.Contains(logs.String(), "Telegram route: proxy") {
+		t.Errorf("route logs: %q", logs.String())
+	}
 	if strings.Contains(logs.String(), "secret") {
 		t.Error("the token is in the log")
+	}
+}
+
+func TestFailoverResponseIncludesAPIRefusal(t *testing.T) {
+	c, proxy, direct, _ := failoverClient(t)
+	proxy.set("notsent")
+	direct.set("api")
+
+	_, err := c.GetMe(context.Background())
+	var api *APIError
+	if !errors.As(err, &api) || api.RetryAfter != 30*time.Second {
+		t.Fatalf("err = %v, want API rate limit with 30s retry_after", err)
+	}
+	if r, _ := c.fo.current(); r != routeDirect {
+		t.Fatalf("route = %d, want direct after Telegram's response", r)
 	}
 }
 
@@ -129,28 +146,42 @@ func TestRequestCountsIncludeFallbackAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.FlushRequestCounts()
-	if !strings.Contains(logs.String(), "direct.getMe:2") {
-		t.Fatalf("expected two HTTP attempts: %s", logs.String())
+	for _, want := range []string{
+		`attempts=map[direct.getMe:2]`,
+		`initial=map[direct.getMe:1]`,
+		`fallback=map[direct.getMe:1]`,
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("missing %q in fallback telemetry: %s", want, logs.String())
+		}
 	}
 }
 
-func TestFailoverBothRoutesDownReturnsNotSent(t *testing.T) {
-	c, proxy, direct, _ := failoverClient(t)
+func TestFailoverBothRoutesDownKeepsCurrentRoute(t *testing.T) {
+	c, proxy, direct, logs := failoverClient(t)
 	proxy.set("notsent")
 	direct.set("notsent")
-	_, err := c.GetUpdates(context.Background(), 0, 0, nil)
-	if Classify(err) != ClassNotSent {
-		t.Fatalf("err = %v", err)
+	for i := 0; i < 10; i++ {
+		_, err := c.GetUpdates(context.Background(), 0, 0, nil)
+		if Classify(err) != ClassNotSent {
+			t.Fatalf("call %d err = %v", i, err)
+		}
+		if r, _ := c.fo.current(); r != routeProxy {
+			t.Fatalf("route changed to %d while both routes were down", r)
+		}
 	}
-	if proxy.count() != 1 || direct.count() != 1 {
-		t.Errorf("proxy %d, direct %d, want one try each", proxy.count(), direct.count())
+	if proxy.count() != 10 || direct.count() != 10 {
+		t.Errorf("proxy %d, direct %d, want 10 attempts each", proxy.count(), direct.count())
+	}
+	if strings.Contains(logs.String(), "Telegram route:") {
+		t.Errorf("route changed without a successful response: %q", logs.String())
 	}
 }
 
 func TestFailoverUnknownOutcomeIsNotSentAgain(t *testing.T) {
 	c, proxy, direct, logs := failoverClient(t)
 	proxy.set("unknown")
-	for i := 0; i < 2*switchAfter; i++ {
+	for i := 0; i < 6; i++ {
 		_, err := c.SendMessage(context.Background(), SendMessageParams{ChatID: 1, Text: "x"})
 		if Classify(err) != ClassUnknownOutcome {
 			t.Fatalf("err = %v", err)
@@ -159,28 +190,11 @@ func TestFailoverUnknownOutcomeIsNotSentAgain(t *testing.T) {
 	if direct.count() != 0 {
 		t.Errorf("an unknown outcome was sent again on the direct route %d times", direct.count())
 	}
-	if proxy.count() != 2*switchAfter {
+	if proxy.count() != 6 {
 		t.Errorf("proxy calls = %d", proxy.count())
 	}
 	if r, _ := c.fo.current(); r != routeProxy || strings.Contains(logs.String(), "Telegram route") {
 		t.Errorf("route changed on unknown outcomes: %d %q", r, logs.String())
-	}
-}
-
-func TestFailoverAnswerResetsTheRun(t *testing.T) {
-	c, proxy, _, _ := failoverClient(t)
-	ctx := context.Background()
-	// Failures that are not in a row never switch the route.
-	for i := 0; i < 3*switchAfter; i++ {
-		proxy.set("notsent")
-		_, _ = c.GetMe(ctx)
-		proxy.set("ok")
-		if _, err := c.GetMe(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if r, _ := c.fo.current(); r != routeProxy {
-		t.Errorf("route = %d, want proxy", r)
 	}
 }
 

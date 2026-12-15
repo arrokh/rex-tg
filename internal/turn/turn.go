@@ -33,15 +33,15 @@ type Settings struct {
 	Reasoning      bool
 	ShowMacPrompts bool
 	// MacNotice holds turns that start on the Mac: instead of the prompt,
-	// progress, and answer, the topic gets one notice that is edited as the
-	// turns go on. A message from Telegram ends the hold. ShowMacPrompts
-	// counts only when MacNotice is off.
+	// progress, and answer, the topic gets one static notice with the latest
+	// Mac prompt. A message from Telegram ends the hold. ShowMacPrompts counts
+	// only when MacNotice is off.
 	MacNotice bool
 }
 
 // Config holds timing and size limits. Zero fields take their defaults.
 type Config struct {
-	ProgressDelay time.Duration // default 2s
+	ProgressDelay time.Duration // default 5s
 	// SummaryAfter keeps the summary of a turn that ended with its answer
 	// only when the turn took this long or longer; a shorter one deletes
 	// its progress message and leaves just the answer. An error, a stop,
@@ -57,7 +57,7 @@ type Config struct {
 
 func (c Config) withDefaults() Config {
 	if c.ProgressDelay <= 0 {
-		c.ProgressDelay = 2 * time.Second
+		c.ProgressDelay = 5 * time.Second
 	}
 	if c.AnswerGrace <= 0 {
 		c.AnswerGrace = 5 * time.Second
@@ -104,7 +104,7 @@ type FinishProgress struct{ HTML string }
 type RemoveProgress struct{}
 
 // MacNotice asks to show that the session is in use on the Mac. The caller
-// posts one notice, silently, and edits it with each later MacNotice until a
+// posts one notice, silently, and updates its prompt when it changes until a
 // MacBack.
 type MacNotice struct{ HTML string }
 
@@ -292,7 +292,7 @@ func (t *Tracker) Event(ev agents.Event, echo bool, now time.Time) []Action {
 		}
 		switch {
 		case hold:
-			out = t.macNotice(out, macWorking)
+			out = t.macNotice(out)
 		case mac && t.set.ShowMacPrompts:
 			out = t.post(out, Post{Key: ev.Key, Kind: "prompt", Markdown: macPrompt(r(ev.Text))})
 		}
@@ -438,7 +438,7 @@ func (t *Tracker) answer(out []Action, ev agents.Event, now time.Time) []Action 
 		}
 	}
 	if t.quiet || t.OnMac() {
-		out = t.macNotice(out, macEnd(t.endKind)) // also a shown turn that a Mac prompt joined
+		out = t.macNotice(out) // also a shown turn that a Mac prompt joined
 	}
 	return out
 }
@@ -449,10 +449,16 @@ func (t *Tracker) held() bool {
 	return t.quiet || (t.ph == phNone && t.onMac && t.set.MacNotice)
 }
 
-// macNotice asks for the notice of the Mac hold in the given state, unless
-// it would not change.
-func (t *Tracker) macNotice(out []Action, state string) []Action {
-	h := macNoticeHTML(t.macPrompt, state)
+// macNotice updates the Mac hold notice only when its content changes.
+func (t *Tracker) macNotice(out []Action) []Action {
+	h := macNoticeHTML(t.macPrompt)
+	// A failure needs attention even when the last prompt did not change.
+	switch t.endKind {
+	case "error":
+		h += "\n⚠️ ended with an error"
+	case string(StateStopped):
+		h += "\n🔴 agent stopped"
+	}
 	if h == t.macNote {
 		return out
 	}
@@ -488,7 +494,7 @@ func (t *Tracker) finalize(out []Action, now time.Time) []Action {
 		out = t.finish(out)
 	}
 	if t.quiet || t.OnMac() {
-		out = t.macNotice(out, macEnd(t.endKind)) // also a shown turn that a Mac prompt joined
+		out = t.macNotice(out) // also a shown turn that a Mac prompt joined
 	}
 	return out
 }

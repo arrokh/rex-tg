@@ -50,6 +50,7 @@ type AgentView struct {
 	Conversation *store.Conversation
 	Resolution   string // hook, scan, guess, unresolved
 	Thread       *store.Thread
+	Subtitle     string // a safe Rex window, terminal, or pane label for display
 }
 
 // ChangeKind names what happened.

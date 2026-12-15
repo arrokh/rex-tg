@@ -88,6 +88,7 @@ func (s *Sender) sendImage(ctx context.Context, p store.Part, silent bool) (int6
 		if telegram.Classify(err) != telegram.ClassBadRequest {
 			return m.MessageID, s.judge(err, p.ThreadID), err
 		}
+		ctx = telegram.WithRetry(ctx)
 		s.log.Warn("photo rejected; sending a document", "outbox", p.OutboxID, "part", p.Part, "err", err)
 	}
 	if err := s.token(ctx); err != nil {

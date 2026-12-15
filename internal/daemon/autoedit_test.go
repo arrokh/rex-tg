@@ -38,6 +38,43 @@ func TestAutoEditBackoffAndReplacement(t *testing.T) {
 	}
 }
 
+func TestMacNoticeRetriesCurrentEdit(t *testing.T) {
+	f := newRenameFixture(t, false, false)
+	d := f.d
+	now := time.Unix(500, 0)
+	d.now = func() time.Time { return now }
+	srv := tgtest.New(t)
+	d.snd = sender.New(d.st, srv.Client(), sender.Options{Burst: 20})
+	ctx, cancel := context.WithCancel(d.ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = d.snd.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	n := &macNote{chat: f.th.ChatID, want: "first"}
+	d.macNotes = map[int64]*macNote{f.th.ID: n}
+	d.pushMacNotice(f.th, n)
+	d.wg.Wait()
+	d.handle(<-d.events)
+	if n.msg == 0 {
+		t.Fatal("missing notice")
+	}
+	n.setWant("current")
+	d.onMacSent(evMacSent{thread: f.th.ID, note: n, revision: n.revision.Load(), err: &telegram.APIError{Code: 429, RetryAfter: 9 * time.Second}})
+	d.retryMacNotices(now.Add(8 * time.Second))
+	if n.busy {
+		t.Fatal("early retry")
+	}
+	now = now.Add(9 * time.Second)
+	d.retryMacNotices(now)
+	if !n.busy {
+		t.Fatal("missing retry")
+	}
+	d.wg.Wait()
+	d.handle(<-d.events)
+	if n.shown != "current" || len(srv.Calls("editMessageText")) != 1 || n.retry.failures != 0 {
+		t.Fatal("edit did not recover")
+	}
+}
+
 func TestNameSyncCoalescesAndReadsLatestAfterLimit(t *testing.T) {
 	f := newRenameFixture(t, false, false)
 	d := f.d

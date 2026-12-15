@@ -105,13 +105,29 @@ func (d *daemon) threadOf(conv int64) (store.Thread, bool) {
 // onChanges applies the registry's changes (flow 1).
 const processStartTimeResolution = time.Second // ps lstart reports process starts to whole seconds.
 
+func routineBoardStatusChanges(chs []registry.Change) bool {
+	if len(chs) == 0 {
+		return false
+	}
+	for _, c := range chs {
+		if c.Kind != registry.StateChanged || (c.State != "working" && c.State != "idle" && c.State != "done") {
+			return false
+		}
+	}
+	return true
+}
+
 func processStartedDuringRun(processStartedAt, daemonStartedAt time.Time) bool {
 	return !processStartedAt.IsZero() && processStartedAt.After(daemonStartedAt.Add(-processStartTimeResolution))
 }
 
 func (d *daemon) onChanges(chs []registry.Change) {
 	if len(chs) > 0 {
-		d.boardDirty() // an agent came, went, or changed its state
+		if routineBoardStatusChanges(chs) {
+			d.boardStatusDirty()
+		} else {
+			d.boardDirty() // a structural or important state change
+		}
 	}
 	for _, c := range chs {
 		d.logAgentTransition(c)
@@ -337,7 +353,7 @@ func (d *daemon) syncTopicName(id int64, retry *autoEdit) {
 	if !retry.ready(name, d.now()) {
 		return
 	}
-	err = d.editTopicFor(th, name, "topic_name_sync")
+	err = d.editTopicFor(th, name, "topic_name_sync", retry.key == name && retry.failures > 0)
 	switch c := telegram.Classify(err); c {
 	case telegram.ClassNone, telegram.ClassNotModified:
 		*retry = autoEdit{}
@@ -873,7 +889,7 @@ func (d *daemon) checkTopicFor(th store.Thread, operation string) topicCheck {
 	if th.ID <= 0 || th.ChatID == 0 || th.MessageThreadID <= 0 || th.Name == "" {
 		return topicCheckUnknown
 	}
-	err := d.editTopicFor(th, th.Name, operation)
+	err := d.editTopicFor(th, th.Name, operation, false)
 	if verifiedTopicDeletionResponse(err) {
 		return topicCheckDeleted
 	}

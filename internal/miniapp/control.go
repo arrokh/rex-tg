@@ -48,7 +48,7 @@ type ControlAgent struct {
 	Pane     int64         `json:"pane"`
 	Conv     int64         `json:"conv,omitempty"`     // the current conversation id in rex-tg
 	Name     string        `json:"name"`               // the name of its topic, or the one a topic would get
-	Label    string        `json:"label"`              // the pane's own name in Rex ("" for none)
+	Label    string        `json:"label"`              // the safe Rex window, terminal, or pane label shown in the agent identity
 	Agent    string        `json:"agent"`              // "Claude Code", "pi", "Codex"
 	Emoji    string        `json:"emoji"`              // the state's emoji
 	State    string        `json:"state"`              // "working", "idle", "waiting for you", …

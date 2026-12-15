@@ -266,7 +266,8 @@ func (c *Client) call(ctx context.Context, method string, timeout time.Duration,
 		return err
 	}
 	other := 1 - route
-	err = c.attempt(ctx, c.fo.clients[other], method, timeout, contentType, body, out)
+	fallbackCtx := withRequestKind(ctx, requestFallback)
+	err = c.attempt(fallbackCtx, c.fo.clients[other], method, timeout, contentType, body, out)
 	c.fo.report(ctx, other, err)
 	return err
 }
@@ -387,6 +388,7 @@ func (c *Client) GetMe(ctx context.Context) (User, error) {
 // GetUpdates long-polls for updates. allowed lists update types; nil leaves
 // Telegram's default. The HTTP timeout is timeoutSec plus 10 s.
 func (c *Client) GetUpdates(ctx context.Context, offset int64, timeoutSec int, allowed []string) ([]Update, error) {
+	ctx = WithSource(ctx, "polling")
 	if timeoutSec < 0 {
 		timeoutSec = 0
 	}

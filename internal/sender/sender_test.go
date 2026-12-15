@@ -304,6 +304,46 @@ func TestRateLimitWaitsAndRetriesOnce(t *testing.T) {
 	}
 }
 
+func TestSenderRetryTelemetryCountsInitialAndRetry(t *testing.T) {
+	var logs synchronizedBuffer
+	e := newEnv(t, sender.Options{})
+	tg := e.srv.Client(telegram.WithClock(e.clk.Now), telegram.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	e.s = sender.New(e.st, tg, sender.Options{Now: e.clk.Now, Sleep: e.clk.Sleep})
+	th := e.topic(1)
+	id := e.enqueue(th, "telemetry-retry", store.FormatPlain, "private payload")
+	// A cancelled budget wait leaves a floor but has made no HTTP attempt.
+	if ok, err := e.st.ClaimPart(t.Context(), id, 0, 42); err != nil || !ok {
+		t.Fatalf("claim: %v, %v", ok, err)
+	}
+	if err := e.st.ReleasePart(t.Context(), id, 0); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.FailNext("sendMessage", 1, 429, "Too Many Requests: retry after 1", 1)
+	e.start()
+	e.waitState(id, store.OutboxSent)
+	e.srv.FailNext("sendMessage", 1, 429, "Too Many Requests: retry after 1", 1)
+	if err := e.s.Call(sender.PriorityAlert, func(ctx context.Context, tg *telegram.Client) error {
+		_, err := tg.SendMessage(telegram.WithSource(ctx, "alert"), telegram.SendMessageParams{ChatID: chat, Text: "alert"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tg.FlushRequestCounts()
+
+	for _, want := range []string{
+		`attempts=map[outbox.sendMessage:1] initial=map[outbox.sendMessage:1] retries=map[]`,
+		`attempts="map[alert.sendMessage:1 outbox.sendMessage:1]" initial=map[alert.sendMessage:1] retries=map[outbox.sendMessage:1]`,
+		`attempts=map[alert.sendMessage:1] initial=map[] retries=map[alert.sendMessage:1]`,
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("missing %q in sender retry telemetry: %s", want, logs.String())
+		}
+	}
+	if strings.Contains(logs.String(), "private payload") || strings.Contains(logs.String(), "telemetry-retry") || strings.Contains(logs.String(), e.srv.Token()) {
+		t.Fatal("sender retry telemetry included request data or credentials")
+	}
+}
+
 // A Call whose method is held waits for the end of the hold, without using
 // its attempts, and then goes out once.
 func TestHeldCallWaitsForTheHold(t *testing.T) {

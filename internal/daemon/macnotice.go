@@ -3,7 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sync/atomic"
+	"time"
 
 	"rex-tg/internal/sender"
 	"rex-tg/internal/store"
@@ -30,28 +33,34 @@ const (
 	noHeldMacAnswerText = "There is no held Mac answer to post."
 )
 
+var errMacNoticeObsolete = errors.New("obsolete Mac notice update")
+
 func macNoticeKey(thread int64) string { return fmt.Sprintf("mac_notice:%d", thread) }
 func macAnswerKey(thread int64) string { return fmt.Sprintf("mac_answer:%d", thread) }
 
 // macNote is the notice of one hold (core).
 type macNote struct {
-	chat, msg int64  // msg is 0 until the post returned
-	want      string // the HTML to show
-	shown     string // the HTML that Telegram has
-	button    bool   // Telegram shows the button
-	busy      bool   // a post or an edit is on its way
-	failed    bool   // the post failed: no notice for this hold
-	closing   bool   // the hold ended: finish what is on its way, then stop
+	chat, msg  int64  // msg is 0 until the post returned
+	want       string // the HTML to show
+	shown      string // the HTML that Telegram has
+	button     bool   // Telegram shows the button
+	busy       bool   // a post or an edit is on its way
+	failed     bool   // the post failed: no notice for this hold
+	closing    bool   // the hold ended: finish what is on its way, then stop
+	wantButton bool   // the button state wanted by the next update
+	revision   atomic.Uint64
+	retry      autoEdit
 }
 
 // evMacSent reports the end of a post or an edit of a notice.
 type evMacSent struct {
-	thread int64
-	note   *macNote
-	msg    int64 // the posted message, for a post
-	html   string
-	button bool
-	err    error
+	thread   int64
+	note     *macNote
+	msg      int64 // the posted message, for a post
+	html     string
+	button   bool
+	revision uint64
+	err      error
 }
 
 // showMacNotice shows the notice of a topic's hold in the state that html
@@ -62,8 +71,15 @@ func (d *daemon) showMacNotice(th store.Thread, html string) {
 		n = &macNote{chat: th.ChatID}
 		d.macNotes[th.ID] = n
 	}
-	n.want = html
+	n.setWant(html)
 	d.pushMacNotice(th, n)
+}
+
+func (n *macNote) setWant(html string) {
+	if n.want != html {
+		n.want = html
+		n.revision.Add(1)
+	}
 }
 
 // storedMacNote returns the notice of a topic's hold: the one in memory, or
@@ -91,17 +107,32 @@ func (d *daemon) storedMacNote(th store.Thread) *macNote {
 // cannot arrive in the wrong order.
 func (d *daemon) pushMacNotice(th store.Thread, n *macNote) {
 	button := !n.closing && d.hasHeldAnswer(th.ID)
+	if button != n.wantButton {
+		n.wantButton = button
+		n.revision.Add(1)
+	}
+	key := fmt.Sprint(n.revision.Load())
+	if !n.closing && n.retry.key == key && !n.retry.ready(key, d.now()) {
+		return
+	}
 	if n.busy || n.failed || (n.closing && n.msg == 0) || (n.want == n.shown && button == n.button) {
 		return // a closing notice is only edited, never posted
 	}
 	n.busy = true
 	html, chat, msg, topic := n.want, n.chat, n.msg, th.MessageThreadID
 	markup := macMarkup(button)
-	thread := th.ID
+	thread, revision := th.ID, n.revision.Load()
+	retrying := msg != 0 && n.retry.key == key && n.retry.failures > 0
 	d.spawn(func() {
-		ev := evMacSent{thread: thread, note: n, msg: msg, html: html, button: button}
-		ev.err = d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
+		ev := evMacSent{thread: thread, note: n, msg: msg, html: html, button: button, revision: revision}
+		update := func(ctx context.Context, tg *telegram.Client) error {
+			if n.revision.Load() != revision {
+				return errMacNoticeObsolete
+			}
 			ctx = telegram.WithSource(ctx, "mac_notice")
+			if retrying {
+				ctx = telegram.WithRetry(ctx)
+			}
 			if msg == 0 {
 				m, err := tg.SendMessage(ctx, telegram.SendMessageParams{
 					ChatID: chat, MessageThreadID: topic, Text: html, ParseMode: "HTML",
@@ -117,7 +148,12 @@ func (d *daemon) pushMacNotice(th store.Thread, n *macNote) {
 				return nil
 			}
 			return err
-		})
+		}
+		if msg == 0 {
+			ev.err = d.snd.Call(sender.PriorityEdit, update) // posts retain at-most-once retry rules
+		} else {
+			ev.err = d.snd.TryEdit(update) // optional edits are never replayed with stale content
+		}
 		d.emit(ev)
 	})
 }
@@ -131,6 +167,10 @@ func (d *daemon) onMacSent(e evMacSent) {
 	if !live && !n.closing {
 		return
 	}
+	if errors.Is(e.err, errMacNoticeObsolete) {
+		d.pushCurrentMacNotice(e.thread, n, live)
+		return
+	}
 	switch {
 	case e.err == nil:
 		if n.msg == 0 {
@@ -142,6 +182,7 @@ func (d *daemon) onMacSent(e evMacSent) {
 			}
 		}
 		n.shown, n.button = e.html, e.button
+		n.retry = autoEdit{}
 	case n.msg == 0:
 		// Never post it again on a guess: it may have arrived.
 		n.failed = true
@@ -162,9 +203,35 @@ func (d *daemon) onMacSent(e evMacSent) {
 		if d.ctx.Err() == nil {
 			d.log.Debug("mac notice: edit", "thread", e.thread, "err", e.err)
 		}
-		return // an edit is safe to try again with the next state
+		if n.revision.Load() != e.revision {
+			d.pushCurrentMacNotice(e.thread, n, live)
+		} else if live && !n.closing {
+			n.retry.failed(fmt.Sprint(e.revision), e.err, d.now())
+		}
+		return
 	}
-	th, err := d.st.Thread(d.ctx, e.thread)
+	d.pushCurrentMacNotice(e.thread, n, live)
+}
+
+// Retry only edits of live notices. Re-read the current prompt and button
+// instead of replaying a snapshot captured before the rate limit.
+func (d *daemon) retryMacNotices(now time.Time) {
+	for id, n := range d.macNotes {
+		if n.busy || n.closing || n.msg == 0 || n.retry.next.IsZero() || now.Before(n.retry.next) {
+			continue
+		}
+		n.retry.next = time.Time{}
+		if n.retry.key == fmt.Sprint(n.revision.Load()) && n.retry.failures < maxAutoEdits {
+			d.pushCurrentMacNotice(id, n, true)
+		}
+	}
+}
+
+func (d *daemon) pushCurrentMacNotice(thread int64, n *macNote, live bool) {
+	if !live && !n.closing {
+		return
+	}
+	th, err := d.st.Thread(d.ctx, thread)
 	if err != nil || th.Status == store.ThreadClosed {
 		return
 	}
@@ -186,6 +253,7 @@ func (d *daemon) endMacNotice(th store.Thread) {
 		d.removeButtons(n.chat, n.msg)
 	default:
 		n.closing = true
+		n.revision.Add(1)
 		d.pushMacNotice(th, n)
 	}
 }

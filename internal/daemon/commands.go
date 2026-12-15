@@ -242,6 +242,7 @@ func (d *daemon) agentsView(mac map[int64]bool) (string, *telegram.InlineKeyboar
 	if err != nil {
 		return "", nil, "", err
 	}
+	d.labelRexPaneViews(ctx, views)
 	text, markup := d.renderAgents(views, mac, d.now())
 	return text, markup, d.boardDigest(views, mac), nil
 }

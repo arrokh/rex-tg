@@ -127,7 +127,7 @@ sequenceDiagram
   participant T as Telegram API
   A->>F: prompt line, then tool call lines
   F-->>B: tailer reads complete lines
-  B->>T: after 2 s without an answer: sendMessage (static progress, silent)
+  B->>T: after 5 s without an answer: sendMessage (static progress, silent)
   loop while the agent works
     A->>F: tool call, tool result, commentary
   end
@@ -366,7 +366,7 @@ In progress mode, a turn that lasts longer than `progress_delay` gets one silent
 
 - The message has no agent commentary, tool names or labels, command text, output, or elapsed time. A new message never changes while its turn runs, including when a prompt blocks the agent or another message appears below it. On recovery, an active message created by an older version is edited to remove its old details and show `⏳ Working…`; another restart during that turn may repeat the same safe edit. rex-tg sends no Telegram typing action for agent progress.
 - **A reply to a steered prompt.** When you send a Telegram message while the agent is already working, the first non-final assistant text after it is posted as a separate answer message. The progress message stays unchanged; the agent remains in the same turn and topic.
-- **When it appears.** The default delay is 2 seconds, so a quick answer does not flash a progress message first. If an answer arrives before the message is sent, no progress message appears.
+- **When it appears.** The default delay is 5 seconds, so a quick answer does not flash a progress message first. If an answer arrives before the message is sent, no progress message appears.
 - **Silent.** The progress message is sent with `disable_notification`. Only the agent's answer (its first message) and a prompt that waits for you (an alert or its reminder) make a sound; notices, the waiting notice, command replies, block-mode text, and prompts typed on the Mac are silent.
 - **At the end (D13).** A kept progress message becomes one short summary label: `✅ Done`, `⏹ Interrupted`, `🔴 Stopped`, or `❌ Error`. The answer is sent as a normal message. Summary labels do not expose agent text or tool details.
 - **Short turns leave no summary.** A turn that ends with its answer in less than `[display] summary_after` (2 minutes) deletes its progress message instead (the sender's `Remove`), so short turns leave just their answers. A longer turn, an error, a stop, and an interrupted turn keep the summary. `Remove` deletes only the running turn's progress message: a kept summary of an earlier turn stays, and a message whose send outcome is unknown has no number to delete. An answer that arrives after an interrupted summary does not restore a removed message.
@@ -422,9 +422,9 @@ Set per topic with `/mode`:
 The user may write in the pane on the Mac for a while, then go on from the phone. While they work on the Mac, the topic should not repeat everything.
 
 - A prompt typed on the Mac starts a hold (`[display] mac_notice`, on by default).
-- The topic gets one silent notice: `💻 In use on the Mac · working…`, the latest Mac prompt, and "Replies stay on the Mac. Write here to go on in Telegram."
+- The topic gets one silent notice: `💻 In use on the Mac`, the latest Mac prompt, and "Replies stay on the Mac. Write here to go on in Telegram."
 - The prompts, progress, typing, and answers of held turns are not posted.
-- The notice is edited as the turns go on: `✅ done`, `⚠️ ended with an error`, or `🔴 agent stopped`, and the next Mac prompt. It is posted once and then only edited, so it makes no sound again.
+- The notice changes for a new prompt or button, not routine working/done transitions. It is posted once and then only edited, so it makes no sound again.
 - When an answer was held, the notice has a `📄 Last answer` button. It posts the newest held answer, like any answer, once. `/last` in the linked topic does the same thing; both use the answer's stable outbox key, so the command and button cannot post duplicates. If no answer is held, `/last` or a button tap says there is no held Mac answer to post; this does not mean the topic has no previously posted answer.
 - A message from Telegram ends the hold. Its turn is shown as usual. The old notice keeps its text, but loses its button, and the held answer is dropped. The next Mac prompt starts a new hold with a new notice at the bottom of the topic.
 - A turn that Telegram already sees stays shown: a Mac prompt sent into a running Telegram turn only updates the notice, and the turn's end sets it to done.
@@ -548,7 +548,7 @@ The first line is the topic name (section 7), the state, and how long the agent 
 **The live board.** The list shows the agents that wait for you first, then the working ones, then the idle ones.
 
 - The newest `/agents` message (or the one whose `↻ Refresh` you tapped) is live. rex-tg edits it when the list or its buttons change. Elapsed times are snapshots. Tap `↻ Refresh` to update them.
-- Automatic edits make no sound and come at most every 3 seconds. Elapsed time alone never triggers an edit. Older lists stay as they were.
+- Automatic edits make no sound and come at most every 3 seconds. Routine state changes settle for 12 seconds first. Elapsed time alone never triggers an edit. Older lists stay as they were.
 - Pin the live list to keep it at hand. The key-value table (`agents_board`) stores the message address and a digest of the list without ages, including button targets. After a restart the board can detect a change without sending a test edit.
 - A redraw uses the registry's state, so it runs no Rex scan. `↻ Refresh` scans first.
 - The list stays within Telegram's limits (4096 characters, 100 buttons): at most 20 agents, and then "… and N more". The waiting ones come first, so they are never cut.
@@ -703,9 +703,9 @@ Timeouts:
 - `getUpdates` waits up to 25 seconds, with an HTTP timeout of 35 seconds. It asks only for `message`, `edited_message`, and `callback_query` updates.
 - Sends, edits, and deletes have an HTTP timeout of 15 seconds. A send that times out is `unknown`.
 - Connecting and the TLS handshake time out after 5 seconds each. TCP keepalive (5 s idle, 3 probes 3 s apart) ends a dead connection in about 15 seconds, so a silent outage does not hold a long poll for its whole timeout. Connections still use `SO_LINGER` 0 and HTTP/1.1 only.
-- After a network failure, the poll loop (and the startup `getMe`) retries after 0.5 s, doubling to 2 s. After an API error, it retries after 1 s, doubling to 30 s, and waits at least `retry_after` for a 429. The first failure of an outage is logged as a warning, later ones as debug, and one info line says when Telegram is reachable again and how long it was down.
+- After a network failure, the poll loop (and the startup `getMe`) retries after 0.5 s, doubling to 60 s. After an API error, it retries after 1 s, doubling to 30 s, and waits at least `retry_after` for a 429. The first failure of an outage is logged as a warning, later ones as debug, and one info line says when Telegram is reachable again and how long it was down.
 - `telegram.proxy` (optional) sends all Telegram traffic through an `http`, `https`, `socks5`, or `socks5h` proxy. When empty, `HTTPS_PROXY` and `ALL_PROXY` apply.
-- `telegram.fallback` (default true, used only when `telegram.proxy` is set; an environment proxy has no fallback) lets the client use the direct route when the proxy fails. The client keeps a current route, the proxy at first. After 3 failures in a row that prove the request was not sent (`NotSentError`), later calls use the other route, and the same rule switches back. This includes long polls. A request that was not sent is also tried once at once on the other route, since nothing was posted. A failure with an unknown outcome is never sent again on the other route, so the at-most-once rule holds (9.1); it neither counts as a failure nor resets the run. An answer from Telegram, even a refusal, resets the run. Each switch logs one line, `Telegram route: direct` or `Telegram route: proxy`, with the reason class and never a URL.
+- `telegram.fallback` (default true, used only when `telegram.proxy` is set; an environment proxy has no fallback) lets the client use the direct route when the proxy fails. The client keeps a current route, the proxy at first. The last route to get a Telegram response becomes preferred. Two failed routes leave the preference alone. This includes long polls. A request that was not sent is also tried once at once on the other route, since nothing was posted. A failure with an unknown outcome is never sent again on the other route, so the at-most-once rule holds (9.1). An API refusal still proves connectivity. Each switch logs one line, `Telegram route: direct` or `Telegram route: proxy`, with reason `response` and never a URL.
 
 Telegram errors:
 
@@ -746,7 +746,7 @@ All topics are in one private chat, so they share one budget. The [Telegram FAQ]
 - When the wait ends, the main chat gets one silent note with the start and end of the wait. If the wait ended while rex-tg was stopped, the note comes after the next start.
 - `/status` shows the hold in one line while it lasts.
 - Progress mode sends one silent working message and, when retained, edits it once into the final summary. It makes no routine non-final progress edits or typing-action calls; recovery may edit a pre-static message once. The sender's legacy progress-edit budget remains for compatibility; the final summary edit is not counted.
-- Each 429 from Telegram is logged with its source, method, and wait. `Telegram requests` aggregates attempts by source and method every five minutes, on a 429, and on shutdown. It counts fallback attempts separately, not local hold refusals. These counts do not prove delivery or identify Telegram’s quota.
+- Each 429 from Telegram is logged with its source, method, and wait. `Telegram requests` aggregates attempts by source and method every five minutes, on a 429, and on shutdown. Retry attribution for outbox parts uses the last 128 attempts in this process, not the delivery floor. It counts fallback attempts separately, not local hold refusals. These counts do not prove delivery or identify Telegram’s quota.
 - When the budget is short, answers and alerts take priority over new progress messages.
 
 ### 9.4 Text length
@@ -1085,7 +1085,7 @@ backfill = 3                 # final answers to post when a topic opens
 show_mac_prompts = true
 mac_notice = true            # hold Mac turns behind one notice (8.4a)
 turn_images = 4              # images the agent looked at that come after an answer that names no image file (0 = off)
-progress_delay = "2s"
+progress_delay = "5s"
 progress_edit_interval = "1m" # accepted for compatibility; static progress ignores it
 progress_animation = "0s" # accepted for compatibility; ignored
 quick_replies = []

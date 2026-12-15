@@ -143,16 +143,19 @@ const (
 
 // Sender writes to Telegram.
 type Sender struct {
-	inflight   atomic.Int64 // requests to Telegram under way (execute)
-	st         *store.Store
-	tg         *telegram.Client
-	now        func() time.Time
-	sleep      func(ctx context.Context, d time.Duration) error
-	log        *slog.Logger
-	checkDelay time.Duration
-	markup     func(store.Part) *telegram.InlineKeyboardMarkup
-	keyboard   func(store.Part) *telegram.ReplyKeyboardMarkup
-	polled     func(time.Time) bool
+	// Bounded, process-local telemetry owned by the send loop.
+	recentAttempts [128]partAttempt
+	nextAttempt    int
+	inflight       atomic.Int64 // requests to Telegram under way (execute)
+	st             *store.Store
+	tg             *telegram.Client
+	now            func() time.Time
+	sleep          func(ctx context.Context, d time.Duration) error
+	log            *slog.Logger
+	checkDelay     time.Duration
+	markup         func(store.Part) *telegram.InlineKeyboardMarkup
+	keyboard       func(store.Part) *telegram.ReplyKeyboardMarkup
+	polled         func(time.Time) bool
 
 	events chan Event
 	wake   chan struct{}
@@ -265,13 +268,14 @@ func (s *Sender) Wake() {
 
 // job is a one-off request: a Call, a reaction, typing, or a delete.
 type job struct {
-	prio      Priority
-	seq       uint64
-	notBefore time.Time
-	attempts  int
-	typing    bool
-	run       func(ctx context.Context, j *job) jobResult
-	done      chan error
+	prio         Priority
+	seq          uint64
+	notBefore    time.Time
+	attempts     int
+	retryRequest bool
+	typing       bool
+	run          func(ctx context.Context, j *job) jobResult
+	done         chan error
 }
 
 type jobResult struct {
@@ -317,7 +321,7 @@ func (s *Sender) call(prio Priority, fn func(context.Context, *telegram.Client) 
 		if err := s.token(ctx); err != nil {
 			return jobResult{err: err}
 		}
-		err := fn(ctx, s.tg)
+		err := fn(j.requestContext(ctx), s.tg)
 		switch telegram.Classify(err) {
 		case telegram.ClassNone:
 			s.netUp()
@@ -346,14 +350,17 @@ func (s *Sender) call(prio Priority, fn func(context.Context, *telegram.Client) 
 					s.takeHeld()
 					return jobResult{err: err}
 				}
+				j.retryRequest = true
 				return jobResult{retry: true}
 			}
 			if j.attempts++; j.attempts < maxAttempts {
+				j.retryRequest = true
 				return jobResult{retry: true, delay: backoff(j.attempts - 1)}
 			}
 		case telegram.ClassNotSent:
 			s.netDown()
 			if j.attempts++; retry && j.attempts < maxAttempts {
+				j.retryRequest = true
 				return jobResult{retry: true}
 			}
 		case telegram.ClassBlocked:
@@ -432,9 +439,11 @@ func (s *Sender) queueReaction(r store.PendingReaction) {
 			// Reactions are idempotent. A long hold defers the desired
 			// reaction without spending attempts.
 			if heldErr(err) {
+				j.retryRequest = true
 				return jobResult{retry: true}
 			}
 			j.attempts++
+			j.retryRequest = true
 			return jobResult{retry: true, delay: backoff(j.attempts - 1)}
 		}
 		if v != vOK {
@@ -838,7 +847,7 @@ func (s *Sender) execute(ctx context.Context, w work) {
 		}
 	case wJob:
 		s.removeJob(w.job)
-		res := w.job.run(ctx, w.job)
+		res := w.job.run(w.job.requestContext(ctx), w.job)
 		if res.retry {
 			res.delay = max(res.delay, s.takeHeld())
 			w.job.notBefore = s.now().Add(res.delay)
@@ -872,6 +881,13 @@ func (s *Sender) execute(ctx context.Context, w work) {
 		}
 		s.takeHeld() // a requeue took it, or the operation ended
 	}
+}
+
+func (j *job) requestContext(ctx context.Context) context.Context {
+	if j.retryRequest {
+		return telegram.WithRetry(ctx)
+	}
+	return ctx
 }
 
 func backoff(attempts int) time.Duration {

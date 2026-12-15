@@ -42,7 +42,7 @@ func TestBoardEditsOnlyForChangesOrExplicitRefresh(t *testing.T) {
 		if err := d.st.SetPaneState(d.ctx, f.pane.ID, state, "", now); err != nil {
 			t.Fatal(err)
 		}
-		d.boardDirty()
+		d.boardStatusDirty()
 	}
 	check := func(edits int, want string) {
 		t.Helper()
@@ -69,6 +69,7 @@ func TestBoardEditsOnlyForChangesOrExplicitRefresh(t *testing.T) {
 	check(1, "idle · 5m")
 	now = now.Add(time.Minute)
 	setState("working")
+	now = now.Add(d.timing.BoardDebounce)
 	d.tickBoard(now)
 	check(2, "working · now")
 
@@ -118,10 +119,98 @@ func TestBoardEditsOnlyForChangesOrExplicitRefresh(t *testing.T) {
 	}
 	check(5, "working · 1h")
 	setState("working")
-	now = now.Add(d.timing.BoardEdit)
+	now = now.Add(d.timing.BoardEdit + d.timing.BoardDebounce)
 	if err := d.st.SetThreadStatus(d.ctx, f.th.ID, store.ThreadLive); err != nil {
 		t.Fatal(err)
 	}
 	d.tickBoard(now)
 	check(6, "working · now")
+}
+
+func TestBoardDebouncesRoutineStatusAndKeepsImportantUpdatesPrompt(t *testing.T) {
+	f := newRenameFixture(t, false, false)
+	d := f.d
+	d.timing.BoardEdit = time.Second
+	d.timing.BoardDebounce = 12 * time.Second
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	d.now = func() time.Time { return now }
+	d.reg = registry.New(d.st, nil, registry.Options{})
+	srv := tgtest.New(t)
+	d.snd = sender.New(d.st, srv.Client(), sender.Options{Burst: 20})
+	ctx, cancel := context.WithCancel(d.ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = d.snd.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	drain := func() {
+		d.wg.Wait()
+		for len(d.events) > 0 {
+			d.handle(<-d.events)
+		}
+	}
+	if err := d.st.SetThreadName(d.ctx, f.th.ID, f.conv.Title); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.st.SetPaneState(d.ctx, f.pane.ID, "error", "", now); err != nil {
+		t.Fatal(err)
+	}
+	d.sendAgents(f.th.ChatID, 0, nil)
+	drain()
+
+	if err := d.st.SetPaneState(d.ctx, f.pane.ID, "working", "", now); err != nil {
+		t.Fatal(err)
+	}
+	d.boardStatusDirty()
+	now = now.Add(8 * time.Second)
+	if err := d.st.SetPaneState(d.ctx, f.pane.ID, "idle", "", now); err != nil {
+		t.Fatal(err)
+	}
+	d.boardStatusDirty() // the latest churn restarts the debounce
+	now = now.Add(3 * time.Second)
+	d.tickBoard(now)
+	drain()
+	if edits := len(srv.Calls("editMessageText")); edits != 0 {
+		t.Fatalf("routine status edited before debounce: %d calls", edits)
+	}
+	now = now.Add(9 * time.Second)
+	d.tickBoard(now)
+	drain()
+	if edits := len(srv.Calls("editMessageText")); edits != 1 {
+		t.Fatalf("routine status edits after debounce = %d, want 1", edits)
+	}
+	if got := srv.Messages(f.th.ChatID)[0].Text; !strings.Contains(got, "idle · now") {
+		t.Fatalf("debounced status = %q", got)
+	}
+
+	// Waiting-for-you status is important: it skips the routine debounce,
+	// while retaining the existing minimum spacing between board edits.
+	if err := d.st.SetPaneState(d.ctx, f.pane.ID, "blocked", "", now); err != nil {
+		t.Fatal(err)
+	}
+	if routineBoardStatusChanges([]registry.Change{{Kind: registry.StateChanged, State: "blocked"}}) {
+		t.Fatal("blocked status classified as routine")
+	}
+	d.boardDirty()
+	now = now.Add(d.timing.BoardEdit)
+	d.tickBoard(now)
+	drain()
+	if edits := len(srv.Calls("editMessageText")); edits != 2 {
+		t.Fatalf("important status edit count = %d, want 2", edits)
+	}
+	if got := srv.Messages(f.th.ChatID)[0].Text; !strings.Contains(got, "waiting for you") {
+		t.Fatalf("important status = %q", got)
+	}
+
+	// Explicit refresh is direct and is not held behind a pending debounce.
+	if err := d.st.SetPaneState(d.ctx, f.pane.ID, "idle", "", now); err != nil {
+		t.Fatal(err)
+	}
+	d.boardStatusDirty()
+	d.refreshAgents(f.th.ChatID, d.board.msg, nil)
+	drain()
+	if edits := len(srv.Calls("editMessageText")); edits != 3 {
+		t.Fatalf("explicit refresh edit count = %d, want 3", edits)
+	}
+	if got := srv.Messages(f.th.ChatID)[0].Text; !strings.Contains(got, "idle · now") {
+		t.Fatalf("explicit refresh did not show current state: %q", got)
+	}
 }

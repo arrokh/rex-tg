@@ -101,7 +101,7 @@ func (s *Sender) sendTextKeys(ctx context.Context, threadID, chatID, topicID int
 		if err := s.token(ctx); err != nil {
 			return 0, vUnknown, err
 		}
-		m, err = s.tg.SendMessage(ctx, p)
+		m, err = s.tg.SendMessage(telegram.WithRetry(ctx), p)
 		v = s.judge(err, threadID)
 	}
 	if v == vOK {
@@ -148,14 +148,14 @@ func (s *Sender) sendRich(ctx context.Context, p store.Part, silent bool) (int64
 	s.log.Warn("rich message rejected; falling back", "outbox", p.OutboxID, "part", p.Part, "err", err)
 	if format.UTF16Len(p.Content) <= maxFallbackText {
 		if ms := format.Messages(p.Content, maxFallbackText, maxFallbackText); len(ms) == 1 {
-			return s.sendText(ctx, p.ThreadID, p.ChatID, p.MessageThreadID, ms[0].HTML, true, silent, markup)
+			return s.sendText(telegram.WithRetry(ctx), p.ThreadID, p.ChatID, p.MessageThreadID, ms[0].HTML, true, silent, markup)
 		}
 	}
 	if err := s.token(ctx); err != nil {
 		return 0, vUnknown, err
 	}
 	name := fmt.Sprintf("reply-%d.md", p.OutboxID)
-	m, err = s.tg.SendDocument(ctx, p.ChatID, p.MessageThreadID, name, []byte(p.Content), "", silent)
+	m, err = s.tg.SendDocument(telegram.WithRetry(ctx), p.ChatID, p.MessageThreadID, name, []byte(p.Content), "", silent)
 	return m.MessageID, s.judge(err, p.ThreadID), err
 }
 
@@ -325,9 +325,23 @@ func (s *Sender) Recover(ctx context.Context) error {
 	return nil
 }
 
+type partAttempt struct {
+	id   int64
+	part int
+}
+
 // sendPart claims one part, sends it, and records the outcome.
 func (s *Sender) sendPart(ctx context.Context, p store.Part) {
 	ctx = telegram.WithSource(ctx, "outbox")
+	// A claim may have been released before a request (e.g. token wait).
+	// Never use the delivery floor to infer a previous HTTP attempt.
+	key := partAttempt{p.OutboxID, p.Part}
+	for _, prev := range s.recentAttempts {
+		if prev == key {
+			ctx = telegram.WithRetry(ctx)
+			break
+		}
+	}
 	bg := context.WithoutCancel(ctx)
 	// The newest message number known before the send: if the part arrives,
 	// its number is higher (see checkPart).
@@ -356,6 +370,10 @@ func (s *Sender) sendPart(ctx context.Context, p store.Part) {
 		v    verdict
 		serr error
 	)
+	ctx = telegram.ObserveAttempts(ctx, func() {
+		s.recentAttempts[s.nextAttempt] = key
+		s.nextAttempt = (s.nextAttempt + 1) % len(s.recentAttempts)
+	})
 	switch p.Format {
 	case store.FormatHTML, store.FormatPlain:
 		markup := resendMarkup(p)
@@ -529,6 +547,7 @@ func (s *Sender) checkPart(ctx context.Context, j *job, c *partCheck, outboxID i
 		}
 	case vRetry: // nothing was posted: the network or the rate limit
 		j.attempts++
+		j.retryRequest = true
 		return jobResult{retry: true, delay: backoff(j.attempts - 1)}
 	case vUnknown:
 		if ctx.Err() != nil && isTokenWait(err) {
@@ -537,6 +556,7 @@ func (s *Sender) checkPart(ctx context.Context, j *job, c *partCheck, outboxID i
 		// The note may have arrived: its number is then unknown too, and
 		// the next try finds a gap. After a few tries, the notice comes.
 		if j.attempts++; j.attempts < 3 {
+			j.retryRequest = true
 			return jobResult{retry: true, delay: s.checkDelay}
 		}
 		if err := s.giveUpCheck(bg, p); err != nil {

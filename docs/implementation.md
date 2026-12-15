@@ -335,7 +335,7 @@ Pure. One `Tracker` per topic. Times come from the caller.
 type State string // "idle", "working", "done", "blocked", "error"
 type Settings struct{ Mode, Verbose string; Reasoning, ShowMacPrompts, MacNotice bool } // Mode: progress|block|final; Verbose: off|on|full
 type Config struct {
-	ProgressDelay, AnswerGrace, StoppedGrace, SummaryAfter time.Duration // 2s, 5s, 2s; SummaryAfter is configured per display
+	ProgressDelay, AnswerGrace, StoppedGrace, SummaryAfter time.Duration // 5s, 5s, 2s; SummaryAfter is configured per display
 	Redact                                                  func(string) string
 }
 func New(cfg Config, s Settings) *Tracker

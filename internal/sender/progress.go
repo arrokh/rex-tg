@@ -10,11 +10,12 @@ import (
 
 // progOp is a queued progress operation.
 type progOp struct {
-	kind      ProgressKind
-	html      string
-	seq       uint64
-	attempts  int
-	notBefore time.Time
+	kind         ProgressKind
+	html         string
+	seq          uint64
+	attempts     int
+	retryRequest bool
+	notBefore    time.Time
 }
 
 // Progress queues a change to a topic's progress message. Operations of a topic
@@ -102,7 +103,11 @@ func (s *Sender) runProgress(ctx context.Context, tid int64, op *progOp) {
 		row.State = store.ProgressUnknown
 		_ = s.st.SaveProgress(bg, row)
 	}
-	pr := &progRun{s: s, ctx: telegram.WithSource(ctx, "progress"), bg: bg, th: th, row: row, has: has, op: op}
+	progressCtx := telegram.WithSource(ctx, "progress")
+	if op.retryRequest {
+		progressCtx = telegram.WithRetry(progressCtx)
+	}
+	pr := &progRun{s: s, ctx: progressCtx, bg: bg, th: th, row: row, has: has, op: op}
 	switch op.kind {
 	case Show:
 		if !has && op.attempts == 0 && op.notBefore.IsZero() && s.finishQueued(tid) {
@@ -154,6 +159,7 @@ func (p *progRun) retry(delay time.Duration) { p.s.requeue(p.th.ID, p.op, delay)
 // backoffOrDrop retries an idempotent request later; it reports false when the
 // attempts ran out.
 func (p *progRun) backoffOrDrop() bool {
+	p.op.retryRequest = true
 	if h := p.s.takeHeld(); h > 0 {
 		p.retry(h)
 		return true
@@ -370,9 +376,11 @@ func (s *Sender) deleteMessage(th store.Thread, messageID int64) {
 		switch s.judge(s.tg.DeleteMessage(ctx, th.ChatID, messageID), th.ID) {
 		case vRetry, vUnknown:
 			if h := s.takeHeld(); h > 0 {
+				j.retryRequest = true
 				return jobResult{retry: true, delay: h}
 			}
 			if j.attempts++; j.attempts < maxAttempts {
+				j.retryRequest = true
 				return jobResult{retry: true, delay: backoff(j.attempts - 1)}
 			}
 			s.log.Warn("delete: giving up", "thread", th.ID)
