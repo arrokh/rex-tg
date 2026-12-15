@@ -122,6 +122,7 @@ type renameReport struct {
 func (d *daemon) runRename(pl renamePlan) renameReport {
 	ctx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
 	defer cancel()
+	defer d.invalidateRexPaneNames()
 	var rep renameReport
 	topic := func() {
 		if pl.th != nil {
@@ -240,10 +241,10 @@ func (d *daemon) renameTopicNow(pl renamePlan, rep *renameReport) {
 
 // editTopic sets a topic's name in Telegram.
 func (d *daemon) editTopic(th store.Thread, name string) error {
-	return d.editTopicFor(th, name, "topic_rename")
+	return d.editTopicFor(th, name, "topic_rename", false)
 }
 
-func (d *daemon) editTopicFor(th store.Thread, name, operation string) error {
+func (d *daemon) editTopicFor(th store.Thread, name, operation string, retrying bool) error {
 	if d.editTopicFn != nil {
 		return d.editTopicFn(th, name)
 	}
@@ -251,6 +252,9 @@ func (d *daemon) editTopicFor(th store.Thread, name, operation string) error {
 	edit := func(ctx context.Context, tg *telegram.Client) error {
 		attempt++
 		started := time.Now()
+		if retrying {
+			ctx = telegram.WithRetry(ctx)
+		}
 		err := tg.EditForumTopic(telegram.WithSource(ctx, operation), th.ChatID, th.MessageThreadID, name)
 		d.logTelegramOperation(operation, "editForumTopic", attempt, started, err, "thread", th.ID)
 		return err

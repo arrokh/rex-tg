@@ -2,11 +2,13 @@ package daemon_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"rex-tg/internal/telegram/tgtest"
+	"rex-tg/internal/turn"
 )
 
 // macHoldTopic is a pi topic with the hold of Mac turns on.
@@ -34,26 +36,32 @@ func TestMacTurnsShowOneNoticeUntilTelegramWrites(t *testing.T) {
 	p.ToolCall("c1", "ls")
 	p.ToolResult("c1")
 	p.Final("fixed the login page")
-	e.waitFor("the notice says done", func() bool {
+	e.waitFor("the notice gets its Last answer button", func() bool {
 		m, _ := e.message(n.ID)
-		return strings.Contains(m.Text, "done") && m.Markup != nil
+		return m.Markup != nil
 	})
+	m, _ := e.message(n.ID)
+	if m.Text != n.Text {
+		t.Fatalf("Working/Done edited the static notice: %q, initial %q", m.Text, n.Text)
+	}
 	p.User("now the signup page")
 	e.waitFor("the notice shows the second prompt", func() bool {
 		m, _ := e.message(n.ID)
 		return strings.Contains(m.Text, "now the signup page")
 	})
+	beforeSecondDone, _ := e.message(n.ID)
 	p.Final("fixed the signup page")
-	e.waitFor("the notice says done again", func() bool {
-		m, _ := e.message(n.ID)
-		return strings.Contains(m.Text, "done")
-	})
+	waitHeldTurnSaved(e, n.ID)
+	m, _ = e.message(n.ID)
+	if m.Text != beforeSecondDone.Text || m.Edits != beforeSecondDone.Edits {
+		t.Fatalf("Working/Done edited the static notice: before=%+v after=%+v", beforeSecondDone, m)
+	}
 	e.never("a post of the Mac turns", 400*time.Millisecond, func() bool {
 		return len(e.botMessages(thread)) != before+1 || e.hasText(thread, "You (on Mac)") || e.hasText(thread, "fixed the")
 	})
 
 	// "📄 Last answer" posts the newest held answer, once.
-	m, _ := e.message(n.ID)
+	m, _ = e.message(n.ID)
 	e.pressButton(m, m.Markup.InlineKeyboard[0][0].CallbackData)
 	e.waitText(thread, "fixed the signup page")
 	e.pressButton(m, m.Markup.InlineKeyboard[0][0].CallbackData)
@@ -80,6 +88,75 @@ func TestMacTurnsShowOneNoticeUntilTelegramWrites(t *testing.T) {
 		t.Errorf("the new notice offers the old hold's answer: %+v", n2.Markup)
 	}
 	e.waitFor("the old notice loses its button", func() bool { m, _ := e.message(n.ID); return m.Markup == nil })
+}
+
+func TestMacNoticeSkipsObsoleteEditAfterRateLimit(t *testing.T) {
+	e, p, thread := macHoldTopic(t, "pi-mac-obsolete-edit")
+	p.User("first prompt")
+	note := e.waitText(thread, "In use on the Mac")
+	e.waitFor("the board Mac marker", func() bool {
+		for _, m := range e.botMessages(0) {
+			if strings.Contains(m.Text, "Active agents") && strings.Contains(m.Text, "on the Mac") {
+				return true
+			}
+		}
+		return false
+	})
+	e.tg.FailNext("editMessageText", 1, 429, "Too Many Requests", 3)
+	p.Final("answer")
+	e.waitFor("the rate-limited Last answer edit", func() bool {
+		m, _ := e.message(note.ID)
+		return len(macNoticeEdits(e, note.ID)) == 1 && m.Markup == nil
+	})
+
+	// The old optional edit is waiting for the sender's rate-limit hold. Newer
+	// prompts replace it, and the old text must not be sent on recovery.
+	p.User("obsolete prompt")
+	e.waitFor("the obsolete prompt saved", func() bool { return hasMacPromptSnapshot(e, "obsolete prompt") })
+	p.User("latest prompt")
+	e.waitFor("the latest Mac prompt saved", func() bool { return hasMacPromptSnapshot(e, "latest prompt") })
+	e.waitFor("the latest prompt sent after recovery", func() bool {
+		m, _ := e.message(note.ID)
+		return strings.Contains(m.Text, "latest prompt")
+	})
+	calls := macNoticeEdits(e, note.ID)
+	if len(calls) != 2 {
+		t.Fatalf("notice edit requests = %d, want the failed old edit and one current edit: %+v", len(calls), calls)
+	}
+	for _, call := range calls {
+		if text, _ := call.Params["text"].(string); strings.Contains(text, "obsolete prompt") {
+			t.Fatalf("obsolete prompt was sent after recovery: %q", text)
+		}
+	}
+}
+
+func hasMacPromptSnapshot(e *env, want string) bool {
+	st := e.peek()
+	keys, err := st.KeysWithPrefix(context.Background(), "turn:")
+	if err != nil {
+		return false
+	}
+	for _, key := range keys {
+		v, ok, err := st.Get(context.Background(), key)
+		if err != nil || !ok {
+			continue
+		}
+		var snap turn.Snapshot
+		if json.Unmarshal([]byte(v), &snap) == nil && snap.MacPrompt == want {
+			return true
+		}
+	}
+	return false
+}
+
+func macNoticeEdits(e *env, messageID int64) []tgtest.Call {
+	var out []tgtest.Call
+	for _, call := range e.tg.Calls("editMessageText") {
+		if id, _ := call.Params["message_id"].(float64); int64(id) == messageID {
+			out = append(out, call)
+		}
+	}
+	return out
 }
 
 func TestLastCommandPostsHeldMacAnswerOnce(t *testing.T) {
@@ -151,14 +228,14 @@ func TestTypedMessageIsNotHeldWhenItsEchoIsMissed(t *testing.T) {
 	e.waitText(thread, "the logs are fine")
 }
 
-// waitHeldTurnSaved waits until a held turn ended: its notice says done and
-// has the "📄 Last answer" button, and the tracker's state is saved with the
-// lines read (a stop before that reads the lines again after the start).
+// waitHeldTurnSaved waits until a held turn ended: its static notice has the
+// "📄 Last answer" button, and the tracker's state is saved with the lines
+// read (a stop before that reads the lines again after the start).
 func waitHeldTurnSaved(e *env, notice int64) {
 	e.t.Helper()
-	e.waitFor("the notice says done, with its button", func() bool {
+	e.waitFor("the static notice has its button", func() bool {
 		m, _ := e.message(notice)
-		return strings.Contains(m.Text, "done") && m.Markup != nil
+		return strings.Contains(m.Text, "In use on the Mac") && m.Markup != nil
 	})
 	e.waitFor("the ended turn saved", func() bool {
 		st := e.peek()

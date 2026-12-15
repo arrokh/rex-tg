@@ -241,6 +241,7 @@ func TestControlPanel(t *testing.T) {
 	if got := e.tabRenames(); !slices.Equal(got, []string{"Billing API"}) {
 		t.Errorf("tab renames %q, want one", got)
 	}
+	e.setTab("Billing API")
 	st = miniapp.ControlState{}
 	miniControl(t, e, addr, base, nil, &st)
 	if !st.Agents[0].Topic.Custom || st.Agents[0].Label != "Billing API" {

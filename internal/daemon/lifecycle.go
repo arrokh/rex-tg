@@ -153,7 +153,11 @@ func (d *daemon) startup(ctx context.Context) error {
 func (d *daemon) getMe(ctx context.Context) error {
 	var out outage
 	for {
-		me, err := d.tg.GetMe(ctx)
+		attemptCtx := ctx
+		if out.fails > 0 {
+			attemptCtx = telegram.WithRetry(ctx)
+		}
+		me, err := d.tg.GetMe(attemptCtx)
 		if err == nil {
 			if down, tries, ok := out.recovered(d.now()); ok {
 				d.log.Info("Telegram reachable again", "down", down.Round(time.Second), "failed_tries", tries)
@@ -193,7 +197,11 @@ func (d *daemon) pollLoop(ctx context.Context) {
 	allowed := []string{"message", "edited_message", "callback_query"}
 	for ctx.Err() == nil {
 		started := d.now()
-		ups, err := d.tg.GetUpdates(ctx, offset, max(1, int(d.timing.LongPoll/time.Second)), allowed)
+		attemptCtx := ctx
+		if out.fails > 0 {
+			attemptCtx = telegram.WithRetry(ctx)
+		}
+		ups, err := d.tg.GetUpdates(attemptCtx, offset, max(1, int(d.timing.LongPoll/time.Second)), allowed)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -251,12 +259,13 @@ func (d *daemon) markPolled(started time.Time) {
 // on a connection that died silently ends soon.
 const longPollSeconds = 25
 
-// Pauses between failed Telegram calls. After a network failure the next
-// try comes fast, because the route often returns within seconds. After an
-// answer with an error, Telegram is reachable and gets more time.
+// Pauses between failed Telegram calls. Network retries start fast because
+// routes often return within seconds, then back off to avoid polling hard
+// throughout a prolonged outage. After an API answer, Telegram is reachable
+// and gets more time; a 429 still honors retry_after.
 const (
 	netRetryBase = 500 * time.Millisecond
-	netRetryCap  = 2 * time.Second
+	netRetryCap  = time.Minute
 	apiRetryBase = time.Second
 	apiRetryCap  = 30 * time.Second
 )

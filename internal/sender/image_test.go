@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/png"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"rex-tg/internal/sender"
 	"rex-tg/internal/store"
+	"rex-tg/internal/telegram"
 	"rex-tg/internal/telegram/tgtest"
 )
 
@@ -77,9 +79,16 @@ func TestImageThatIsNoPhotoGoesAsDocument(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t, sender.Options{})
 			th := e.topic(1)
+			var logs synchronizedBuffer
+			tg := e.srv.Client(telegram.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			e.s = sender.New(e.st, tg, sender.Options{})
 			id := e.enqueueImage(th, "k", writeImage(t, c.file, c.data))
 			e.start()
 			e.waitState(id, store.OutboxSent)
+			tg.FlushRequestCounts()
+			if !strings.Contains(logs.String(), "initial=map[outbox.sendDocument:1]") {
+				t.Fatal("direct document was not counted as initial")
+			}
 			ms := e.srv.Messages(chat)
 			if len(ms) != 1 || ms[0].Photo || ms[0].Filename != c.file || ms[0].Text != c.file || len(ms[0].File) != len(c.data) {
 				t.Fatalf("messages = %+v", ms)

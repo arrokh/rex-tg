@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"rex-tg/internal/registry"
@@ -15,20 +17,26 @@ import (
 // shows every agent with its state, the ones that wait for you first, and
 // rex-tg edits it when an agent comes, goes, or changes its state. So one
 // message tells at a glance which agent works, waits, or is idle; pin it to
-// keep it at hand. Edits make no sound, are spaced by Timing.BoardEdit, and
-// happen only when the list or its buttons change. Keep a digest alongside
-// the chat and message number so a restart doesn't refresh just the ages.
+// keep it at hand. Routine working/idle status churn settles for a short
+// debounce, while important changes and explicit refreshes stay prompt. Keep
+// a digest alongside the chat and message number so a restart doesn't refresh
+// just the ages.
 
 const boardKey = "agents_board"
 
+var errBoardEditObsolete = errors.New("agents board edit obsolete")
+
 // board is the live /agents message (core).
 type board struct {
-	chat, msg int64
-	digest    string // last confirmed content, excluding elapsed times
-	dirty     bool   // the agents may have changed
-	busy      bool   // a redraw is on its way
-	retry     autoEdit
-	last      time.Time // the last redraw
+	chat, msg  int64
+	digest     string    // last confirmed content, excluding elapsed times
+	dirty      bool      // the agents may have changed
+	urgent     bool      // an important change should not wait for the debounce
+	dirtyAfter time.Time // routine status changes settle before a redraw
+	busy       bool      // a redraw is on its way
+	retry      autoEdit
+	last       time.Time // the last redraw
+	revision   atomic.Uint64
 }
 
 // evBoard reports a new board (a posted or refreshed /agents message), or the
@@ -39,6 +47,7 @@ type evBoard struct {
 	redraw    bool  // the end of a redraw, not a new board
 	gone      bool  // the message was deleted
 	failed    error // failed edit of digest; never mark it as shown
+	obsolete  bool  // newer board state superseded the unsent edit
 }
 
 // boardDigest includes button targets: a new session may have the same
@@ -81,10 +90,22 @@ func (d *daemon) boardOf() *board {
 	return b
 }
 
-// boardDirty asks for a redraw of the board (core).
-func (d *daemon) boardDirty() {
+// boardDirty asks for an immediate redraw of the board (core).
+func (d *daemon) boardDirty() { d.markBoardDirty(true) }
+
+// boardStatusDirty debounces routine working/idle status churn (core).
+func (d *daemon) boardStatusDirty() { d.markBoardDirty(false) }
+
+func (d *daemon) markBoardDirty(urgent bool) {
 	if b := d.boardOf(); b != nil {
 		b.dirty = true
+		b.revision.Add(1)
+		if urgent {
+			b.urgent = true
+			b.dirtyAfter = time.Time{}
+		} else if !b.urgent {
+			b.dirtyAfter = d.now().Add(d.timing.BoardDebounce)
+		}
 	}
 }
 
@@ -96,6 +117,9 @@ func (d *daemon) onBoard(e evBoard) {
 			return // a newer /agents took over meanwhile
 		}
 		b.busy = false
+		if e.obsolete {
+			return // a newer state will be drawn when its debounce allows
+		}
 		if e.gone {
 			d.board = nil
 			if err := d.st.Delete(d.ctx, boardKey); err != nil {
@@ -114,7 +138,11 @@ func (d *daemon) onBoard(e evBoard) {
 		b.digest = e.digest
 		b.retry = autoEdit{}
 	} else {
-		// A change may have come between the drawing and now.
+		// A change may have come between the drawing and now. Invalidate a
+		// pending edit for the replaced board before saving this one.
+		if b != nil {
+			b.revision.Add(1)
+		}
 		d.board = &board{chat: e.chat, msg: e.msg, digest: e.digest, last: d.now(), dirty: true}
 	}
 	if err := d.st.Set(d.ctx, boardKey, fmt.Sprintf("%d:%d:%s", e.chat, e.msg, e.digest)); err != nil {
@@ -126,17 +154,21 @@ func (d *daemon) onBoard(e evBoard) {
 // checks local state every Timing.BoardRefresh for changes without an event.
 func (d *daemon) tickBoard(now time.Time) {
 	b := d.boardOf()
-	if b == nil || b.busy || now.Before(b.retry.next) {
+	if b == nil || b.busy {
 		return
 	}
 	if now.Sub(b.last) >= d.timing.BoardRefresh {
 		b.dirty = true
 	}
-	if !b.dirty || now.Sub(b.last) < d.timing.BoardEdit {
+	if now.Before(b.retry.next) || !b.dirty || now.Sub(b.last) < d.timing.BoardEdit {
 		return
 	}
-	b.dirty, b.busy, b.last = false, true, now
-	chat, msg, shown, retry := b.chat, b.msg, b.digest, b.retry
+	if !b.urgent && now.Before(b.dirtyAfter) {
+		return
+	}
+	b.dirty, b.urgent, b.busy, b.last = false, false, true, now
+	b.dirtyAfter = time.Time{}
+	chat, msg, shown, retry, revision := b.chat, b.msg, b.digest, b.retry, b.revision.Load()
 	mac := d.macThreads()
 	d.spawn(func() {
 		res := evBoard{chat: chat, msg: msg, digest: shown, redraw: true}
@@ -145,12 +177,23 @@ func (d *daemon) tickBoard(now time.Time) {
 		if err != nil {
 			return
 		}
+		if b.revision.Load() != revision {
+			res.obsolete = true
+			return
+		}
+		d.labelRexPaneViews(d.ctx, views)
 		digest := d.boardDigest(views, mac)
 		if digest == shown || !retry.ready(digest, now) {
 			return
 		}
 		text, markup := d.renderAgents(views, mac, d.now())
 		err = d.snd.TryEdit(func(ctx context.Context, tg *telegram.Client) error {
+			if b.revision.Load() != revision {
+				return errBoardEditObsolete
+			}
+			if retry.failures > 0 && retry.key == digest {
+				ctx = telegram.WithRetry(ctx)
+			}
 			_, err := tg.EditMessageText(telegram.WithSource(ctx, "agents_board"), telegram.EditMessageTextParams{
 				ChatID: chat, MessageID: msg, Text: text, ParseMode: "HTML", ReplyMarkup: markup,
 			})
@@ -159,6 +202,10 @@ func (d *daemon) tickBoard(now time.Time) {
 			}
 			return err
 		})
+		if errors.Is(err, errBoardEditObsolete) {
+			res.obsolete = true
+			return
+		}
 		switch {
 		case err == nil:
 			res.digest = digest

@@ -223,9 +223,9 @@ func TestFeatureTour(t *testing.T) {
 	eventually(t, 20*time.Second, "the board shows the Mac", func() bool {
 		return strings.Contains(boardText(), "on the Mac")
 	})
-	eventually(t, 20*time.Second, "the notice says done, with the Last answer button", func() bool {
+	eventually(t, 20*time.Second, "the static notice gains the Last answer button", func() bool {
 		m := message(notice.ID)
-		return strings.Contains(m.Text, "done") && m.Markup != nil
+		return m.Text == notice.Text && m.Markup != nil && len(m.Markup.InlineKeyboard) > 0 && len(m.Markup.InlineKeyboard[0]) > 0
 	})
 	if botMessageContaining(tg, chatID, thread, "ECHO: "+macPrompt) != nil {
 		t.Errorf("the held answer was posted")

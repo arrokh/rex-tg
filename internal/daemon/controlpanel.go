@@ -36,7 +36,6 @@ import (
 const (
 	controlActPrefix = "cp_act:"
 	controlActMaxAge = 24 * time.Hour
-	controlSessTTL   = 20 * time.Second
 )
 
 // controlPanel is the daemon's miniapp.Control.
@@ -48,11 +47,6 @@ type controlPanel struct {
 
 	liveMu sync.Mutex
 	live   map[string]bool // acts that this process runs now
-
-	sessMu  sync.Mutex
-	sessAt  time.Time
-	sessLbl map[string]string // Rex session id -> label
-	tabOf   map[string]string // "<session>/<block>" -> the name of its tab
 }
 
 var _ miniapp.Control = (*controlPanel)(nil)
@@ -105,44 +99,6 @@ func (c *controlPanel) onCore(ctx context.Context, f func()) bool {
 	return false
 }
 
-// rexNames returns the Rex sessions' names, and the tab (window) name of each
-// pane by "<session>/<block>", at most controlSessTTL old: one list of
-// sessions, panes, and tabs per refresh, however many agents show.
-func (c *controlPanel) rexNames(ctx context.Context) (labels, tabs map[string]string) {
-	c.sessMu.Lock()
-	defer c.sessMu.Unlock()
-	if c.sessLbl != nil && c.d.now().Sub(c.sessAt) < controlSessTTL {
-		return c.sessLbl, c.tabOf
-	}
-	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	ss, err := c.d.rx.Sessions(sctx)
-	if err != nil {
-		return c.sessLbl, c.tabOf // the old lists, or none
-	}
-	labels = make(map[string]string, len(ss))
-	tabs = map[string]string{}
-	for _, s := range ss {
-		labels[s.ID] = s.Label
-		blocks, err1 := c.d.rx.Blocks(sctx, s.ID)
-		windows, err2 := c.d.rx.Windows(sctx, s.ID)
-		if err1 != nil || err2 != nil {
-			continue // its panes show without a tab
-		}
-		names := map[string]string{}
-		for _, w := range windows {
-			names[w.ID] = w.Label
-		}
-		for _, b := range blocks {
-			if l, ok := names[b.WindowID]; ok {
-				tabs[s.ID+"/"+b.ID] = l
-			}
-		}
-	}
-	c.sessLbl, c.tabOf, c.sessAt = labels, tabs, c.d.now()
-	return labels, tabs
-}
-
 func controlRexState(state string) string {
 	switch state {
 	case "idle", "working", "done", "blocked", "error":
@@ -181,7 +137,7 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 	if c.onCore(ctx, func() { macCh <- d.macThreads() }) {
 		mac = <-macCh
 	}
-	labels, tabs := c.rexNames(ctx)
+	labels, tabs, subtitles := d.rexPaneNames(ctx, views)
 	now := d.now()
 	views = slices.Clone(views)
 	slices.SortStableFunc(views, func(a, b registry.AgentView) int {
@@ -202,10 +158,11 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 		if v.Conversation != nil {
 			cwd, title = v.Conversation.CWD, v.Conversation.Title
 		}
+		paneKey := rexPaneKey(v.Pane.Session, v.Pane.Block)
 		a := miniapp.ControlAgent{
 			Pane:     v.Pane.ID,
 			Conv:     v.Pane.ConversationID,
-			Label:    paneName(v.Pane.Label),
+			Label:    subtitles[paneKey],
 			Agent:    runtimeName(v.Runtime),
 			Emoji:    emoji,
 			State:    state,
@@ -213,7 +170,7 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 			Folder:   d.tildePath(cwd),
 			Title:    format.Truncate(format.Redact(title), 100),
 			Session:  labels[v.Pane.Session],
-			Tab:      tabs[v.Pane.Session+"/"+v.Pane.Block],
+			Tab:      tabs[paneKey],
 			Block:    v.Pane.Block,
 			Ready:    v.Conversation != nil,
 		}
@@ -310,7 +267,7 @@ func (c *controlPanel) topics(ctx context.Context, mac map[int64]bool, labels, t
 				at = cur.LastEventAt
 			}
 			if p, ok, err := d.st.PaneByConversation(ctx, conv.ID); err == nil && ok && p.GoneAt.IsZero() {
-				r.Pane, r.Session, r.Tab = p.ID, labels[p.Session], tabs[p.Session+"/"+p.Block]
+				r.Pane, r.Session, r.Tab = p.ID, labels[p.Session], tabs[rexPaneKey(p.Session, p.Block)]
 				r.PaneLabel, r.PaneBlock = paneName(p.Label), p.Block
 			}
 		}

@@ -313,7 +313,7 @@ func Default(home string) Config {
 	c.Display.Stream = false // off: at its fastest it changes once a second
 	c.Display.StreamInterval = Duration{MinStreamInterval}
 	c.Display.MessageLength = 1500
-	c.Display.ProgressDelay = secs(2)
+	c.Display.ProgressDelay = secs(5)
 	c.Display.ProgressEditInterval = secs(60)
 	c.Display.ProgressAnimation = secs(0)
 	c.Display.SummaryAfter = secs(120)

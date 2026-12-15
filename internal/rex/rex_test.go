@@ -287,6 +287,22 @@ func TestNewTabNeedsAPane(t *testing.T) {
 	}
 }
 
+func TestTitle(t *testing.T) {
+	c, f := newClient(t)
+	f.On([]string{"block", "call"}, `{"title":"Fix the login flow"}`, 0)
+	title, err := c.Title(context.Background(), "session:a", "block:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if title != "Fix the login flow" {
+		t.Fatalf("title = %q", title)
+	}
+	want := []string{"--autostart=false", "block", "call", "-s", "session:a", "-b", "block:1", "title"}
+	if got := lastArgs(t, f); !reflect.DeepEqual(got, want) {
+		t.Fatalf("args = %q, want %q", got, want)
+	}
+}
+
 func TestProgramStatus(t *testing.T) {
 	c, f := newClient(t)
 	f.On([]string{"block", "call"}, `{"records":[{"id":"r1","state":"blocked","kind":"permission","app":"pi","effective_app":"pi","msg":"Run ls?","updated_at":"2026-11-10T22:50:23.039012+07:00","owner":{"pid":80735,"name":"node"}}]}`, 0)

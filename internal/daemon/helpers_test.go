@@ -170,6 +170,7 @@ var testTiming = daemon.Timing{
 	CheckDelay:       100 * time.Millisecond,
 	UpdateCheck:      50 * time.Millisecond,
 	BoardEdit:        50 * time.Millisecond,
+	BoardDebounce:    50 * time.Millisecond,
 	BoardRefresh:     time.Hour, // tests trigger the board by state changes
 	RemindCheck:      50 * time.Millisecond,
 	AutomationCheck:  50 * time.Millisecond,

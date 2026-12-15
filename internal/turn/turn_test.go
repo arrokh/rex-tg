@@ -56,6 +56,10 @@ type h struct {
 }
 
 func newH(t *testing.T, cfg turn.Config, s turn.Settings) *h {
+	// Existing event timelines exercise the explicit two-second setting.
+	if cfg.ProgressDelay == 0 {
+		cfg.ProgressDelay = 2 * time.Second
+	}
 	return &h{t, turn.New(cfg, s)}
 }
 func (x *h) ev(e agents.Event, sec float64) []turn.Action { return x.k.Event(e, false, at(sec)) }
@@ -83,6 +87,26 @@ func find[T turn.Action](t *testing.T, as []turn.Action) T {
 }
 
 var progress = turn.Settings{Mode: "progress"}
+
+func TestDefaultProgressSkipsShortTurns(t *testing.T) {
+	for _, quick := range []bool{true, false} {
+		k := turn.New(turn.Config{}, progress)
+		k.Event(prompt("p", "hi"), false, at(0))
+		if got := k.Tick(at(4.9)); len(got) != 0 {
+			t.Fatalf("early progress: %s", types(got))
+		}
+		if quick {
+			if got := k.Event(text("a", agents.Final, "Hello"), false, at(4.95)); types(got) != "Post" {
+				t.Fatalf("quick answer: %s", types(got))
+			}
+			if got := k.Tick(at(10)); len(got) != 0 {
+				t.Fatalf("unnecessary cleanup: %s", types(got))
+			}
+		} else if got := k.Tick(at(5)); types(got) != "ShowProgress" {
+			t.Fatalf("long turn: %s", types(got))
+		}
+	}
+}
 
 func TestQuickAnswerNoProgress(t *testing.T) {
 	x := newH(t, turn.Config{}, progress)
@@ -733,27 +757,36 @@ func TestMacTurnIsHeldBehindOneNotice(t *testing.T) {
 		t.Fatalf("Mac prompt: %s, want one MacNotice", types(as))
 	}
 	n := find[turn.MacNotice](t, as)
-	for _, want := range []string{"In use on the Mac", "working…", "fix the login page", "Write here to go on in Telegram"} {
+	for _, want := range []string{"In use on the Mac", "fix the login page", "Write here to go on in Telegram"} {
 		if !strings.Contains(n.HTML, want) {
 			t.Errorf("notice %q lacks %q", n.HTML, want)
 		}
 	}
 	got := append(x.ev(call("c1", "t1", "Read", agents.ToolRead, "a.go"), 1), x.ticks(1, 10)...)
 	got = append(got, x.ev(text("a1", agents.Final, "Fixed it."), 11)...)
-	if s := types(got); s != "HeldAnswer,MacNotice" {
-		t.Fatalf("held turn: %s, want only HeldAnswer,MacNotice", s)
+	if s := types(got); s != "HeldAnswer" {
+		t.Fatalf("held turn: %s, want only HeldAnswer", s)
 	}
 	if a := find[turn.HeldAnswer](t, got); a.Key != "a1" || a.Markdown != "Fixed it." {
 		t.Errorf("held answer = %+v", a)
 	}
-	if n := find[turn.MacNotice](t, got); !strings.Contains(n.HTML, "✅ done") {
-		t.Errorf("end notice = %q, want done", n.HTML)
+	if got := x.k.MacNoticeHTML(); got != n.HTML || strings.Contains(got, "done") || strings.Contains(got, "working") {
+		t.Errorf("notice changed across Working/Done: %q, initial %q", got, n.HTML)
 	}
 
 	// The next turn on the Mac edits the same notice.
 	as = x.ev(prompt("p2", "now the signup page"), 20)
-	if n := find[turn.MacNotice](t, as); !strings.Contains(n.HTML, "now the signup page") || !strings.Contains(n.HTML, "working…") {
+	if n := find[turn.MacNotice](t, as); !strings.Contains(n.HTML, "now the signup page") || strings.Contains(n.HTML, "working") || strings.Contains(n.HTML, "done") {
 		t.Errorf("second notice = %q", n.HTML)
+	}
+}
+
+func TestMacNoticeStillReportsFailure(t *testing.T) {
+	x := newH(t, turn.Config{}, macHold)
+	x.ev(prompt("p", "check"), 0)
+	as := x.ev(text("a", agents.Error, "failure"), 1)
+	if !strings.Contains(find[turn.MacNotice](t, as).HTML, "ended with an error") {
+		t.Fatal("missing Mac failure status")
 	}
 }
 
@@ -798,8 +831,8 @@ func TestMacPromptDuringATelegramTurnKeepsItShown(t *testing.T) {
 	if p := find[turn.Post](t, as); p.Markdown != "answer for the phone" {
 		t.Errorf("the Telegram turn's answer was held: %s", types(as))
 	}
-	if n := find[turn.MacNotice](t, as); !strings.Contains(n.HTML, "done") {
-		t.Errorf("the notice stays at working after the turn ended: %s", types(as))
+	if strings.Contains(types(as), "MacNotice") {
+		t.Errorf("Working/Done changed the static Mac notice: %s", types(as))
 	}
 }
 
@@ -830,8 +863,8 @@ func TestMacHoldSurvivesARestart(t *testing.T) {
 	}
 	x.k = turn.Restore(cfg, macHold, snap)
 	got := append(x.ticks(1, 5), x.ev(text("a1", agents.Final, "ok"), 6)...)
-	if s := types(got); s != "HeldAnswer,MacNotice" {
-		t.Errorf("after restore: %s", s)
+	if s := types(got); s != "HeldAnswer" {
+		t.Errorf("after restore: %s, want no Working/Done notice edit", s)
 	}
 	if as := x.k.Event(prompt("p2", "phone"), true, at(10)); types(as) != "MacBack" {
 		t.Errorf("echo after restore: %s", types(as))

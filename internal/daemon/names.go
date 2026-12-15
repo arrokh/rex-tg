@@ -62,14 +62,14 @@ func agentDisplayName(v registry.AgentView) string {
 	return topicName("", v.Runtime, v.Conversation.CWD, v.Conversation.Title)
 }
 
-// rexPaneIdentity names the Rex pane and adds rex-tg's stable pane id.
+// rexPaneIdentity names the Rex pane or its tab/terminal subtitle and adds rex-tg's stable pane id.
 func rexPaneIdentity(v registry.AgentView) string {
-	name := paneName(v.Pane.Label)
+	name := usefulRexPaneLabel(v.Subtitle)
 	if name == "" {
-		name = v.Pane.Block
+		name = usefulRexPaneLabel(v.Pane.Label)
 	}
 	if name == "" {
-		name = "unnamed"
+		name = "unnamed pane"
 	}
 	return fmt.Sprintf("%s · pane #%d", format.Truncate(name, 60), v.Pane.ID)
 }

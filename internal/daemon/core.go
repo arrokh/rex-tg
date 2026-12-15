@@ -143,6 +143,7 @@ type rexClient interface {
 	Whoami(ctx context.Context) (rex.Whoami, error)
 	Events(ctx context.Context) (<-chan rex.Event, <-chan error)
 	Process(ctx context.Context, session, block string) (rex.Process, error)
+	Title(ctx context.Context, session, block string) (string, error)
 	Capture(ctx context.Context, session, block string) (string, error)
 	CaptureVT(ctx context.Context, session, block string) (string, error)
 	Paste(ctx context.Context, session, block, text string) error
@@ -164,6 +165,7 @@ var _ rexClient = (*rex.Client)(nil)
 type daemon struct {
 	lastHold       atomic.Pointer[telegram.Hold] // a long Telegram wait whose end note is due (hold.go)
 	holdMu         sync.Mutex                    // orders noteHold and checkHoldEnd
+	paneNames      rexPaneNameCache              // Rex session, tab, and terminal-title labels
 	tabMu          sync.Mutex                    // serializes the choice of tab names (syncTab), and guards the two below
 	tabSessions    []rex.Session                 // the Rex sessions, cached for syncTab
 	tabSessionsAt  time.Time
@@ -626,6 +628,7 @@ func (d *daemon) tick() {
 		d.spawn(d.keepSessionName)
 	}
 	d.tickBoard(now)
+	d.retryMacNotices(now)
 	d.tickReminders(now)
 	d.tickSchedules(now)
 	d.tickAutomations(now)

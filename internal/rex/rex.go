@@ -399,6 +399,17 @@ func (c *Client) Process(ctx context.Context, session, block string) (Process, e
 	return p, err
 }
 
+// Title calls the block method `title` and returns its terminal title.
+func (c *Client) Title(ctx context.Context, session, block string) (string, error) {
+	var r struct {
+		Title string `json:"title"`
+	}
+	if err := c.runJSON(ctx, "block call title", &r, "block", "call", "-s", session, "-b", block, "title"); err != nil {
+		return "", err
+	}
+	return r.Title, nil
+}
+
 // ProgramStatus calls the block method `program_status`.
 func (c *Client) ProgramStatus(ctx context.Context, session, block string) ([]StatusRecord, error) {
 	var r struct {

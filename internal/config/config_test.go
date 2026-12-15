@@ -77,6 +77,9 @@ cli = "/custom/rex"
 
 func TestDefaults(t *testing.T) {
 	c := Default("/h")
+	if got := c.Display.ProgressDelay.Duration; got != 5*time.Second {
+		t.Errorf("progress delay = %s", got)
+	}
 	if c.Telegram.RatePerSecond != 1 || c.Telegram.RateBurst != 5 {
 		t.Errorf("telegram = %+v", c.Telegram)
 	}

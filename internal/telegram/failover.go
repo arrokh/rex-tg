@@ -8,22 +8,17 @@ import (
 	"sync/atomic"
 )
 
-// switchAfter is the number of "not sent" failures in a row on the current
-// route that make the client use the other route.
-const switchAfter = 3
-
 const (
 	routeProxy  = 0
 	routeDirect = 1
 )
 
-// failover picks the route of the next call. Only calls after a run of
-// "not sent" failures change route; an unknown outcome neither counts nor
-// resets the run, because it proves nothing about the route.
+// failover prefers the route that most recently got a response from Telegram.
+// A not-sent failure alone does not favor the other route: when both routes
+// are down, changing preference only makes the client alternate its attempts.
 type failover struct {
 	clients [2]*http.Client // routeProxy, routeDirect
 	cur     atomic.Int32
-	fails   [2]atomic.Int32
 	log     *slog.Logger
 }
 
@@ -37,25 +32,21 @@ func (f *failover) current() (int, *http.Client) {
 	return r, f.clients[r]
 }
 
-// report records the outcome of a call that used route r. A call that got
-// an answer from Telegram (even a refusal) shows that the route works. A
-// call that was not sent counts as a failure, unless the caller gave up.
-func (f *failover) report(ctx context.Context, r int, err error) {
+// report records the outcome of a call that used route r. A Telegram response,
+// including an API refusal, proves that route works and makes it preferred.
+// Transport failures and unknown outcomes do not establish that the other
+// route is better.
+func (f *failover) report(_ context.Context, r int, err error) {
 	var api *APIError
-	switch {
-	case err == nil || errors.As(err, &api):
-		f.fails[r].Store(0)
-	case Classify(err) == ClassNotSent && ctx.Err() == nil:
-		if f.fails[r].Add(1) >= switchAfter && f.cur.CompareAndSwap(int32(r), int32(1-r)) {
-			f.fails[r].Store(0)
-			f.fails[1-r].Store(0)
-			if f.log != nil {
-				name := "proxy"
-				if r == routeProxy {
-					name = "direct"
-				}
-				f.log.Info("Telegram route: "+name, "reason", ClassNotSent.String())
-			}
-		}
+	if err != nil && !errors.As(err, &api) {
+		return
 	}
+	if f.cur.Swap(int32(r)) == int32(r) || f.log == nil {
+		return
+	}
+	name := "proxy"
+	if r == routeDirect {
+		name = "direct"
+	}
+	f.log.Info("Telegram route: "+name, "reason", "response")
 }
