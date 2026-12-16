@@ -265,10 +265,11 @@ type daemon struct {
 	draftWorked          bool                    // a draft went through since the start (logged once)
 	self                 *selfWatch              // the daemon's own binary, for the restart after an update
 	board                *board                  // the live /agents message
-	boardLoaded          bool                    // board was read from the store
-	reminders            map[int64]*reminder     // reminders of open alerts, by alert
-	lastRemind           time.Time               // the last look for due reminders
-	sched                map[int64]schedule      // scheduled messages (/at), by id
+	boardStats           boardStats
+	boardLoaded          bool                // board was read from the store
+	reminders            map[int64]*reminder // reminders of open alerts, by alert
+	lastRemind           time.Time           // the last look for due reminders
+	sched                map[int64]schedule  // scheduled messages (/at), by id
 	automationLastCheck  time.Time
 	automationSlots      chan struct{}
 	automationRun        func(context.Context, string) (string, error)
@@ -403,6 +404,7 @@ func (d *daemon) run(parent context.Context) error {
 		d.stopAllTailers()
 		d.flushUnknown(context.Background())
 		d.wg.Wait()
+		d.flushBoardStats()
 		d.tg.FlushRequestCounts()
 	}()
 
@@ -447,6 +449,7 @@ func (d *daemon) loop(ctx context.Context) error {
 		case <-tick.C:
 			d.tick()
 		case <-requests.C:
+			d.flushBoardStats()
 			d.tg.FlushRequestCounts()
 		}
 		if d.fatal != nil {
@@ -498,6 +501,8 @@ func (d *daemon) handle(ev any) {
 		d.onAlertFollow(e)
 	case evLive:
 		d.onLive(e)
+	case evRexNamesChanged:
+		d.boardStatusDirty()
 	case evBoard:
 		d.onBoard(e)
 	case evReminder:

@@ -136,7 +136,11 @@ func Run(ctx context.Context, opt Options) error {
 		}
 	})
 	defer tg.OnMessage(nil)
-	timing := opt.Timing.withDefaults()
+	timing := opt.Timing
+	if timing.LongPoll == 0 {
+		timing.LongPoll = cfg.Telegram.LongPoll.Duration
+	}
+	timing = timing.withDefaults()
 	kb := &keyboardSource{}   // the reply keyboard's key and address; the sender reads it
 	polled := &atomic.Int64{} // when the last getUpdates call that finished started (pollLoop)
 	rx := opt.Rex

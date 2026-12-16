@@ -2942,7 +2942,7 @@
         entry = { signature: "", el: card, name: name, title: title, rex: rex, runtime: runtime, folder: folder, state: stateLabel, peek: peek, annotate: annotate, prompt: prompt, agent: agent, pair: pair };
         peek.addEventListener("click", function () {
           var current = entry.agent, currentPair = entry.pair;
-          peekSheet(boardTitle(current), topicIdentity({ pane: current.pane, paneLabel: current.label, block: current.block }),
+          peekSheet(boardTitle(current), topicIdentity(current),
             current.agent, boardStatusText(current), { thread: currentPair.thread, conv: currentPair.conv, link: current.topic && current.topic.link });
         });
         annotate.addEventListener("click", function () { launchBoardCard(entry.agent, entry.pair, card); });
@@ -2972,7 +2972,7 @@
       entry.el.setAttribute("data-board-thread", pair.thread);
       entry.el.setAttribute("data-board-conv", pair.conv);
       entry.el.setAttribute("data-board-status", status);
-      var rexText = topicIdentity({ pane: agent.pane, paneLabel: agent.label, block: agent.block });
+      var rexText = topicIdentity(agent);
       entry.el.setAttribute("aria-label", titleText + "; " + rexText + "; " + (agent.agent || "agent unavailable") + "; " + (agent.folder || "folder unavailable") + "; " + boardStatusText(agent));
       entry.name.textContent = titleText;
       entry.title.textContent = agent.title || "";
@@ -3550,7 +3550,26 @@
     }
     function visible() { return state ? state.agents.filter(match) : []; }
 
-    function rexMap(session, tabName, pane) { return [session, tabName, pane].filter(Boolean).join(" › "); }
+    function rexMap(session, tabName, paneLabel, name, title) {
+      var parts = [];
+      var shown = [paneLabel, name, title];
+      if (session && !shown.includes(session)) { parts.push("Session: " + session); }
+      if (tabName && tabName !== session && !shown.includes(tabName)) { parts.push("Tab: " + tabName); }
+      return parts.join(" · ");
+    }
+    function topicPaneLabel(topic) { return topic.paneLabel || topic.pane_label || ""; }
+    function paneIdentityText(runtime, pane, label) {
+      var primary = (runtime || "Unknown runtime") + " · " + (pane ? "pane #" + pane : "pane unavailable");
+      return label && label !== runtime ? primary + " · " + label : primary;
+    }
+    function paneIdentity(runtime, pane, label) {
+      var line = el("span", "cpane");
+      var primary = el("span", "cpane-primary", (runtime || "Unknown runtime") + " · " + (pane ? "pane #" + pane : "pane unavailable"));
+      line.appendChild(primary);
+      if (label && label !== runtime) { line.appendChild(el("span", "cpane-label", " · " + label)); }
+      line.title = paneIdentityText(runtime, pane, label);
+      return line;
+    }
     function tag(text, cls) { return el("span", "tag" + (cls ? " " + cls : ""), text); }
 
     function peekSheet(name, rex, runtime, stateLabel, scope) {
@@ -3636,7 +3655,7 @@
     function card(a) {
       var kind = stateKind(a.state);
       var c = el("article", "card k-" + kind);
-      var nm = a.name || ("Pane " + a.pane);
+      var nm = a.name || "Agent";
       var did = "d" + a.pane;
 
       var details = el("ui-collapsible", "agent-details");
@@ -3648,8 +3667,8 @@
       rowBtn.appendChild(el("span", "cemoji", a.emoji || "•"));
       var mid = el("span", "cmid");
       mid.appendChild(el("span", "cname", nm));
-      var paneName = a.label || a.block || "unnamed pane";
-      mid.appendChild(el("span", "cpane", "Rex: " + paneName + " · pane #" + a.pane));
+      var paneName = a.label === nm ? "" : (a.label || "");
+      mid.appendChild(paneIdentity(a.agent, a.pane, paneName));
       var st = a.state || "";
       if (a.since) { st += (st ? " · " : "") + a.since; }
       mid.appendChild(el("span", "cstate", st));
@@ -3660,13 +3679,13 @@
       if (a.ready && a.conv) {
         var peek = button("👁", "ibtn small", "Peek conversation with " + nm);
         peek.addEventListener("click", function () {
-          peekSheet(nm, "Rex: " + paneName + " · pane #" + a.pane, a.agent, st,
+          peekSheet(nm, topicIdentity(a), a.agent, st,
             { thread: a.topic && a.topic.thread, pane: a.pane, conv: a.conv, link: a.topic && a.topic.link });
         });
         top.appendChild(peek);
       }
       if (a.topic || a.ready) {
-        var sc = button(a.topic ? "↗" : "＋", "ibtn small", a.topic ? "Open or reconnect the topic of " + nm : "Connect " + nm + " to Telegram in a new topic");
+        var sc = button(a.topic ? "↗" : "＋", "ibtn small agent-topic-quick", a.topic ? "Open or reconnect the topic of " + nm : "Connect " + nm + " to Telegram in a new topic");
         sc.addEventListener("click", function () { openAgentTopic(a.pane, c, refresh); });
         top.appendChild(sc);
       }
@@ -3675,10 +3694,10 @@
       var det = el("ui-collapsible-panel", "cdetail");
       det.id = did;
       det.setAttribute("keep-mounted", "");
-      var where = [a.agent, a.folder].filter(Boolean).join(" · ");
-      if (where) { det.appendChild(el("div", "cmeta", where)); }
-      if (a.title) { det.appendChild(el("div", "ctitle", a.title)); }
-      var map = rexMap(a.session, a.tab, a.label);
+      if (a.folder && group !== "folder") { det.appendChild(el("div", "cmeta", "Folder: " + a.folder)); }
+      var title = String(a.title || "").trim();
+      if (title && title !== paneName && title !== String(nm).trim()) { det.appendChild(el("div", "ctitle", title)); }
+      var map = rexMap(group === "session" ? "" : a.session, a.tab, paneName, nm, title);
       if (map) { det.appendChild(el("div", "cmap", "Rex: " + map)); }
       var tags = el("div", "tags");
       if (a.mac) { tags.appendChild(tag("💻 on the Mac")); }
@@ -3925,12 +3944,14 @@
 
     function topicKind(t) { return t.status === "live" ? "live" : "stopped"; }
     function topicMap(t) {
-      if (!t.pane) { return "agent stopped"; }
-      return "Rex: " + (rexMap(t.session, t.tab, t.paneLabel || t.pane_label || t.paneBlock || t.pane_block || t.block) || "pane " + t.pane);
+      var map = rexMap(t.session, t.tab, topicPaneLabel(t), t.name);
+      return map ? "Rex: " + map : "";
     }
     function topicIdentity(t) {
-      if (!t.pane) { return "Rex pane unavailable"; }
-      return "Rex: " + (t.paneLabel || t.pane_label || t.paneBlock || t.pane_block || t.block || "unnamed pane") + " · pane #" + t.pane;
+      // Board and Peek show the runtime separately.
+      var label = topicPaneLabel(t) || t.label;
+      var number = t.pane ? "pane #" + t.pane : "pane unavailable";
+      return "Rex: " + (label && label !== t.name ? label + " · " : "") + number;
     }
     function topicMatch(t) {
       if (Object.keys(tfilters).length && !tfilters[topicKind(t)]) { return false; }
@@ -3944,7 +3965,7 @@
     function topicCard(t) {
       var live = t.status === "live";
       var c = el("article", "card " + (live ? "k-working" : "k-idle"));
-      var nm = t.name || ("Topic " + t.thread);
+      var nm = t.name || "Unnamed topic";
       var did = "t" + t.thread;
       var top = el("div", "ctop");
       var rowBtn = el("button", "rowmain");
@@ -3954,7 +3975,7 @@
       rowBtn.appendChild(el("span", "cemoji", live ? "🟢" : "⚫"));
       var mid = el("span", "cmid");
       mid.appendChild(el("span", "cname", nm));
-      mid.appendChild(el("span", "cpane", topicIdentity(t)));
+      mid.appendChild(paneIdentity(t.runtime || t.agent, t.pane, topicPaneLabel(t) === nm ? "" : topicPaneLabel(t)));
       rowBtn.appendChild(mid);
       rowBtn.appendChild(el("span", "pill " + (live ? "live" : "stopped"), live ? "live" : "stopped"));
       rowBtn.appendChild(el("span", "chev", "›"));
@@ -3966,9 +3987,9 @@
       det.setAttribute("role", "region");
       det.setAttribute("aria-label", "Details of topic " + nm);
       det.hidden = true;
-      var where = [t.agent, t.folder].filter(Boolean).join(" · ");
-      if (where) { det.appendChild(el("div", "cmeta", where)); }
-      det.appendChild(el("div", "cmap", topicMap(t)));
+      if (t.folder) { det.appendChild(el("div", "cmeta", "Folder: " + t.folder)); }
+      var map = topicMap(t);
+      if (map) { det.appendChild(el("div", "cmap", map)); }
       var tags = el("div", "tags");
       if (t.custom) { tags.appendChild(tag("named by you")); }
       if (t.since) { tags.appendChild(tag("active " + t.since + " ago")); }

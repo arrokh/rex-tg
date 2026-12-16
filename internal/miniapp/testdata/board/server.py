@@ -336,7 +336,34 @@ class Handler(BaseHTTPRequestHandler):
                     state["at"] = "10:10:10"
                     state["agents"][0]["rexState"] = "done"
                 state["agents"][4]["doneSeen"] = self.server.done_seen
+                for index, agent in enumerate(state["agents"]):
+                    agent.update({
+                        "pane": 7301 + index,
+                        "label": "Synthetic pane label that is intentionally long enough to test truncation without hiding the runtime or pane number",
+                        "session": "Synthetic Rex session " + str(index + 1),
+                        "tab": "Synthetic Rex tab " + str(index + 1),
+                    })
+                state["agents"][0]["title"] = "Synthetic API cache plan with a full title that stays available when the agent card expands"
+                state["agents"][10].update({"label": "Synthetic unlinked agent", "tab": "Synthetic unlinked agent", "ready": True})
+                state["agents"][10]["conv"] = 511
+                state["topics"] = [
+                    {
+                        "thread": 9101, "conv": 501, "runtime": "pi", "name": "Synthetic topic with a long title for expansion",
+                        "status": "live", "link": "https://t.me/fixturebot/9101", "custom": False,
+                        "agent": "pi", "folder": "/tmp/rex-tg-board-fixture/api", "pane": 7301,
+                        "session": "Synthetic Rex session 1", "tab": "Synthetic Rex tab 1",
+                        "pane_label": state["agents"][0]["label"], "pane_block": "rex-block-synthetic-001", "since": "3m",
+                    },
+                    {
+                        "thread": 9111, "conv": 511, "runtime": "Codex", "name": "Synthetic topic without active pane",
+                        "status": "offline", "link": "https://t.me/fixturebot/9111", "custom": True,
+                        "agent": "Codex", "folder": "/tmp/rex-tg-board-fixture/offline", "pane": 0,
+                        "pane_block": "hidden-raw-pane-id", "since": "3h",
+                    },
+                ]
             if self.server.automation_history:
+                # This scenario tests validation with no available origin.
+                state["topics"] = []
                 automation_id = "fixture-automation-history"
                 state["automations"] = [{
                     "definition": {

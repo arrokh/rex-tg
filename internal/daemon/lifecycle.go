@@ -152,6 +152,8 @@ func (d *daemon) startup(ctx context.Context) error {
 // are off. It retries on network errors.
 func (d *daemon) getMe(ctx context.Context) error {
 	var out outage
+	var networkWatch networkRetryWatch
+	defer networkWatch.stop()
 	for {
 		attemptCtx := ctx
 		if out.fails > 0 {
@@ -159,6 +161,7 @@ func (d *daemon) getMe(ctx context.Context) error {
 		}
 		me, err := d.tg.GetMe(attemptCtx)
 		if err == nil {
+			networkWatch.stop()
 			if down, tries, ok := out.recovered(d.now()); ok {
 				d.log.Info("Telegram reachable again", "down", down.Round(time.Second), "failed_tries", tries)
 			}
@@ -176,15 +179,18 @@ func (d *daemon) getMe(ctx context.Context) error {
 			return fmt.Errorf("daemon: getMe: %w", err)
 		}
 		wait := out.fail(d.now(), err)
+		if networkRetryOnly(err) {
+			networkWatch.start(ctx)
+		} else {
+			networkWatch.stop()
+		}
 		if out.fails == 1 {
 			d.log.Warn("getMe failed; retrying", "err", err)
 		} else {
 			d.log.Debug("getMe failed; retrying", "err", err, "tries", out.fails)
 		}
-		select {
-		case <-ctx.Done():
+		if !waitRetry(ctx, wait, err, networkWatch.changes) {
 			return ctx.Err()
-		case <-time.After(wait):
 		}
 	}
 }
@@ -194,6 +200,8 @@ func (d *daemon) getMe(ctx context.Context) error {
 func (d *daemon) pollLoop(ctx context.Context) {
 	offset := d.kvInt("tg_offset")
 	var out outage
+	var networkWatch networkRetryWatch
+	defer networkWatch.stop()
 	allowed := []string{"message", "edited_message", "callback_query"}
 	for ctx.Err() == nil {
 		started := d.now()
@@ -211,16 +219,22 @@ func (d *daemon) pollLoop(ctx context.Context) {
 				return
 			}
 			wait := out.fail(d.now(), err)
+			if networkRetryOnly(err) {
+				networkWatch.start(ctx)
+			} else {
+				networkWatch.stop()
+			}
 			if out.fails == 1 {
 				d.log.Warn("getUpdates failed", "err", err)
 			} else {
 				d.log.Debug("getUpdates failed", "err", err, "tries", out.fails)
 			}
-			if !sleepCtx(ctx, wait) {
+			if !waitRetry(ctx, wait, err, networkWatch.changes) {
 				return
 			}
 			continue
 		}
+		networkWatch.stop()
 		if down, tries, ok := out.recovered(d.now()); ok {
 			d.log.Info("Telegram reachable again", "down", down.Round(time.Second), "failed_tries", tries)
 		}
@@ -254,10 +268,6 @@ func (d *daemon) pollLoop(ctx context.Context) {
 func (d *daemon) markPolled(started time.Time) {
 	d.polled.Store(started.UnixNano())
 }
-
-// longPollSeconds is the getUpdates long-poll time. It is short, so a poll
-// on a connection that died silently ends soon.
-const longPollSeconds = 25
 
 // Pauses between failed Telegram calls. Network retries start fast because
 // routes often return within seconds, then back off to avoid polling hard

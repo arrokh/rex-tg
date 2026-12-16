@@ -185,6 +185,7 @@ type Tracker struct {
 	quiet     bool   // this turn is held: nothing of it is posted
 	fromTG    bool   // a message from Telegram is part of this turn
 
+	replyPosted         bool // text already queued for this turn; do not add a late Working
 	awaitingPromptReply bool // a steered Telegram prompt needs a separate reply message
 }
 
@@ -247,6 +248,9 @@ func (t *Tracker) startTurn(now time.Time) {
 func (t *Tracker) post(out []Action, p Post) []Action {
 	if t.quiet {
 		return out
+	}
+	if (p.Kind == "answer" || p.Kind == "block") && strings.TrimSpace(p.Markdown) != "" {
+		t.replyPosted = true
 	}
 	return append(out, p)
 }
@@ -590,7 +594,7 @@ func (t *Tracker) Tick(now time.Time) []Action {
 		return nil
 	}
 	if !t.shown {
-		if now.Sub(t.start) >= t.cfg.ProgressDelay {
+		if !t.replyPosted && now.Sub(t.start) >= t.cfg.ProgressDelay {
 			h := t.progressHTML()
 			t.shown, t.lastHTML = true, h
 			out = append(out, ShowProgress{HTML: h})
@@ -631,6 +635,7 @@ type Snapshot struct {
 	CommentaryPending   bool           `json:"commentary_pending,omitempty"`
 	CommentarySeen      bool           `json:"commentary_seen,omitempty"`
 	Answered            bool           `json:"answered,omitempty"`
+	ReplyPosted         bool           `json:"reply_posted,omitempty"`
 	ErrText             string         `json:"err_text,omitempty"`
 	Shown               bool           `json:"shown,omitempty"`
 	FinishHeld          bool           `json:"finish_held,omitempty"`
@@ -652,7 +657,7 @@ func (t *Tracker) Snapshot() Snapshot {
 		Phase: string(t.ph), Start: t.start, EndedAt: t.endedAt, GraceAt: t.graceAt, EndKind: t.endKind,
 		Commentary: t.commentary, CommentaryKey: t.commentaryKey,
 		CommentaryPending: t.commentaryPending, CommentarySeen: t.commentarySeen,
-		Answered: t.answered, ErrText: t.errText,
+		Answered: t.answered, ReplyPosted: t.replyPosted, ErrText: t.errText,
 		Shown: t.shown, FinishHeld: t.finishHeld, LastHTML: t.lastHTML,
 		OnMac: t.onMac, MacPrompt: t.macPrompt, MacNote: t.macNote, Quiet: t.quiet, FromTG: t.fromTG,
 		AwaitingPromptReply: t.awaitingPromptReply,
@@ -671,6 +676,7 @@ func Restore(cfg Config, s Settings, snap Snapshot) *Tracker {
 	t.commentary, t.commentaryKey = snap.Commentary, snap.CommentaryKey
 	t.commentaryPending, t.commentarySeen = snap.CommentaryPending, snap.CommentarySeen
 	t.answered, t.errText = snap.Answered, snap.ErrText
+	t.replyPosted = snap.ReplyPosted
 	t.shown, t.finishHeld = snap.Shown, snap.FinishHeld
 	t.lastHTML = snap.LastHTML
 	t.onMac, t.macPrompt, t.macNote, t.quiet, t.fromTG = snap.OnMac, snap.MacPrompt, snap.MacNote, snap.Quiet, snap.FromTG

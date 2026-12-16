@@ -366,7 +366,7 @@ In progress mode, a turn that lasts longer than `progress_delay` gets one silent
 
 - The message has no agent commentary, tool names or labels, command text, output, or elapsed time. A new message never changes while its turn runs, including when a prompt blocks the agent or another message appears below it. On recovery, an active message created by an older version is edited to remove its old details and show `⏳ Working…`; another restart during that turn may repeat the same safe edit. rex-tg sends no Telegram typing action for agent progress.
 - **A reply to a steered prompt.** When you send a Telegram message while the agent is already working, the first non-final assistant text after it is posted as a separate answer message. The progress message stays unchanged; the agent remains in the same turn and topic.
-- **When it appears.** The default delay is 5 seconds, so a quick answer does not flash a progress message first. If an answer arrives before the message is sent, no progress message appears.
+- **When it appears.** If the turn has already queued a text reply, it skips a new Working message. A private draft or unposted commentary does not count. The default delay is 5 seconds, so a quick answer does not flash a progress message first. If an answer arrives before the message is sent, no progress message appears.
 - **Silent.** The progress message is sent with `disable_notification`. Only the agent's answer (its first message) and a prompt that waits for you (an alert or its reminder) make a sound; notices, the waiting notice, command replies, block-mode text, and prompts typed on the Mac are silent.
 - **At the end (D13).** A kept progress message becomes one short summary label: `✅ Done`, `⏹ Interrupted`, `🔴 Stopped`, or `❌ Error`. The answer is sent as a normal message. Summary labels do not expose agent text or tool details.
 - **Short turns leave no summary.** A turn that ends with its answer in less than `[display] summary_after` (2 minutes) deletes its progress message instead (the sender's `Remove`), so short turns leave just their answers. A longer turn, an error, a stop, and an interrupted turn keep the summary. `Remove` deletes only the running turn's progress message: a kept summary of an earlier turn stays, and a message whose send outcome is unknown has no number to delete. An answer that arrives after an interrupted summary does not restore a removed message.
@@ -548,7 +548,7 @@ The first line is the topic name (section 7), the state, and how long the agent 
 **The live board.** The list shows the agents that wait for you first, then the working ones, then the idle ones.
 
 - The newest `/agents` message (or the one whose `↻ Refresh` you tapped) is live. rex-tg edits it when the list or its buttons change. Elapsed times are snapshots. Tap `↻ Refresh` to update them.
-- Automatic edits make no sound and come at most every 3 seconds. Routine state changes settle for 12 seconds first. Elapsed time alone never triggers an edit. Older lists stay as they were.
+- Automatic edits make no sound and come at most every 3 seconds. Routine state changes settle for 12 seconds first, at most 30 seconds from the first change in a batch. This caps only the debounce, never the retry wait or sender budget. A background Rex label refresh notifies the board if the visible labels change. A redraw still compares the digest. Elapsed time alone never triggers an edit. Older lists stay as they were.
 - Pin the live list to keep it at hand. The key-value table (`agents_board`) stores the message address and a digest of the list without ages, including button targets. After a restart the board can detect a change without sending a test edit.
 - A redraw uses the registry's state, so it runs no Rex scan. `↻ Refresh` scans first.
 - The list stays within Telegram's limits (4096 characters, 100 buttons): at most 20 agents, and then "… and N more". The waiting ones come first, so they are never cut.
@@ -700,10 +700,10 @@ stateDiagram-v2
 
 Timeouts:
 
-- `getUpdates` waits up to 25 seconds, with an HTTP timeout of 35 seconds. It asks only for `message`, `edited_message`, and `callback_query` updates.
+- `getUpdates` waits up to `[telegram] long_poll` (60 seconds by default, whole seconds from 1 to 60). Its HTTP deadline adds 10 seconds. A new update returns immediately. The unknown-delivery check still waits for a full poll started after its note. It asks only for `message`, `edited_message`, and `callback_query` updates.
 - Sends, edits, and deletes have an HTTP timeout of 15 seconds. A send that times out is `unknown`.
 - Connecting and the TLS handshake time out after 5 seconds each. TCP keepalive (5 s idle, 3 probes 3 s apart) ends a dead connection in about 15 seconds, so a silent outage does not hold a long poll for its whole timeout. Connections still use `SO_LINGER` 0 and HTTP/1.1 only.
-- After a network failure, the poll loop (and the startup `getMe`) retries after 0.5 s, doubling to 60 s. After an API error, it retries after 1 s, doubling to 30 s, and waits at least `retry_after` for a 429. The first failure of an outage is logged as a warning, later ones as debug, and one info line says when Telegram is reachable again and how long it was down.
+- After a network failure, the poll loop (and the startup `getMe`) retries after 0.5 s, doubling to 60 s. On macOS, only during a network outage, local interface changes stable for 2 s can wake a network wait. Wakes are spaced at least 10 s apart within the outage. They do not shorten API waits. After an API error, it retries after 1 s, doubling to 30 s, and waits at least `retry_after` for a 429. The first failure of an outage is logged as a warning, later ones as debug, and one info line says when Telegram is reachable again and how long it was down.
 - `telegram.proxy` (optional) sends all Telegram traffic through an `http`, `https`, `socks5`, or `socks5h` proxy. When empty, `HTTPS_PROXY` and `ALL_PROXY` apply.
 - `telegram.fallback` (default true, used only when `telegram.proxy` is set; an environment proxy has no fallback) lets the client use the direct route when the proxy fails. The client keeps a current route, the proxy at first. The last route to get a Telegram response becomes preferred. Two failed routes leave the preference alone. This includes long polls. A request that was not sent is also tried once at once on the other route, since nothing was posted. A failure with an unknown outcome is never sent again on the other route, so the at-most-once rule holds (9.1). An API refusal still proves connectivity. Each switch logs one line, `Telegram route: direct` or `Telegram route: proxy`, with reason `response` and never a URL.
 
@@ -1061,6 +1061,7 @@ Config example:
 # fallback = true                    # used only with proxy: use the direct route when the proxy fails
 rate_per_second = 1
 rate_burst = 5
+long_poll = "60s"
 
 [rex]
 cli = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex" # Default searches the version-managed app-support install and both app bundles.

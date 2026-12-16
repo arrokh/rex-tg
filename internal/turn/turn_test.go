@@ -210,6 +210,27 @@ func TestCommentaryBeforeToolIsNotAnswer(t *testing.T) {
 	}
 }
 
+func TestEarlySteeredReplyAvoidsLateWorking(t *testing.T) {
+	k := turn.New(turn.Config{}, progress)
+	k.Event(prompt("p1", "start"), true, at(0))
+	k.Event(prompt("p2", "question"), true, at(1))
+	k.SteeredPrompt()
+	if got := k.Event(text("r", agents.Commentary, "reply"), false, at(2)); types(got) != "Post" {
+		t.Fatal(types(got))
+	}
+	k = turn.Restore(turn.Config{}, progress, k.Snapshot())
+	if got := k.Tick(at(6)); len(got) != 0 {
+		t.Fatalf("late Working: %s", types(got))
+	}
+	if got := k.Event(text("a", agents.Final, "final"), false, at(7)); types(got) != "Post" {
+		t.Fatalf("lost final: %s", types(got))
+	}
+	k.Event(prompt("p3", "next"), true, at(8))
+	if got := k.Tick(at(14)); types(got) != "ShowProgress" {
+		t.Fatalf("next turn: %s", types(got))
+	}
+}
+
 func TestSteeredPromptCommentaryIsPostedOutsideProgress(t *testing.T) {
 	x := newH(t, turn.Config{}, progress)
 	x.k.Event(prompt("p1", "start work"), true, at(0))

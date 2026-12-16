@@ -1,6 +1,10 @@
 package daemon
 
-import "time"
+import (
+	"time"
+
+	"rex-tg/internal/config"
+)
 
 // Timing holds the daemon's fixed waits. A zero field keeps its production
 // value. Tests shorten them, so they do not sleep through real-time waits;
@@ -32,7 +36,7 @@ type Timing struct {
 	LiveCheck        time.Duration // how often the live folder of pi's extension is read (400 ms)
 	DeadlineWarn     time.Duration // a prompt with a time limit is reminded of this long before it blocks (30 s)
 	AlertFollow      time.Duration // after an answer, when the screen is read for the next question; again at 3x (1 s)
-	LongPoll         time.Duration // how long a getUpdates call waits for updates, whole seconds (25 s)
+	LongPoll         time.Duration // how long a getUpdates call waits for updates, whole seconds (60 s)
 	WaitNotice       time.Duration // how long a message waits before it gets the waiting notice (3 s)
 	ControlCoreWait  time.Duration // how long a control panel request waits for the core (10 s)
 	ControlOpenWait  time.Duration // how long the panel's open waits for the topic (30 s)
@@ -75,7 +79,7 @@ func (t Timing) withDefaults() Timing {
 	def(&t.LiveCheck, 400*time.Millisecond)
 	def(&t.DeadlineWarn, 30*time.Second)
 	def(&t.AlertFollow, time.Second)
-	def(&t.LongPoll, longPollSeconds*time.Second)
+	def(&t.LongPoll, config.DefaultLongPoll)
 	def(&t.WaitNotice, 3*time.Second)
 	def(&t.PromptRecheck, 3*time.Second)
 	def(&t.ControlCoreWait, 10*time.Second)

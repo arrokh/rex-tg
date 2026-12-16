@@ -1551,16 +1551,24 @@ func TestAmbiguousKeyboardRefreshHasNoResendWarning(t *testing.T) {
 // fetched yet, and its number would look like the part's. (The test clock
 // jumps on each wait, so the poll answers "not yet" a few times.)
 func TestCheckWaitsForAPollAfterItsNote(t *testing.T) {
-	var asked atomic.Int32
-	e := newEnv(t, sender.Options{PolledSince: func(time.Time) bool { return asked.Add(1) > 3 }})
+	// One poll already in flight, then one started after the check note.
+	// Model both full 60s waits plus 10s HTTP slack using the fake clock.
+	var clk *clock
+	var polled atomic.Bool
+	e := newEnv(t, sender.Options{PolledSince: func(note time.Time) bool {
+		ready := clk.Now().Sub(note) >= 2*(60+10)*time.Second
+		polled.Store(ready)
+		return ready
+	}})
+	clk = e.clk
 	th := e.topic(1)
 	id := e.enqueue(th, "k", store.FormatPlain, "hello")
 	e.srv.FailNext("sendMessage", 1, 500, "Internal Server Error", 0) // nothing posted
 	e.start()
 	e.event(sender.PartUnknown)
 	e.waitState(id, store.OutboxSent)
-	if n := asked.Load(); n < 4 {
-		t.Fatalf("the check judged after %d looks at the poll, want it to wait for one", n)
+	if !polled.Load() {
+		t.Fatal("judged before the full post-note poll completed")
 	}
 	var texts []string
 	for _, c := range e.srv.Calls("sendMessage") {

@@ -25,6 +25,9 @@ import (
 // Duration is a time.Duration that reads from TOML text such as "2s".
 type Duration struct{ time.Duration }
 
+// DefaultLongPoll is the server-side wait, not a delay between polls.
+const DefaultLongPoll = 60 * time.Second
+
 // UnmarshalText parses a Go duration string.
 func (d *Duration) UnmarshalText(b []byte) error {
 	v, err := time.ParseDuration(strings.TrimSpace(string(b)))
@@ -79,9 +82,10 @@ type Config struct {
 		// Fallback lets rex-tg switch between the proxy and the direct
 		// route to Telegram when one of them stops working. It is used
 		// only when Proxy is set.
-		Fallback      bool    `toml:"fallback"`
-		RatePerSecond float64 `toml:"rate_per_second"`
-		RateBurst     int     `toml:"rate_burst"`
+		Fallback      bool     `toml:"fallback"`
+		RatePerSecond float64  `toml:"rate_per_second"`
+		RateBurst     int      `toml:"rate_burst"`
+		LongPoll      Duration `toml:"long_poll"`
 	} `toml:"telegram"`
 	Rex struct {
 		CLI          string   `toml:"cli"`
@@ -267,6 +271,7 @@ func Default(home string) Config {
 	c.Telegram.Fallback = true
 	c.Telegram.RatePerSecond = 1
 	c.Telegram.RateBurst = 5
+	c.Telegram.LongPoll = Duration{DefaultLongPoll}
 
 	c.Rex.CLI = defaultRexCLI(home)
 	c.Rex.ScanInterval = Duration{30 * time.Second}
@@ -443,6 +448,9 @@ func (c Config) validate() error {
 	}
 	if c.Telegram.RatePerSecond <= 0 {
 		return errors.New("telegram.rate_per_second must be positive")
+	}
+	if d := c.Telegram.LongPoll.Duration; d < time.Second || d > time.Minute || d%time.Second != 0 {
+		return errors.New("telegram.long_poll must be a whole number of seconds from 1s to 60s")
 	}
 	if c.Telegram.RateBurst < 1 {
 		return errors.New("telegram.rate_burst must be at least 1")
