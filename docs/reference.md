@@ -66,7 +66,7 @@ The command changes these files:
 
 - **Claude Code:** adds six hook entries to `~/.claude/settings.json`: `SessionStart`, `UserPromptSubmit`, `Stop`, `PermissionRequest`, `Notification`, and `SessionEnd`.
 - **Codex:** adds four hook entries to the end of each event list in `~/.codex/hooks.json`: `SessionStart`, `UserPromptSubmit`, `Stop`, and `PermissionRequest`.
-- **pi:** writes the extension `~/.pi/agent/extensions/rex-tg.ts`. It sends `session_start`, `session_shutdown`, `agent_start`, and `agent_end` to rex-tg.
+- **pi:** writes the extension `~/.pi/agent/extensions/rex-tg.ts`. It reports session changes, `agent_start`, and `agent_settled`. After upgrading, run `rex-tg install --only pi` and reload the extension in existing Pi sessions.
 - **Claude Code:** installs the personal skill `~/.claude/skills/rex-tg/SKILL.md`.
 - **Codex and Pi:** install one shared skill at `~/.agents/skills/rex-tg/SKILL.md`.
 - **launchd:** writes `~/Library/LaunchAgents/local.rex-tg.plist` and starts the daemon. launchd starts it at login and restarts it on failure.
@@ -247,6 +247,7 @@ Save any message by replying to it with `/bookmark` or `/b`, in the main chat or
 - Reactions are hints: 👍 after the transcript confirms the prompt and 👎 on refusal. Ordinary messages have no reaction while typing. Commands that do not appear in the transcript are acknowledged after typing. Telegram's long rate-limit hold also blocks reaction writes, so a reaction may be delayed until the hold ends. rex-tg keeps the newest desired reaction across daemon restarts for up to seven days.
 - Messages that wait share one inline notice after the oldest has waited 3 seconds. When a newer chat message is recorded or a queued bot reply arrives, rex-tg moves the notice below it. It says what they wait for and how many wait, such as `⏳ 2 messages wait until the prompt is answered.`, then lists each queued message as a bullet with a 25-character preview (longer previews end with `…`). It has a cancel action. Send is offered only for the eligible messages at the front of the queue. The button says **Send all now** when all are eligible, or shows a smaller send action when only the first messages are eligible. `⚡ Send all now` sends your steerable messages, starting at the front of the queue and stopping at the first agent command, shell command, or prompt note: that one still waits until the agent is idle, and so does what you sent after it, so the order stays. The notice goes away when the message is typed or refused (👎).
 - Waiting messages go in the order you sent them. Each one is its own turn.
+- After an error, Pi can resume the normal queue for any message when it reports that it is idle after retries or compaction. This does not restore quota, switch profiles, or replay expired messages. An error alone never releases the queue.
 - If a slash command waits after an agent error, check the pane in Rex. Do not enter the command again while queued. Later messages wait behind it. `Cancel all` cancels every waiting message in that topic.
 - `⚡ Send now` types waiting text at once. Commands and prompt notes still wait for idle. All three agents steer: the message joins the current run.
 - Telegram splits long messages into parts. rex-tg joins parts that arrive close together into one prompt. The window is 300 ms, or 1500 ms for long messages.

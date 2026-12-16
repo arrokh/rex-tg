@@ -110,6 +110,7 @@ function report(name: string, ctx: any, extra: Extra = {}): void {
     const sm = ctx?.sessionManager;
     const payload = {
       hook_event_name: name,
+      emitted_ms: Date.now(),
       reason: extra.reason,
       session_file: sm?.getSessionFile?.(),
       previous_session_file: extra.previous_session_file,
@@ -152,7 +153,12 @@ export default function (pi: any) {
   });
   pi.on("agent_end", (_event: any, ctx: any) => {
     clearLive(ctx);
-    report("agent_end", ctx);
+    // Modern Pi is still busy here: retries and compaction can follow.
+    // Retain the old hook only for versions already idle at agent_end.
+    if (ctx.isIdle?.() === true && !ctx.hasPendingMessages?.()) report("agent_settled", ctx);
+  });
+  pi.on("agent_settled", (_event: any, ctx: any) => {
+    if (ctx.isIdle?.() === true && !ctx.hasPendingMessages?.()) report("agent_settled", ctx);
   });
   pi.on("model_select", (_event: any, ctx: any) => reportModels(ctx));
   pi.on("message_update", (event: any, ctx: any) => writeLive(ctx, event?.message));

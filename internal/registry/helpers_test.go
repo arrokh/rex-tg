@@ -242,7 +242,7 @@ func (e *env) claudeHook(block, event, id, source string, at time.Time) []Change
 
 func (e *env) piHook(block, event, id, reason string, at time.Time) []Change {
 	e.t.Helper()
-	p := map[string]any{"hook_event_name": event, "session_id": id, "cwd": cwdA,
+	p := map[string]any{"hook_event_name": event, "session_id": id, "cwd": cwdA, "emitted_ms": at.UnixMilli(),
 		"session_file": filepath.Join(e.home, ".pi", "agent", "sessions", "x", id+".jsonl")}
 	if reason != "" {
 		p["reason"] = reason

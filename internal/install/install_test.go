@@ -508,7 +508,7 @@ func TestPi(t *testing.T) {
 
 func TestPiExtensionSource(t *testing.T) {
 	src := string(extensions.PiExtension)
-	for _, want := range []string{"__REX_TG_BIN__", "__REX_TG_LIVE__", "REX_BLOCK", `"session_start"`, `"session_shutdown"`, `"agent_start"`, `"agent_end"`, `"message_update"`, `"message_end"`, "hook_event_name", "timeout: 3000"} {
+	for _, want := range []string{"__REX_TG_BIN__", "__REX_TG_LIVE__", "REX_BLOCK", `"session_start"`, `"session_shutdown"`, `"agent_start"`, `"agent_end"`, `"agent_settled"`, `"message_update"`, `"message_end"`, "hook_event_name", "timeout: 3000"} {
 		if !strings.Contains(src, want) {
 			t.Errorf("missing %q", want)
 		}

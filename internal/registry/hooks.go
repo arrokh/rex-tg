@@ -16,6 +16,7 @@ import (
 
 type hookPayload struct {
 	HookEventName    string `json:"hook_event_name"`
+	EmittedMS        int64  `json:"emitted_ms"`
 	SessionID        string `json:"session_id"`
 	TranscriptPath   string `json:"transcript_path"`
 	CWD              string `json:"cwd"`
@@ -109,6 +110,15 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 		event = p.HookEventName
 	}
 
+	// The hook subprocess can write its spool file after a newer run starts.
+	if rt == agents.Pi && p.EmittedMS > 0 {
+		emitted := time.UnixMilli(p.EmittedMS)
+		if emitted.After(at) {
+			return nil, nil
+		}
+		at = emitted
+	}
+
 	pane, exists, err := r.st.PaneByBlock(ctx, r.opt.Host, rep.RexBlock)
 	if err != nil {
 		return nil, fmt.Errorf("registry: find pane: %w", err)
@@ -142,6 +152,22 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 	if at.Before(mem.proc.start) {
 		r.opt.Logger.Debug("hook ignored: older than the process", "event", event, "at", at)
 		return out, nil
+	}
+
+	// Settlement must not adopt another session or dismiss a blocked prompt.
+	if rt == agents.Pi && event == "agent_settled" {
+		if p.EmittedMS <= 0 || !at.After(mem.stateAt) || pane.ConversationID == 0 || mem.state == "blocked" || p.SessionID == "" || p.SessionFile == "" {
+			return out, nil
+		}
+		c, err := r.st.Conversation(ctx, pane.ConversationID)
+		if err != nil {
+			return out, err
+		}
+		if c.Runtime != rt || c.NativeID != p.SessionID || c.Transcript != p.SessionFile {
+			return out, nil
+		}
+		ch, err := r.signal(ctx, pane, mem, "idle", "", "", at, false, now)
+		return append(out, ch...), err
 	}
 
 	s, source, ok := r.hookSession(ctx, rep.Runtime, event, p)
