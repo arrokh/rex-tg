@@ -651,6 +651,32 @@ func TestPiResumeOfSessionWithTopic(t *testing.T) {
 	e.invariants()
 }
 
+func TestPiSettlementRequiresCurrentUnblockedSession(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", piProc(100, cwdA))
+	e.piHook("b1", "session_start", "p1", "startup", e.at(1))
+	e.piHook("b1", "agent_start", "p1", "", e.at(3))
+	e.piHook("b1", "agent_settled", "other", "", e.at(4))
+	for _, emitted := range []int64{0, e.at(2).UnixMilli(), e.at(3).UnixMilli(), e.at(10).UnixMilli()} {
+		e.hook(agents.Pi, "agent_settled", "b1", e.at(4), map[string]any{
+			"session_id": "p1", "session_file": e.conv(agents.Pi, "p1").Transcript, "emitted_ms": emitted,
+		})
+	}
+	if got := e.paneState("b1"); got != "working" {
+		t.Fatalf("stale settlement: %s", got)
+	}
+	e.status("b1", "blocked", "question", e.at(5))
+	e.piHook("b1", "agent_settled", "p1", "", e.at(6))
+	if got := e.paneState("b1"); got != "blocked" {
+		t.Fatalf("dismissed prompt: %s", got)
+	}
+	e.status("b1", "error", "", e.at(7))
+	e.piHook("b1", "agent_settled", "p1", "", e.at(8))
+	if got := e.paneState("b1"); got != "idle" {
+		t.Fatalf("settled state: %s", got)
+	}
+}
+
 func TestPiShutdownAndAgentEvents(t *testing.T) {
 	e := newEnv(t)
 	e.rx.setBlock(sess1, "b1", piProc(100, cwdA))

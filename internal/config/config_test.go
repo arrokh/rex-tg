@@ -75,6 +75,28 @@ cli = "/custom/rex"
 	}
 }
 
+func TestTelegramLongPoll(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", time.Minute}, {"1s", time.Second}, {"25s", 25 * time.Second}, {"60s", time.Minute}, {"0s", 0}, {"1.5s", 0}, {"61s", 0},
+	} {
+		body := "[telegram]\n"
+		if tc.value != "" {
+			body += "long_poll = \"" + tc.value + "\"\n"
+		}
+		c, err := Load(write(t, body), t.TempDir())
+		if tc.want == 0 {
+			if err == nil || !strings.Contains(err.Error(), "long_poll") {
+				t.Errorf("%q: %v", tc.value, err)
+			}
+		} else if err != nil || c.Telegram.LongPoll.Duration != tc.want {
+			t.Errorf("%q: got %v, %v", tc.value, c.Telegram.LongPoll, err)
+		}
+	}
+}
+
 func TestDefaults(t *testing.T) {
 	c := Default("/h")
 	if got := c.Display.ProgressDelay.Duration; got != 5*time.Second {

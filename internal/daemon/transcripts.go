@@ -28,12 +28,13 @@ const (
 
 // tailer follows the transcript of one session that belongs to a topic.
 type tailer struct {
-	conv   int64
-	thread int64
-	gen    int
-	f      *tail.Follower
-	cancel context.CancelFunc
-	stopAt time.Time // set while the tailer waits to stop; zero while it runs
+	conv        int64
+	thread      int64
+	gen         int
+	f           *tail.Follower
+	cancel      context.CancelFunc
+	stopAt      time.Time // set while the tailer waits to stop; zero while it runs
+	diagnostics turnDiagnostics
 	// replayUntil is the newest event time from before a re-read from byte 0
 	// began. All batches of that re-read are checked against it, not against
 	// the cursor, which the re-read's own new lines move forward.
@@ -400,6 +401,12 @@ func (d *daemon) wouldSplitIntoMessages(md string) bool {
 // work carries out the tracker's actions: progress changes go to the sender
 // at once; posts come back as outbox items for the caller to commit.
 func (d *daemon) work(th store.Thread, acts []turn.Action) []store.OutboxItem {
+	return d.workWithDiagnostics(th, acts, d.turnDiagnosticsForThread(th.ID, th.CurrentConversationID))
+}
+
+// workWithDiagnostics also counts requested output in a caller-owned candidate
+// when the transcript batch has not committed yet.
+func (d *daemon) workWithDiagnostics(th store.Thread, acts []turn.Action, diag *turnDiagnostics) []store.OutboxItem {
 	var items []store.OutboxItem
 	for _, a := range acts {
 		switch a := a.(type) {
@@ -425,6 +432,9 @@ func (d *daemon) work(th store.Thread, acts []turn.Action) []store.OutboxItem {
 				fullText = format.Redact(a.Markdown)
 			}
 			items = append(items, store.OutboxItem{ThreadID: th.ID, Key: a.Key, Kind: a.Kind, Parts: parts, FullText: fullText, Silent: a.Silent || a.Kind != "answer"})
+			if diag != nil && a.Kind == "answer" {
+				diag.noteVisibleAnswer(len(parts))
+			}
 			if a.Kind == "answer" && a.HTML == "" {
 				if img, ok := d.imageItem(th, a); ok {
 					items = append(items, img)
@@ -437,12 +447,24 @@ func (d *daemon) work(th store.Thread, acts []turn.Action) []store.OutboxItem {
 				}
 			}
 		case turn.ShowProgress:
+			if diag != nil {
+				diag.noteProgress(progressShow)
+			}
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Show, HTML: a.HTML})
 		case turn.NormalizeProgress:
+			if diag != nil {
+				diag.noteProgress(progressNormalize)
+			}
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Edit, HTML: a.HTML})
 		case turn.FinishProgress:
+			if diag != nil {
+				diag.noteProgress(progressFinish)
+			}
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Finish, HTML: a.HTML})
 		case turn.RemoveProgress:
+			if diag != nil {
+				diag.noteProgress(progressRemove)
+			}
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Remove})
 		case turn.MacNotice:
 			d.closeDraft(th.ID)
@@ -542,11 +564,13 @@ func (d *daemon) onBatch(ev evBatch) {
 	base := d.tracker(th)
 	tr := base.Clone()
 	// Keep the candidate isolated from every other tracker update until its
-	// cursor, outbox rows, and snapshot commit together.
+	// cursor, outbox rows, and snapshot commit. Only then publish diagnostics.
 	d.trackers[th.ID] = tr
+	diagnostics := tl.diagnostics
 	lastAt := cur.LastEventAt
 	finishedTree := ""
 	var items []store.OutboxItem
+	var completedDiagnostics []turnDiagnostics
 
 	for _, ln := range ev.b.Lines {
 		d.noteSeen(conv.ID, a, ln.Data) // model and effort, see controls.go
@@ -570,11 +594,16 @@ func (d *daemon) onBatch(ev evBatch) {
 			if at.IsZero() {
 				at = now
 			}
+			diagnostics.setRuntime(conv.Runtime)
 			echo, steered := false, false
 			switch e.Kind {
 			case agents.UserPrompt:
 				d.shownReset(th.ID) // a new turn: the images of the last one are not its own
-				d.turnStarted(conv.ID, conv.CWD, e.Key, tr.Running())
+				joins := tr.Running()
+				if !joins {
+					diagnostics.start(e.At, conv.Runtime)
+				}
+				d.turnStarted(conv.ID, conv.CWD, e.Key, joins)
 				if !e.Auto { // no person typed it, so it is no Telegram message
 					echo, steered = d.echo(th, e, now)
 					if !echo && d.cfg.Display.MacNotice && d.typedRecently(th.ID, e.At, now) {
@@ -596,8 +625,10 @@ func (d *daemon) onBatch(ev evBatch) {
 			case agents.ToolCall, agents.ToolResult:
 				d.checkPromptGone(conv.ID, now)
 				if e.Kind == agents.ToolCall {
+					diagnostics.noteToolCall(e.Tool)
 					d.noteShownCall(th.ID, e)
 				} else {
+					diagnostics.noteToolResult(e.Tool)
 					d.noteShownResult(th.ID, e)
 				}
 			case agents.TurnEnd:
@@ -613,7 +644,10 @@ func (d *daemon) onBatch(ev evBatch) {
 			if steered {
 				tr.SteeredPrompt()
 			}
-			items = append(items, d.work(th, actions)...)
+			items = append(items, d.workWithDiagnostics(th, actions, &diagnostics)...)
+			if outcome := diagnosticOutcome(e); outcome != "" && diagnostics.complete(outcome, e.At) {
+				completedDiagnostics = append(completedDiagnostics, diagnostics)
+			}
 		}
 	}
 
@@ -634,6 +668,10 @@ func (d *daemon) onBatch(ev evBatch) {
 		return
 	}
 	d.snaps[th.ID] = snapshotValue
+	tl.diagnostics = diagnostics
+	for _, diag := range completedDiagnostics {
+		d.logTurnDiagnostics(diag)
+	}
 	if start, ok := d.turnTrees[conv.ID]; ok && finishedTree != "" && start.key == finishedTree {
 		delete(d.turnTrees, conv.ID)
 	}

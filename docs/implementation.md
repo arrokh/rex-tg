@@ -136,7 +136,7 @@ func Classify(err error) Class
 - Default timeouts: 15 s per call; `GetUpdates` uses its long-poll timeout plus 10 s. The token never appears in errors or logs.
 - `WithProxy(*url.URL)` sets a proxy (nil keeps `HTTP(S)_PROXY` and `ALL_PROXY` from the environment). `config.ParseProxy` accepts `http`, `https`, `socks5`, and `socks5h` URLs with a host, and its errors never hold the URL.
 - `WithFallback(true)` (with `WithProxy`) keeps a proxy client and a direct client. After 3 `NotSentError` results in a row, calls use the other one; a `NotSentError` is also tried once at once on the other route. Unknown outcomes are never sent again and do not change the route. `WithLogger` gets one info line per switch.
-- Dial and TLS handshake time out after 5 s. TCP keepalive is 5 s idle, 3 s interval, 3 probes. The daemon polls with a 25 s long poll and retries network failures after 0.5 s to 2 s (API errors: 1 s to 30 s, and `retry_after`). The sender pauses at most 3 s after a request that never left the machine.
+- Dial and TLS handshake time out after 5 s. TCP keepalive is 5 s idle, 3 s interval, 3 probes. The daemon long-polls for 60 s by default (`telegram.long_poll`, 1–60 whole seconds) and retries network failures after 0.5 s to 60 s (API errors: 1 s to 30 s, and `retry_after`). The sender pauses at most 3 s after a request that never left the machine.
 - The default transport speaks HTTP/1.1 only, and its connections drop unsent data when they close (`SO_LINGER` 0), so a request that timed out cannot reach Telegram later (design 9.1).
 - `tgtest.New(t)` starts an `httptest` server that implements the methods above, keeps chats, topics, and messages in memory (one message number counter per chat, shared by both sides, as Telegram does), records every call with its time, can fail or delay the next calls of a method, can handle a call and then lose its answer (`LoseAnswerNext`), sends the bot its own "topic created" message as an update, and lets a test push updates that a pending `getUpdates` returns at once.
 
@@ -403,7 +403,7 @@ type RuntimeInput struct {
 	Answers                       []Answer // explicit fallback choices; empty and ignored without the opt-in
 }
 type Config struct {
-	Telegram struct{ APIBase, Proxy string; Fallback bool; RatePerSecond float64; RateBurst int }
+	Telegram struct{ APIBase, Proxy string; Fallback bool; RatePerSecond float64; RateBurst int; LongPoll Duration }
 	Rex      struct{ CLI string; ScanInterval Duration; NewSession string } // NewSession: the session for /new, default "rex-tg"
 	Agents   struct {
 		PiArgv0, ClaudeArgv0, ClaudeExecGlob, CodexNames []string
@@ -478,7 +478,7 @@ Change kinds: `SessionStarted` (a resolved session now runs in a pane), `Session
 
 Rules (design sections 4.4, 6, and 7): detection by foreground process (pi `argv0`, Claude `argv0`/invoked path basename or executable under the glob, Codex name), never by the status `app`; hook reports accepted only when the pane's foreground process is the reporting runtime; a report with `REX_BLOCK` but no `REX_SESSION` resolves its session from the stored pane or Rex's block lists; nested transcripts ignored (`Adapter.IsSubagentTranscript`); PID plus name identity; one pane per session; the guess resolver with `TranscriptCandidates`; unresolved when ambiguous; take-over, resume, resume-busy, and resume under a new ID; the tail start table; state merge (newest signal wins, a prompt or `UserPromptSubmit` means working even after a stale `done`, delivery needs an idle/done signal newer than the last working signal, silence never counts as idle, blocked blocks delivery); `MarkTyped` sets `busy_until = now + BusyAfterTyping`, cleared by a working signal or a prompt.
 
-Hook payload fields: Claude and Codex `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `source` (SessionStart: startup, resume, clear, compact), `notification_type` (Claude `Notification`: `permission_prompt` means blocked); pi `hook_event_name` (session_start, session_shutdown, agent_start, agent_end), `reason` (startup, reload, new, resume, fork), `session_file`, `previous_session_file`, `target_session_file`, `cwd`, `session_id`.
+Hook payload fields: Claude and Codex `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `source` (SessionStart: startup, resume, clear, compact), `notification_type` (Claude `Notification`: `permission_prompt` means blocked); pi `hook_event_name` (session_start, session_shutdown, agent_start, agent_settled, legacy agent_end), `emitted_ms` (Pi event time before spawning the hook; required for settlement), `reason` (startup, reload, new, resume, fork), `session_file`, `previous_session_file`, `target_session_file`, `cwd`, `session_id`.
 
 ### internal/inbound
 

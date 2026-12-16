@@ -21,6 +21,7 @@ func TestBoardEditsOnlyForChangesOrExplicitRefresh(t *testing.T) {
 	d := f.d
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	d.now = func() time.Time { return now }
+	d.rx = nil // this test covers board timing, not Rex name refreshes
 	d.reg = registry.New(d.st, nil, registry.Options{})
 	srv := tgtest.New(t)
 	var logs bytes.Buffer
@@ -87,6 +88,13 @@ func TestBoardEditsOnlyForChangesOrExplicitRefresh(t *testing.T) {
 	now = now.Add(d.timing.BoardRefresh)
 	d.tickBoard(now)
 	check(3, "working · 1h")
+	if d.boardStats.updated != 2 || d.boardStats.unchanged == 0 {
+		t.Fatalf("redraw counts: %+v", d.boardStats)
+	}
+	d.flushBoardStats()
+	if d.boardStats != (boardStats{}) {
+		t.Fatal("board metrics not reset")
+	}
 	tg.FlushRequestCounts()
 	for _, want := range []string{`"agents_board.editMessageText":2`, `"agents_refresh.editMessageText":1`} {
 		if !strings.Contains(logs.String(), want) {
@@ -127,9 +135,30 @@ func TestBoardEditsOnlyForChangesOrExplicitRefresh(t *testing.T) {
 	check(6, "working · now")
 }
 
+func TestBoardDebounceHasDeadline(t *testing.T) {
+	d := newRenameFixture(t, false, false).d
+	d.board = &board{msg: 1}
+	d.timing.BoardDebounce = 12 * time.Second
+	start := time.Unix(100, 0)
+	now := start
+	d.now = func() time.Time { return now }
+	for i := 0; i <= 35; i += 5 {
+		now = start.Add(time.Duration(i) * time.Second)
+		d.boardStatusDirty()
+		if got, want := d.board.dirtyAfter.Sub(start), min(i+12, 30); got != time.Duration(want)*time.Second {
+			t.Fatalf("%d: redraw after %v", i, got)
+		}
+	}
+	d.boardDirty()
+	if !d.board.dirtyAfter.IsZero() || !d.board.dirtyBy.IsZero() {
+		t.Fatal("urgent change waited for debounce")
+	}
+}
+
 func TestBoardDebouncesRoutineStatusAndKeepsImportantUpdatesPrompt(t *testing.T) {
 	f := newRenameFixture(t, false, false)
 	d := f.d
+	d.rx = nil // keep the synthetic clock local to this board timing test
 	d.timing.BoardEdit = time.Second
 	d.timing.BoardDebounce = 12 * time.Second
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)

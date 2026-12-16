@@ -27,7 +27,7 @@ func TestPollMarksOnlyAStoredBatch(t *testing.T) {
 	srv := tgtest.New(t)
 	d := &daemon{
 		ctx: ctx, st: st, tg: srv.Client(), events: make(chan any, 4), now: time.Now,
-		timing: Timing{LongPoll: time.Second}.withDefaults(),
+		timing: Timing{}.withDefaults(),
 		log:    slog.New(slog.NewTextHandler(io.Discard, nil)), polled: &atomic.Int64{},
 	}
 	srv.PushMessage(1, 0, 2, "a message sent before the note")
@@ -45,6 +45,9 @@ func TestPollMarksOnlyAStoredBatch(t *testing.T) {
 	}
 	// A batch that is not stored does not count.
 	e := batch()
+	if calls := srv.Calls("getUpdates"); len(calls) != 1 || calls[0].Params["timeout"] != float64(60) {
+		t.Fatal("expected the default 60-second poll")
+	}
 	if d.polled.Load() != 0 {
 		t.Fatal("the poll counted before its batch was stored")
 	}

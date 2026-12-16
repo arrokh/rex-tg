@@ -1671,6 +1671,68 @@ func TestAnsweredPromptIsSeenWithoutATranscriptLine(t *testing.T) {
 	e.waitFor("the waiting message typed", func() bool { return len(e.pastes()) == 1 })
 }
 
+func TestPiSettledResumesQueueAfterError(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-settled")
+	working(e, p, thread)
+	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"synthetic quota exhausted"}}`, p.nextID(), now()))
+	e.waitText(thread, "synthetic quota exhausted")
+	e.setStatus("error", "")
+	e.say(thread, "resume plain text")
+	e.waitText(thread, "recover from an error")
+	e.say(thread, "//compact")
+	e.waitText(thread, "2 messages wait")
+	if len(e.pastes()) != 0 {
+		t.Fatal("error alone released queued input")
+	}
+	settled := func() {
+		e.spool("pi", "agent_settled", map[string]any{
+			"hook_event_name": "agent_settled", "emitted_ms": time.Now().UnixMilli(), "session_file": p.Path, "cwd": paneCWD, "session_id": p.ID,
+		})
+	}
+	settled()
+	e.waitFor("plain text after settlement", func() bool { return len(e.pastes()) == 1 })
+	p.User("resume plain text")
+	e.waitText(thread, "Waiting until the agent is idle")
+	settled()
+	e.waitFor("command after next settlement", func() bool { return len(e.pastes()) >= 2 })
+	if got := e.pastes(); !slices.Equal(got, []string{"resume plain text", "/compact"}) {
+		t.Fatalf("unexpected input order: %q", got)
+	}
+}
+
+func TestCancelAllPartialFailure(t *testing.T) {
+	e, _, thread := piTopic(t, "pi-partial-cancel")
+	working(e, e.pi, thread)
+	e.say(thread, "//compact")
+	e.waitText(thread, "Waiting until the agent is idle")
+	e.say(thread, "later message")
+	queue := e.waitText(thread, "2 messages wait")
+	sqliteExec(t, e.cfg.DBPath(), `CREATE TRIGGER fail_first_cancel BEFORE UPDATE ON inbound
+		WHEN OLD.body = '/compact' AND NEW.reason = 'cancelled'
+		BEGIN SELECT RAISE(ABORT, 'test cancellation failure'); END`)
+	e.pressButton(queue, buttonData(queue, "Cancel all"))
+	e.waitFor("partial cancellation warning", func() bool {
+		for _, c := range e.tg.Calls("answerCallbackQuery") {
+			if s, _ := c.Params["text"].(string); strings.Contains(s, "Cancellation incomplete") {
+				return true
+			}
+		}
+		return false
+	})
+	e.waitFor("only the failed command remains cancellable", func() bool {
+		m, ok := e.message(queue.ID)
+		return ok && !m.Deleted && strings.Contains(m.Text, "/compact") &&
+			!strings.Contains(m.Text, "later message") && buttonData(m, "Cancel") != "" && buttonData(m, "Cancel all") == ""
+	})
+	sqliteExec(t, e.cfg.DBPath(), "DROP TRIGGER fail_first_cancel")
+	remaining, _ := e.message(queue.ID)
+	e.pressButton(remaining, buttonData(remaining, "Cancel"))
+	e.waitText(thread, "✖ Cancelled")
+	if len(e.pastes()) != 0 {
+		t.Fatal("typed while waiting for cancellation")
+	}
+}
+
 func TestSendNowAndCancelButtons(t *testing.T) {
 	e, _, thread := piTopic(t, "pi-buttons")
 	working(e, e.pi, thread)

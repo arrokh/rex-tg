@@ -180,6 +180,11 @@ func TestControlPanel(t *testing.T) {
 	if code := miniControl(t, e, addr, base, nil, &st); code != http.StatusOK || len(st.Agents) != 1 {
 		t.Fatalf("state: %d %+v", code, st)
 	}
+	e.waitFor("the nonblocking Rex name refresh", func() bool {
+		st = miniapp.ControlState{}
+		return miniControl(t, e, addr, base, nil, &st) == http.StatusOK && len(st.Agents) == 1 &&
+			st.Agents[0].Tab == "pane one" && st.Agents[0].Session == "main"
+	})
 	ag := st.Agents[0]
 	if ag.Block != rexBlock || ag.Tab != "pane one" || ag.Session != "main" {
 		t.Errorf("block %q, tab %q, session %q", ag.Block, ag.Tab, ag.Session)

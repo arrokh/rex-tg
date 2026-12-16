@@ -33,21 +33,35 @@ type board struct {
 	dirty      bool      // the agents may have changed
 	urgent     bool      // an important change should not wait for the debounce
 	dirtyAfter time.Time // routine status changes settle before a redraw
+	dirtyBy    time.Time // cap debounce, never override retry_after or the shared budget
 	busy       bool      // a redraw is on its way
 	retry      autoEdit
 	last       time.Time // the last redraw
 	revision   atomic.Uint64
 }
 
+// Counts redraw decisions on the core loop, not HTTP attempts.
+type boardStats struct{ updated, unchanged, obsolete, suppressed, failed int }
+
+func (d *daemon) flushBoardStats() {
+	s := d.boardStats
+	if s == (boardStats{}) {
+		return
+	}
+	d.boardStats = boardStats{}
+	d.log.Info("Agents board redraws", "updated", s.updated, "unchanged", s.unchanged, "obsolete", s.obsolete, "suppressed", s.suppressed, "failed", s.failed)
+}
+
 // evBoard reports a new board (a posted or refreshed /agents message), or the
 // end of a redraw.
 type evBoard struct {
-	chat, msg int64
-	digest    string
-	redraw    bool  // the end of a redraw, not a new board
-	gone      bool  // the message was deleted
-	failed    error // failed edit of digest; never mark it as shown
-	obsolete  bool  // newer board state superseded the unsent edit
+	chat, msg             int64
+	digest                string
+	redraw                bool  // the end of a redraw, not a new board
+	gone                  bool  // the message was deleted
+	failed                error // failed edit of digest; never mark it as shown
+	obsolete              bool  // newer board state superseded the unsent edit
+	unchanged, suppressed bool
 }
 
 // boardDigest includes button targets: a new session may have the same
@@ -102,9 +116,16 @@ func (d *daemon) markBoardDirty(urgent bool) {
 		b.revision.Add(1)
 		if urgent {
 			b.urgent = true
-			b.dirtyAfter = time.Time{}
+			b.dirtyAfter, b.dirtyBy = time.Time{}, time.Time{}
 		} else if !b.urgent {
-			b.dirtyAfter = d.now().Add(d.timing.BoardDebounce)
+			now := d.now()
+			if b.dirtyBy.IsZero() {
+				b.dirtyBy = now.Add(30 * time.Second)
+			}
+			b.dirtyAfter = now.Add(d.timing.BoardDebounce)
+			if b.dirtyAfter.After(b.dirtyBy) {
+				b.dirtyAfter = b.dirtyBy
+			}
 		}
 	}
 }
@@ -113,6 +134,18 @@ func (d *daemon) markBoardDirty(urgent bool) {
 func (d *daemon) onBoard(e evBoard) {
 	b := d.boardOf()
 	if e.redraw {
+		switch {
+		case e.obsolete:
+			d.boardStats.obsolete++
+		case e.unchanged:
+			d.boardStats.unchanged++
+		case e.suppressed:
+			d.boardStats.suppressed++
+		case e.failed != nil || e.gone:
+			d.boardStats.failed++
+		case b != nil && b.digest != e.digest:
+			d.boardStats.updated++
+		}
 		if b == nil || b.chat != e.chat || b.msg != e.msg {
 			return // a newer /agents took over meanwhile
 		}
@@ -167,7 +200,7 @@ func (d *daemon) tickBoard(now time.Time) {
 		return
 	}
 	b.dirty, b.urgent, b.busy, b.last = false, false, true, now
-	b.dirtyAfter = time.Time{}
+	b.dirtyAfter, b.dirtyBy = time.Time{}, time.Time{}
 	chat, msg, shown, retry, revision := b.chat, b.msg, b.digest, b.retry, b.revision.Load()
 	mac := d.macThreads()
 	d.spawn(func() {
@@ -183,7 +216,12 @@ func (d *daemon) tickBoard(now time.Time) {
 		}
 		d.labelRexPaneViews(d.ctx, views)
 		digest := d.boardDigest(views, mac)
-		if digest == shown || !retry.ready(digest, now) {
+		if digest == shown {
+			res.unchanged = true
+			return
+		}
+		if !retry.ready(digest, now) {
+			res.suppressed = true
 			return
 		}
 		text, markup := d.renderAgents(views, mac, d.now())

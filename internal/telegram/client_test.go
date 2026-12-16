@@ -710,7 +710,7 @@ func TestGetUpdatesLongPoll(t *testing.T) {
 	// Returns when an update is pushed.
 	time.AfterFunc(150*time.Millisecond, func() { s.PushMessage(chat, 0, 1, "late") })
 	start := time.Now()
-	ups, err := c.GetUpdates(ctx, 1, 20, nil)
+	ups, err := c.GetUpdates(ctx, 1, 60, nil)
 	if err != nil || len(ups) != 1 || ups[0].Message.Text != "late" {
 		t.Fatalf("ups = %+v, %v", ups, err)
 	}
@@ -732,7 +732,7 @@ func TestGetUpdatesLongPoll(t *testing.T) {
 	cctx, cancel := context.WithCancel(ctx)
 	time.AfterFunc(100*time.Millisecond, cancel)
 	start = time.Now()
-	if _, err := c.GetUpdates(cctx, 100, 30, nil); !errors.Is(err, context.Canceled) {
+	if _, err := c.GetUpdates(cctx, 100, 60, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
 	if time.Since(start) > 5*time.Second {
