@@ -101,16 +101,21 @@ func withEsc(opts []store.AlertOption) []store.AlertOption {
 	return append(opts, store.AlertOption{Label: "Esc", Keys: []string{"escape"}})
 }
 
-// alertMarkup builds the buttons: `a:<alert id>:<index>`, three to a row.
-func alertMarkup(id int64, opts []store.AlertOption) *telegram.InlineKeyboardMarkup {
+// alertMarkupFor keeps the callback index independent of the visual row.
+// Claude Code (including CUX) questions often have long, similar choices.
+func alertMarkupFor(id int64, opts []store.AlertOption, rt agents.Runtime, kind string) *telegram.InlineKeyboardMarkup {
 	if len(opts) == 0 {
 		return nil
+	}
+	columns := 3
+	if rt == agents.Claude && kind == store.AlertQuestion {
+		columns = 1
 	}
 	var rows [][]telegram.InlineKeyboardButton
 	var row []telegram.InlineKeyboardButton
 	for i, o := range opts {
 		row = append(row, telegram.InlineKeyboardButton{Text: o.Label, CallbackData: fmt.Sprintf("a:%d:%d", id, i)})
-		if len(row) == 3 {
+		if len(row) == columns {
 			rows = append(rows, row)
 			row = nil
 		}
@@ -232,7 +237,7 @@ func (d *daemon) createAlert(th store.Thread, kind, follow string) {
 		return d.snd.Call(sender.PriorityAlert, func(ctx context.Context, tg *telegram.Client) error {
 			m, err := tg.SendMessage(telegram.WithSource(ctx, "alert"), telegram.SendMessageParams{
 				ChatID: th.ChatID, MessageThreadID: th.MessageThreadID, Text: text, ParseMode: "HTML",
-				ReplyMarkup: alertMarkup(id, c.opts),
+				ReplyMarkup: alertMarkupFor(id, c.opts, conv.Runtime, c.kind),
 			})
 			msg = m
 			return err
@@ -279,6 +284,27 @@ type alertContent struct {
 	dl               *alertDeadline
 }
 
+// renderPrompt applies the same length limit on first send and checkbox edits.
+func (c alertContent) renderPrompt(v promptView, agent string, lines []string) alertContent {
+	c.text, c.head, c.opts = alertHTML(v, agent, c.kind, c.dl), alertHead(v, agent, c.kind), v.alertOptions()
+	if format.VisibleLen(c.text) <= alertMaxText {
+		return c
+	}
+	// Too long for one message: use the raw screen, but retain every
+	// recognized choice, including tick and follow-up actions.
+	c.text = c.head
+	if c.dl != nil {
+		c.text += "\n" + deadlineLine(*c.dl)
+	}
+	if c.kind == store.AlertPermission {
+		c.text += "\n<i>Reply with text to answer No and send it as a note.</i>"
+	}
+	if raw := lastLines(strings.Join(lines, "\n"), alertRawLines); len(raw) > 0 {
+		c.text += "\n" + preBlock(raw, alertMaxText)
+	}
+	return c
+}
+
 // alertContent reads a prompt from the screen's lines. It offers only
 // choices that parsePromptView recognizes as an active prompt. An explicit
 // fallback in the user's config is the only exception for an unknown
@@ -301,23 +327,7 @@ func (d *daemon) alertContent(lines []string, kind string, rt agents.Runtime) al
 		if c.kind == "" {
 			return unrecognizedAlertContent(lines, "", rt, c.dl)
 		}
-		c.text, c.head, c.opts = alertHTML(v, agent, c.kind, c.dl), alertHead(v, agent, c.kind), v.alertOptions()
-		if format.VisibleLen(c.text) <= alertMaxText {
-			return c
-		}
-		// Too long for one message: use the raw screen, but retain every
-		// recognized choice, including tick and follow-up actions.
-		c.text = c.head
-		if c.dl != nil {
-			c.text += "\n" + deadlineLine(*c.dl)
-		}
-		if c.kind == store.AlertPermission {
-			c.text += "\n<i>Reply with text to answer No and send it as a note.</i>"
-		}
-		if raw := lastLines(strings.Join(lines, "\n"), alertRawLines); len(raw) > 0 {
-			c.text += "\n" + preBlock(raw, alertMaxText)
-		}
-		return c
+		return c.renderPrompt(v, agent, lines)
 	}
 	if kind == store.AlertPermission {
 		// A custom fallback is an explicit operator choice, not a guess made
@@ -630,8 +640,10 @@ func (d *daemon) alertReady(ctx context.Context, th store.Thread, al store.Alert
 // store and edits the alert with the boxes as they are now.
 func (d *daemon) refreshAlert(ctx context.Context, th store.Thread, pane store.Pane, al store.Alert) bool {
 	agent := "The agent"
+	var rt agents.Runtime
 	if conv, err := d.st.Conversation(ctx, th.CurrentConversationID); err == nil {
-		agent = runtimeName(conv.Runtime)
+		rt = conv.Runtime
+		agent = runtimeName(rt)
 	}
 	for range vimPolls {
 		if !sleepCtx(ctx, d.timing.VimPoll) {
@@ -647,11 +659,12 @@ func (d *daemon) refreshAlert(ctx context.Context, th store.Thread, pane store.P
 		if h == al.ScreenHash || !v.ok {
 			continue
 		}
-		opts := v.alertOptions()
-		if err := d.st.UpdateAlertScreen(ctx, al.ID, h, opts); err != nil {
+		c := (alertContent{kind: store.AlertQuestion}).renderPrompt(v, agent, lines)
+		if err := d.st.UpdateAlertScreen(ctx, al.ID, h, c.opts); err != nil {
 			return false // closed meanwhile
 		}
-		text, markup, chat, msg := alertHTML(v, agent, store.AlertQuestion, nil), alertMarkup(al.ID, opts), th.ChatID, al.TGMessageID
+		text, markup := c.text, alertMarkupFor(al.ID, c.opts, rt, c.kind)
+		chat, msg := th.ChatID, al.TGMessageID
 		if msg == 0 {
 			return true
 		}

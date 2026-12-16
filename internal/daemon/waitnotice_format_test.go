@@ -4,8 +4,22 @@ import (
 	"strings"
 	"testing"
 
+	"rex-tg/internal/registry"
 	"rex-tg/internal/store"
 )
+
+func TestWaitNoticeRecoveryCommand(t *testing.T) {
+	q := []store.Inbound{{Kind: "text", Body: "/example switch"}, {Kind: "text", Body: "Continue"}}
+	for _, reason := range []string{registry.ReasonError, registry.ReasonWorking} {
+		got := waitNoticeFor(waitNotice(reason, false), q)
+		if !strings.Contains(got, "Cancel all cancels every waiting message") || strings.Contains(got, "recover from an error") != (reason == registry.ReasonError) {
+			t.Fatal(got)
+		}
+	}
+	if strings.Contains(waitNoticeFor(waitIdle, q[:1]), "Cancel all") || strings.Contains(waitNoticeFor(waitIdle, q[1:]), "Do not enter") {
+		t.Fatal("unexpected command hint")
+	}
+}
 
 func TestWaitNoticeListsEscapedTruncatedMessagePreviews(t *testing.T) {
 	long := strings.Repeat("a", 26)

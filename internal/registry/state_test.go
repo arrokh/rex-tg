@@ -35,6 +35,19 @@ func (e *env) ready(paneID int64, at time.Time) (bool, string) {
 	return ok, why
 }
 
+func TestErrorBeforeIdleExplainsWait(t *testing.T) {
+	e, id := stateEnv(t)
+	e.status("b1", "working", "", e.at(10))
+	e.status("b1", "error", "", e.at(20))
+	if ok, why := e.ready(id, e.at(21)); ok || why != ReasonError {
+		t.Fatalf("ready=%v reason=%q", ok, why)
+	}
+	e.status("b1", "idle", "", e.at(30))
+	if ok, why := e.ready(id, e.at(31)); !ok {
+		t.Fatal(why)
+	}
+}
+
 func TestStateNewestSignalWins(t *testing.T) {
 	e, _ := stateEnv(t)
 	wantKinds(t, e.status("b1", "working", "", e.at(10)), StateChanged)

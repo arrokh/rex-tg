@@ -110,6 +110,8 @@ const (
 	ReasonWorking = "the agent is working"
 	// ReasonBlocked: the agent waits for an answer to a prompt.
 	ReasonBlocked = "the agent is waiting for an answer to a prompt"
+	// ReasonError: the agent reported an error, not readiness.
+	ReasonError = "the agent is in an error state"
 	// ReasonJustTyped: a message was typed and the agent has not taken it.
 	ReasonJustTyped = "a message was just typed; waiting for the agent to take it"
 )
@@ -135,10 +137,10 @@ func (r *Registry) Ready(ctx context.Context, paneID int64, now time.Time) (bool
 		return false, ReasonJustTyped, nil
 	case mem.state == "working":
 		return false, ReasonWorking, nil
+	case mem.state == "error":
+		return false, ReasonError, nil
 	case mem.lastIdle.IsZero() || !mem.lastIdle.After(mem.lastWorking):
 		return false, "no idle signal yet", nil
-	case mem.state == "error":
-		return false, "the agent is in an error state", nil
 	}
 	return true, "", nil
 }

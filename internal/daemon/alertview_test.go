@@ -96,6 +96,55 @@ func labels(opts []store.AlertOption) string {
 	return strings.Join(out, " | ")
 }
 
+func TestClaudeAskMobileLayout(t *testing.T) {
+	// A typed question with no checkbox tab: "Ask" is a heading, not a command.
+	lines := screenLines(`────────────────────────────────────────
+Ask · Export
+
+Choose a format for the
+new report.
+Which format should we use?
+
+❯ 1. Plain text & metadata (Recommended)
+     Include the title
+     and the author.
+  2. HTML <preview>
+     Open a preview.
+  3. Type something else
+────────────────────────────────────────
+Enter to select · Esc to cancel`)
+	c := (&daemon{}).alertContent(lines, store.AlertQuestion, agents.Claude)
+	for _, want := range []string{"Choose a format for the new report.", "<b>Which format should we use?</b>", "\n\n<b>1. Plain text &amp; metadata (Recommended)</b>\nInclude the title and the author.", "\n\n<b>2. HTML &lt;preview&gt;</b>", "\n\n<i>Reply with text"} {
+		if !strings.Contains(c.text, want) {
+			t.Fatalf("missing %q in %s", want, c.text)
+		}
+	}
+	if strings.Contains(c.text, "<pre>") || c.kind != store.AlertQuestion {
+		t.Fatalf("unexpected question: %s", c.text)
+	}
+	kb := alertMarkupFor(42, c.opts, agents.Claude, c.kind)
+	if len(kb.InlineKeyboard) != 4 {
+		t.Fatalf("want one row per choice and Esc: %+v", kb)
+	}
+	for i, key := range []string{"1", "2", "3", "escape"} {
+		row := kb.InlineKeyboard[i]
+		if len(row) != 1 || row[0].CallbackData != fmt.Sprintf("a:42:%d", i) || !slices.Equal(c.opts[i].Keys, []string{key}) {
+			t.Fatalf("wrong target at %d: %+v", i, row)
+		}
+	}
+	if len(alertMarkupFor(42, c.opts, agents.Claude, store.AlertPermission).InlineKeyboard[0]) != 3 {
+		t.Fatal("changed compact layout")
+	}
+}
+
+func TestClaudeCheckboxLabelFitsOnlyWithoutBox(t *testing.T) {
+	label := strings.Repeat("a", alertMaxBtn-2)
+	v := promptView{options: []viewOption{{num: "1", label: label, box: 1}}}
+	if !strings.Contains(alertHTML(v, "Claude Code", store.AlertQuestion, nil), label) {
+		t.Fatal("truncated checkbox label missing from body")
+	}
+}
+
 func TestPromptViewMultiSelect(t *testing.T) {
 	v := parsePromptView(screenLines(multiScreen), true)
 	if !v.ok || !v.isQuestion() || !v.multi() || !v.next {
@@ -108,7 +157,7 @@ func TestPromptViewMultiSelect(t *testing.T) {
 		t.Errorf("buttons %s", got)
 	}
 	h := alertHTML(v, "Claude Code", store.AlertPermission, nil)
-	for _, want := range []string{"❓ <b>Question</b> · Claude Code", "<b>Which colors do you like?</b>", "1. Red — <i>A warm color.</i>", "☑ 2. Blue", "Tick any, then tap Next"} {
+	for _, want := range []string{"❓ <b>Question</b> · Claude Code", "<b>Which colors do you like?</b>", "<b>1. Red</b>\nA warm color.", "☑ 2. Blue", "Tick any, then tap Next"} {
 		if !strings.Contains(h, want) {
 			t.Errorf("alert lacks %q:\n%s", want, h)
 		}
@@ -237,7 +286,7 @@ func TestUnknownBlockedPromptsAreVisibleWithoutGuessedActions(t *testing.T) {
 		if !strings.Contains(c.text, "No keys will be sent") || !strings.Contains(c.text, "Press a key to continue") {
 			t.Errorf("%s: alert does not explain the safe fallback: %q", rt, c.text)
 		}
-		if alertMarkup(1, c.opts) != nil {
+		if alertMarkupFor(1, c.opts, agents.Claude, c.kind) != nil {
 			t.Errorf("%s: an unrecognized prompt has a keyboard", rt)
 		}
 	}
@@ -252,7 +301,7 @@ func TestUnknownTypedPermissionHasNoGuessedActions(t *testing.T) {
 	lines := []string{"A future permission screen", "Delete the selected directory?", "  1. Continue", "  2. Cancel"}
 	for _, rt := range []agents.Runtime{agents.Pi, agents.Claude, agents.Codex} {
 		c := d.alertContent(lines, store.AlertPermission, rt)
-		if c.kind != store.AlertPermission || len(c.opts) != 0 || alertMarkup(1, c.opts) != nil {
+		if c.kind != store.AlertPermission || len(c.opts) != 0 || alertMarkupFor(1, c.opts, agents.Claude, c.kind) != nil {
 			t.Errorf("%s: kind %q, options %+v; want a no-action permission alert", rt, c.kind, c.opts)
 		}
 		if !strings.Contains(c.text, "No keys will be sent") || !strings.Contains(c.text, "Delete the selected directory") {
@@ -279,7 +328,7 @@ func TestConfiguredPermissionFallbackIsExplicitAndPermissionOnly(t *testing.T) {
 	}
 	for _, kind := range []string{"", store.AlertQuestion} {
 		question := d.alertContent(lines, kind, agents.Claude)
-		if len(question.opts) != 0 || alertMarkup(1, question.opts) != nil {
+		if len(question.opts) != 0 || alertMarkupFor(1, question.opts, agents.Claude, question.kind) != nil {
 			t.Errorf("kind %q got configured permission choices: %+v", kind, question.opts)
 		}
 	}

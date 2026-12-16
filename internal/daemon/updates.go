@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -527,15 +528,31 @@ func (d *daemon) cancelButton(cb *telegram.CallbackQuery, id int64) {
 		d.answerCallback(cb.ID, "That message was already handled.", false)
 		return
 	}
-	d.keepWaitNotice(id) // the tapped notice becomes "✖ Cancelled" below
 	rows := d.waitingRows(th.ID)
+	if !slices.Contains(rows, id) {
+		d.answerCallback(cb.ID, "Could not confirm the queue. Check before sending again.", true)
+		return
+	}
+	var cancelled []int64
 	for _, q := range rows {
 		if err := d.st.SetInboundState(d.ctx, q, store.InboundDone, reasonCancelled, d.now()); err != nil {
 			d.log.Warn("cancel: state", "err", err)
+			continue
+		}
+		cancelled = append(cancelled, q)
+	}
+	complete := len(cancelled) == len(rows)
+	for _, q := range cancelled {
+		if complete && q == id {
+			d.keepWaitNotice(id)
 		}
 		d.controlTyped(q, false)
 		d.forget(q)
 		delete(d.extra, q)
+	}
+	if !complete {
+		d.answerCallback(cb.ID, "Cancellation incomplete. Check the queue before sending again.", true)
+		return
 	}
 	text := "✖ Cancelled"
 	if len(rows) > 1 {

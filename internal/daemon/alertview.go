@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"rex-tg/internal/agents"
 	"rex-tg/internal/format"
 	"rex-tg/internal/store"
 	"rex-tg/internal/termimg"
@@ -40,12 +41,13 @@ import (
 
 // viewOption is one answer of a prompt.
 type viewOption struct {
-	num   string // "1"
-	label string // "Yes", without the number and the box
-	desc  string // the line under it, if any
-	key   string // the key that picks it: the digit, or the printed key
-	box   int    // 0 no box, 1 "[ ]", 2 "[✔]"
-	input bool   // "Type something": a text field, not an answer
+	num          string   // "1"
+	label        string   // "Yes", without the number and the box
+	desc         string   // the line under it, if any
+	continuation []string // remaining wrapped description lines
+	key          string   // the key that picks it: the digit, or the printed key
+	box          int      // 0 no box, 1 "[ ]", 2 "[✔]"
+	input        bool     // "Type something": a text field, not an answer
 }
 
 // promptView is a prompt as an alert shows it.
@@ -275,6 +277,8 @@ func parsePromptView(lines []string, shortcuts bool) promptView {
 			o := &v.options[len(v.options)-1]
 			if o.desc == "" {
 				o.desc = t
+			} else {
+				o.continuation = append(o.continuation, t)
 			}
 		default:
 			after = true // other text below the list: not a prompt that waits
@@ -463,7 +467,9 @@ func alertHTML(v promptView, agent, kind string, dl *alertDeadline) string {
 		b.WriteString("\n<i>Tap Submit answers to send them, or Cancel.</i>")
 		return b.String()
 	}
-	if v.isQuestion() || kind == store.AlertQuestion {
+	question := v.isQuestion() || kind == store.AlertQuestion
+	claudeQuestion := question && agent == runtimeName(agents.Claude)
+	if question {
 		fmt.Fprintf(&b, "❓ <b>Question</b> · %s", format.Escape(agent))
 	} else {
 		fmt.Fprintf(&b, "🔐 <b>Permission needed</b> · %s", format.Escape(agent))
@@ -481,10 +487,15 @@ func alertHTML(v promptView, agent, kind string, dl *alertDeadline) string {
 		}
 		// Redact first, so a cut cannot split a secret past the patterns.
 		text := format.Redact(strings.Join(body, "\n"))
+		if claudeQuestion {
+			text = strings.ReplaceAll(text, "\n", " ")
+		}
 		if rs := []rune(text); len(rs) > maxBodyRunes {
 			text = string(rs[:maxBodyRunes]) + "…"
 		}
-		if v.isQuestion() {
+		if claudeQuestion {
+			b.WriteString("\n\n" + format.Escape(text))
+		} else if v.isQuestion() {
 			b.WriteString("\n" + format.Escape(text))
 		} else {
 			b.WriteString("\n<pre>" + format.Escape(text) + "</pre>")
@@ -503,7 +514,11 @@ func alertHTML(v promptView, agent, kind string, dl *alertDeadline) string {
 	// few words.
 	described := false
 	for _, o := range v.options {
-		if o.desc != "" {
+		width := utf8.RuneCountInString(o.num + " " + o.label)
+		if o.box != 0 {
+			width += 2 // checkbox and space
+		}
+		if o.desc != "" || (claudeQuestion && width > alertMaxBtn) {
 			described = true
 		}
 	}
@@ -516,6 +531,14 @@ func alertHTML(v promptView, agent, kind string, dl *alertDeadline) string {
 			if o.box == 2 {
 				line = "☑ " + line
 			}
+			if claudeQuestion {
+				b.WriteString("\n\n<b>" + r(line) + "</b>")
+				if o.desc != "" {
+					description := strings.Join(append([]string{o.desc}, o.continuation...), "\n")
+					b.WriteString("\n" + strings.ReplaceAll(r(description), "\n", " "))
+				}
+				continue
+			}
 			if o.desc != "" {
 				line += " — <i>" + r(o.desc) + "</i>"
 				line = strings.Replace(line, o.num+". "+o.label, o.num+". "+r(o.label), 1)
@@ -524,6 +547,9 @@ func alertHTML(v promptView, agent, kind string, dl *alertDeadline) string {
 			}
 			b.WriteString("\n" + line)
 		}
+	}
+	if claudeQuestion {
+		b.WriteString("\n")
 	}
 	switch {
 	case v.dialog:

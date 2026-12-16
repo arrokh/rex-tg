@@ -86,6 +86,9 @@ func waitNotice(reason string, canSteer bool) string {
 	if reason == errCodexRecreateDraft.Error() {
 		return "for the possible Codex /quit draft to be cleared in Rex."
 	}
+	if reason == registry.ReasonError {
+		return "for the agent to recover from an error. Check the pane in Rex."
+	}
 	if !canSteer {
 		return waitIdle
 	}
@@ -109,6 +112,12 @@ func waitNoticeFor(what string, queued []store.Inbound) string {
 		what = fmt.Sprintf("⏳ %d messages wait %s", n, what)
 	} else {
 		what = "⏳ Waiting " + what
+	}
+	if n > 0 && strings.HasPrefix(strings.TrimSpace(queued[0].Body), "/") {
+		what += "\nThis command needs an idle agent. Do not enter it again while queued."
+		if n > 1 {
+			what += " Cancel all cancels every waiting message in this topic."
+		}
 	}
 	return what + queuedPreviews(queued)
 }
