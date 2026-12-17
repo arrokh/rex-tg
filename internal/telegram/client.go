@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"rex-tg/internal/metrics"
 )
 
 const (
@@ -54,6 +56,8 @@ type Client struct {
 	timeout         time.Duration
 	downloadTimeout time.Duration
 	onMessage       atomic.Pointer[func(chatID, messageID int64)]
+	metrics         atomic.Pointer[func(metrics.Event)]
+	customHTTP      bool
 	proxy           *url.URL
 	fallback        bool
 	log             *slog.Logger
@@ -156,6 +160,7 @@ func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) {
 		if hc != nil {
 			c.hc = hc
+			c.customHTTP = true
 		}
 	}
 }
@@ -253,27 +258,28 @@ func (c *Client) unknown(method, format string, args ...any) error {
 // Any other failure is returned as it is.
 func (c *Client) call(ctx context.Context, method string, timeout time.Duration, contentType string, body []byte, out any) (err error) {
 	if herr := c.held(method); herr != nil {
+		c.recordRefused(ctx, method)
 		return herr
 	}
 	defer func() { c.noteLimit(ctx, err) }()
 	if c.fo == nil {
-		return c.attempt(ctx, c.hc, method, timeout, contentType, body, out)
+		return c.attempt(ctx, c.hc, method, timeout, contentType, body, "", out)
 	}
 	route, hc := c.fo.current()
-	err = c.attempt(ctx, hc, method, timeout, contentType, body, out)
-	c.fo.report(ctx, route, err)
+	err = c.attempt(ctx, hc, method, timeout, contentType, body, metricRoute(route), out)
+	c.reportRoute(ctx, method, route, err)
 	if Classify(err) != ClassNotSent || ctx.Err() != nil {
 		return err
 	}
 	other := 1 - route
 	fallbackCtx := withRequestKind(ctx, requestFallback)
-	err = c.attempt(fallbackCtx, c.fo.clients[other], method, timeout, contentType, body, out)
-	c.fo.report(ctx, other, err)
+	err = c.attempt(fallbackCtx, c.fo.clients[other], method, timeout, contentType, body, metricRoute(other), out)
+	c.reportRoute(fallbackCtx, method, other, err)
 	return err
 }
 
 // attempt sends one request through hc.
-func (c *Client) attempt(ctx context.Context, hc *http.Client, method string, timeout time.Duration, contentType string, body []byte, out any) error {
+func (c *Client) attempt(ctx context.Context, hc *http.Client, method string, timeout time.Duration, contentType string, body []byte, route string, out any) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+c.token+"/"+method, bytes.NewReader(body))
@@ -281,6 +287,9 @@ func (c *Client) attempt(ctx context.Context, hc *http.Client, method string, ti
 		return c.wrapErr(method, err)
 	}
 	req.Header.Set("Content-Type", contentType)
+	if route == "" {
+		route = c.routeForRequest(hc, req)
+	}
 	// A failure before the whole request was written (no connection, a TLS
 	// handshake timeout) cannot have reached Telegram, so it is "not sent"
 	// rather than "unknown": the caller may send again safely.
@@ -293,7 +302,11 @@ func (c *Client) attempt(ctx context.Context, hc *http.Client, method string, ti
 		},
 	}))
 	c.countRequest(ctx, method)
+	c.recordAttempt(ctx, method, route)
+	responded := false
+	defer func() { c.recordOutcome(ctx, method, route, err, responded) }()
 	resp, err := hc.Do(req)
+	responded = resp != nil
 	if err != nil {
 		if !wrote.Load() {
 			return c.notSent(method, err)
@@ -699,9 +712,10 @@ func (c *Client) GetFile(ctx context.Context, fileID string) (File, error) {
 // DownloadFile copies the file at filePath (from GetFile) to w. It fails with
 // ErrTooLarge when the file is longer than maxBytes; w may then hold a partial
 // copy of at most maxBytes. maxBytes <= 0 means no limit.
-func (c *Client) DownloadFile(ctx context.Context, filePath string, w io.Writer, maxBytes int64) error {
+func (c *Client) DownloadFile(ctx context.Context, filePath string, w io.Writer, maxBytes int64) (err error) {
 	const method = "downloadFile"
 	if err := c.held(method); err != nil {
+		c.recordRefused(ctx, method)
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.downloadTimeout)
@@ -711,11 +725,19 @@ func (c *Client) DownloadFile(ctx context.Context, filePath string, w io.Writer,
 		return c.wrapErr(method, err)
 	}
 	hc := c.hc
+	route := ""
 	if c.fo != nil {
-		_, hc = c.fo.current() // follows the route, but does not affect failover
+		r, current := c.fo.current() // follows the route, but does not affect failover
+		route, hc = metricRoute(r), current
+	} else {
+		route = c.routeForRequest(hc, req)
 	}
 	c.countRequest(ctx, method)
+	c.recordAttempt(ctx, method, route)
+	responded := false
+	defer func() { c.recordDownloadOutcome(ctx, method, route, err, responded) }()
 	resp, err := hc.Do(req)
+	responded = resp != nil
 	if err != nil {
 		return c.wrapErr(method, err)
 	}

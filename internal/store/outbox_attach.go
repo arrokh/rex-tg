@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"fmt"
 	"time"
+
+	"rex-tg/internal/metrics"
 )
 
 // discardPendingForReattach prevents unsent output from an old conversation
 // from being delivered after its topic is attached to another agent. A part
 // already being sent must finish first; its result may be externally visible.
-func discardPendingForReattach(ctx context.Context, tx *sql.Tx, threadID int64, now time.Time) error {
+func discardPendingForReattach(ctx context.Context, tx *sql.Tx, threadID int64, now time.Time, events *[]metrics.Event) error {
 	var sending int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM outbox_part p JOIN outbox o ON o.id=p.outbox_id
 		WHERE o.thread_id=? AND p.state=?`, threadID, OutboxSending).Scan(&sending); err != nil {
@@ -44,7 +46,7 @@ func discardPendingForReattach(ctx context.Context, tx *sql.Tx, threadID int64, 
 		if _, err := tx.ExecContext(ctx, `UPDATE outbox SET last_error='topic reattached before delivery' WHERE id=?`, id); err != nil {
 			return fmt.Errorf("store: mark discarded message: %w", err)
 		}
-		if err := recompute(ctx, tx, id, now); err != nil {
+		if err := recompute(ctx, tx, id, now, events); err != nil {
 			return err
 		}
 	}

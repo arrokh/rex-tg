@@ -69,6 +69,7 @@ func daemonCmd(ctx context.Context, args []string, env Env) int {
 		self, _ = env.Executable() // the stable path that launchd starts
 	}
 	err = env.RunDaemon(ctx, daemon.Options{
+		Version:  version,
 		Config:   cfg,
 		Token:    token,
 		Home:     env.Home,

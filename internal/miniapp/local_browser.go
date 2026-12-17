@@ -98,6 +98,7 @@ func (s *Server) localShellRequest(r *http.Request) bool {
 	}
 	switch r.URL.Path {
 	case "/app", "/app.js",
+		"/dashboard", "/dashboard.js", "/dashboard-auth.js",
 		"/ui-sdk-0.1.0-beta.24.js", "/ui-sdk-0.1.0-beta.24.css",
 		"/xterm-5.5.0.js", "/xterm-5.5.0.css", "/mermaid-12.0.0.min.js":
 		return true
@@ -107,15 +108,19 @@ func (s *Server) localShellRequest(r *http.Request) bool {
 }
 
 func isLocalBootstrapPath(path string) bool {
-	return path == "/api/local/open" || path == "/api/local/redeem"
+	return path == "/api/local/open" || path == "/api/local/dashboard/open" || path == "/api/local/redeem"
+}
+
+func localOpenRequestOK(r *http.Request) bool {
+	return localRequest(r) && r.Header.Get("Origin") == "" &&
+		r.Header.Get("Referer") == "" && r.Header.Get("Sec-Fetch-Site") == "" &&
+		r.Header.Get("X-Telegram-Init-Data") == "" && r.Header.Get("X-Rex-Key") == "" &&
+		r.ContentLength == 0 && len(r.TransferEncoding) == 0
 }
 
 func (s *Server) localOpen(w http.ResponseWriter, r *http.Request) {
 	s.headers(w, "application/json")
-	if !localRequest(r) || r.Header.Get("Origin") != "" ||
-		r.Header.Get("Referer") != "" || r.Header.Get("Sec-Fetch-Site") != "" ||
-		r.Header.Get("X-Telegram-Init-Data") != "" || r.Header.Get("X-Rex-Key") != "" ||
-		r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
+	if !localOpenRequestOK(r) {
 		http.Error(w, `{"error":"Open the local Board with rex-tg open."}`, http.StatusForbidden)
 		return
 	}

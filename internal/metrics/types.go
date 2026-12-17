@@ -7,9 +7,9 @@ var ErrRange = errors.New("invalid dashboard range")
 
 // Event holds only bounded classifications, never request or message content.
 type Event struct {
-	Action, Kind, Source, Method, Route, Outcome, State string
-	Limit                                               bool
-	RetryMS, LatencyMS                                  int64
+	Action, Kind, Source, Method, Route, Outcome, Failure, State string
+	Limit, Response                                              bool
+	RetryMS, LatencyMS                                           int64
 }
 
 type Gauges struct {
@@ -22,27 +22,31 @@ type Gauges struct {
 }
 
 type Counts struct {
-	Attempts      int64            `json:"attempts"`
-	Polls         int64            `json:"polls"`
-	Initial       int64            `json:"initial"`
-	Retries       int64            `json:"retries"`
-	Fallback      int64            `json:"fallback"`
-	Refused       int64            `json:"refused"`
-	Outcomes      map[string]int64 `json:"outcomes"`
-	Routes        map[string]int64 `json:"routes"`
-	Switches      int64            `json:"switches"`
-	Limits        int64            `json:"limits"`
-	MaxRetryMS    int64            `json:"max_retry_ms"`
-	Sources       map[string]int64 `json:"sources"` // source.method -> attempts
-	LimitSources  map[string]int64 `json:"limit_sources"`
-	Delivery      map[string]int64 `json:"delivery"`
-	Latency       [8]int64         `json:"latency"`    // <= 1,2,5,10,30,60,300 seconds and above
-	LatencyMS     int64            `json:"latency_ms"` // sum
-	Outages       int64            `json:"outages"`
-	Recoveries    int64            `json:"recoveries"`
-	LastOutage    int64            `json:"last_outage"`
-	LastRecovery  int64            `json:"last_recovery"`
-	CooldownUntil int64            `json:"cooldown_until"`
+	Attempts        int64            `json:"attempts"`
+	Polls           int64            `json:"polls"`
+	Responses       int64            `json:"responses"`
+	Initial         int64            `json:"initial"`
+	Retries         int64            `json:"retries"`
+	Fallback        int64            `json:"fallback"`
+	Refused         int64            `json:"refused"`
+	Outcomes        map[string]int64 `json:"outcomes"`
+	Network         map[string]int64 `json:"network,omitempty"`
+	Routes          map[string]int64 `json:"routes"`
+	Switches        int64            `json:"switches"`
+	Limits          int64            `json:"limits"`
+	MaxRetryMS      int64            `json:"max_retry_ms"`
+	Sources         map[string]int64 `json:"sources"` // source.method -> attempts
+	RetrySources    map[string]int64 `json:"retry_sources,omitempty"`
+	FallbackSources map[string]int64 `json:"fallback_sources,omitempty"`
+	LimitSources    map[string]int64 `json:"limit_sources"`
+	Delivery        map[string]int64 `json:"delivery"`
+	Latency         [8]int64         `json:"latency"`    // <= 1,2,5,10,30,60,300 seconds and above
+	LatencyMS       int64            `json:"latency_ms"` // sum
+	Outages         int64            `json:"outages"`
+	Recoveries      int64            `json:"recoveries"`
+	LastOutage      int64            `json:"last_outage"`
+	LastRecovery    int64            `json:"last_recovery"`
+	CooldownUntil   int64            `json:"cooldown_until"`
 }
 
 type Batch struct {

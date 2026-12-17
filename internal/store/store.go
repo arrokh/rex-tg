@@ -231,10 +231,11 @@ var migrations = []migration{
 
 // Store is an open database.
 type Store struct {
-	db            *sql.DB
-	ro            bool
-	schemaVersion int
-	now           func() time.Time // used where an API has no time parameter
+	db              *sql.DB
+	ro              bool
+	schemaVersion   int
+	now             func() time.Time // used where an API has no time parameter
+	deliveryMetrics deliveryMetricsFunc
 }
 
 // Open opens (and creates, if needed) the database at path and applies

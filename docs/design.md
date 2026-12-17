@@ -853,6 +853,14 @@ Echo:
 - The links of topics and sessions, the transcript cursors, the turn snapshots, the queue, the outbox, the Mac hold, and the live board are in the database. The token is in the Keychain, and the proxy is in the config. So the new daemon goes on where the old one stopped, as after any restart. Telegram keeps the updates of the pause; the stored poll offset reads them.
 - `rex-tg install` runs again when a release changes agent integrations or skills. `rex-tg doctor` reports hooks and installed files that are missing or out of date.
 
+### Read-only dashboard
+
+Telegram attempts, classified outcomes and committed delivery transitions feed a bounded queue. The optional collector never waits in a send or store callback. One consumer aggregates fixed labels and writes deltas to a separate private `metrics.db` under the state directory. Its schema, connection, migrations and cleanup are independent of delivery. Disk space is still shared: the dashboard cannot protect the main store from a full volume. A failed metrics write drops telemetry, not a reply. No dashboard action retries, releases a hold, sends input or captures a pane.
+
+The daemon passes its own build label at startup. A Homebrew symlink change does not rewrite running history. Time is stored in UTC. Calendar ranges use the persisted reporting timezone and consecutive local midnights, not a fixed 24-hour day. Covered silence counts as observed time. Lost samples, incompatible day boundaries and missing intervals cannot establish zero activity.
+
+The CLI exchanges a local ticket for a browser session. Telegram uses the paired owner's signed launch. Dashboard responses are private and not cached. No raw messages, payloads, identifiers, hosts, file names or exception strings belong in metrics. This is an aggregate diagnostics surface, not an audit log.
+
 ## 10. SQLite schema
 
 The database lives at `~/.local/state/rex-tg/rex-tg.db` and uses WAL mode. Only the daemon writes to it. `Open` sets WAL mode, foreign keys, and a 5-second busy timeout (`internal/store/store.go`). The schema is in `internal/store/schema.sql`, which the binary embeds. The SQL below is a copy of that file.

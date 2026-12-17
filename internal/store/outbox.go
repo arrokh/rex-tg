@@ -8,6 +8,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"rex-tg/internal/metrics"
 )
 
 // ---- Reading transcripts ----
@@ -46,10 +48,11 @@ func (s *Store) SaveCursor(ctx context.Context, c Cursor) error { return saveCur
 // the cursor in one transaction. It returns the number of new rows.
 func (s *Store) CommitBatch(ctx context.Context, c Cursor, items []OutboxItem) (int, error) {
 	inserted := 0
+	var events []metrics.Event
 	now := s.now()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		for _, it := range items {
-			_, ok, err := insertItem(ctx, tx, it, now, s.schemaVersion >= 7)
+			_, ok, err := insertItem(ctx, tx, it, now, s.schemaVersion >= 7, &events)
 			if err != nil {
 				return err
 			}
@@ -62,12 +65,13 @@ func (s *Store) CommitBatch(ctx context.Context, c Cursor, items []OutboxItem) (
 	if err != nil {
 		return 0, err
 	}
+	s.emitDeliveryMetrics(events)
 	return inserted, nil
 }
 
 // ---- Outbox ----
 
-func insertItem(ctx context.Context, tx *sql.Tx, it OutboxItem, now time.Time, storeFullText bool) (int64, bool, error) {
+func insertItem(ctx context.Context, tx *sql.Tx, it OutboxItem, now time.Time, storeFullText bool, events *[]metrics.Event) (int64, bool, error) {
 	if !it.Skip && len(it.Parts) == 0 {
 		return 0, false, fmt.Errorf("store: outbox item %q has no parts", it.Key)
 	}
@@ -111,6 +115,7 @@ func insertItem(ctx context.Context, tx *sql.Tx, it OutboxItem, now time.Time, s
 		return 0, false, err
 	}
 	if it.Skip {
+		appendDeliveryEvent(events, metrics.Event{Action: "delivery", State: "skipped", LatencyMS: -1})
 		return id, true, nil
 	}
 	for i, p := range it.Parts {
@@ -128,15 +133,17 @@ func insertItem(ctx context.Context, tx *sql.Tx, it OutboxItem, now time.Time, s
 func (s *Store) Enqueue(ctx context.Context, item OutboxItem) (int64, bool, error) {
 	var id int64
 	var ok bool
+	var events []metrics.Event
 	now := s.now()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		id, ok, err = insertItem(ctx, tx, item, now, s.schemaVersion >= 7)
+		id, ok, err = insertItem(ctx, tx, item, now, s.schemaVersion >= 7, &events)
 		return err
 	})
 	if err != nil {
 		return 0, false, err
 	}
+	s.emitDeliveryMetrics(events)
 	return id, ok, nil
 }
 
@@ -146,6 +153,7 @@ func (s *Store) Enqueue(ctx context.Context, item OutboxItem) (int64, bool, erro
 func (s *Store) EnqueueWithInboundBody(ctx context.Context, updateID int64, body string, item OutboxItem) (int64, bool, error) {
 	var id int64
 	var ok bool
+	var events []metrics.Event
 	now := s.now()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE inbound SET body=? WHERE update_id=?`, body, updateID)
@@ -155,12 +163,13 @@ func (s *Store) EnqueueWithInboundBody(ctx context.Context, updateID int64, body
 		if err := affected(res, fmt.Sprintf("store: inbound %d", updateID)); err != nil {
 			return err
 		}
-		id, ok, err = insertItem(ctx, tx, item, now, s.schemaVersion >= 7)
+		id, ok, err = insertItem(ctx, tx, item, now, s.schemaVersion >= 7, &events)
 		return err
 	})
 	if err != nil {
 		return 0, false, err
 	}
+	s.emitDeliveryMetrics(events)
 	return id, ok, nil
 }
 
@@ -233,8 +242,17 @@ func (s *Store) NextParts(ctx context.Context) ([]Part, error) {
 	ORDER BY o.id, p.part`)
 }
 
-// recompute derives the row state from its parts.
-func recompute(ctx context.Context, tx *sql.Tx, outboxID int64, now time.Time) error {
+// recompute derives the row state from its parts and records a changed logical
+// outcome for delivery metrics. Events are emitted by the caller after commit.
+func recompute(ctx context.Context, tx *sql.Tx, outboxID int64, now time.Time, events *[]metrics.Event) error {
+	var previous string
+	var createdAt int64
+	var sentAt sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT state, created_at, sent_at FROM outbox WHERE id=?`, outboxID).
+		Scan(&previous, &createdAt, &sentAt); err != nil {
+		return fmt.Errorf("store: recompute: read parent: %w", err)
+	}
+
 	counts := map[string]int{}
 	rows, err := tx.QueryContext(ctx, `SELECT state, count(*) FROM outbox_part WHERE outbox_id=? GROUP BY state`, outboxID)
 	if err != nil {
@@ -272,6 +290,22 @@ func recompute(ctx context.Context, tx *sql.Tx, outboxID int64, now time.Time) e
 	if err != nil {
 		return fmt.Errorf("store: recompute: %w", err)
 	}
+	if previous != OutboxSkipped && previous != state {
+		switch state {
+		case OutboxSent:
+			latencyMS := int64(-1)
+			sentMS := toMsNN(now)
+			if sentAt.Valid {
+				sentMS = sentAt.Int64
+			}
+			if sentMS >= createdAt {
+				latencyMS = sentMS - createdAt
+			}
+			appendDeliveryEvent(events, metrics.Event{Action: "delivery", State: state, LatencyMS: latencyMS})
+		case OutboxFailed, OutboxUnknown:
+			appendDeliveryEvent(events, metrics.Event{Action: "delivery", State: state, LatencyMS: -1})
+		}
+	}
 	return nil
 }
 
@@ -279,6 +313,7 @@ func recompute(ctx context.Context, tx *sql.Tx, outboxID int64, now time.Time) e
 // recomputes its row. It reports whether a part changed.
 func (s *Store) setPart(ctx context.Context, outboxID int64, part int, set string, args []any, from string, rowExtra string, rowArgs ...any) (bool, error) {
 	changed := false
+	var events []metrics.Event
 	now := s.now()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		q := `UPDATE outbox_part SET ` + set + ` WHERE outbox_id=? AND part=?`
@@ -304,11 +339,12 @@ func (s *Store) setPart(ctx context.Context, outboxID int64, part int, set strin
 				return err
 			}
 		}
-		return recompute(ctx, tx, outboxID, now)
+		return recompute(ctx, tx, outboxID, now, &events)
 	})
 	if err != nil {
 		return false, fmt.Errorf("store: update part: %w", err)
 	}
+	s.emitDeliveryMetrics(events)
 	return changed, nil
 }
 
@@ -375,6 +411,7 @@ func (s *Store) NewestUnknown(ctx context.Context, threadID int64) (id int64, ok
 // ResendUnknown moves the unknown parts of a row back to pending and returns how many.
 func (s *Store) ResendUnknown(ctx context.Context, outboxID int64) (int, error) {
 	n := 0
+	var events []metrics.Event
 	now := s.now()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE outbox_part SET state='pending', checked=0 WHERE outbox_id=? AND state='unknown'`, outboxID)
@@ -386,17 +423,19 @@ func (s *Store) ResendUnknown(ctx context.Context, outboxID int64) (int, error) 
 			return err
 		}
 		n = int(c)
-		return recompute(ctx, tx, outboxID, now)
+		return recompute(ctx, tx, outboxID, now, &events)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("store: resend unknown: %w", err)
 	}
+	s.emitDeliveryMetrics(events)
 	return n, nil
 }
 
 // RecoverSending moves every sending part to unknown (at start) and returns them.
 func (s *Store) RecoverSending(ctx context.Context) ([]Part, error) {
 	var out []Part
+	var events []metrics.Event
 	now := s.now()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		parts, err := queryParts(ctx, tx, `WHERE p.state='sending' ORDER BY p.outbox_id, p.part`)
@@ -412,7 +451,7 @@ func (s *Store) RecoverSending(ctx context.Context) ([]Part, error) {
 			p.State = OutboxUnknown
 			if !seen[p.OutboxID] {
 				seen[p.OutboxID] = true
-				if err := recompute(ctx, tx, p.OutboxID, now); err != nil {
+				if err := recompute(ctx, tx, p.OutboxID, now, &events); err != nil {
 					return err
 				}
 			}
@@ -423,6 +462,7 @@ func (s *Store) RecoverSending(ctx context.Context) ([]Part, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store: recover sending: %w", err)
 	}
+	s.emitDeliveryMetrics(events)
 	return out, nil
 }
 
@@ -577,6 +617,7 @@ func (s *Store) MarkPartCheckedWithNotice(ctx context.Context, outboxID int64, p
 	if notice.Skip {
 		return fmt.Errorf("store: terminal notice cannot be skipped")
 	}
+	var events []metrics.Event
 	now := s.now()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var threadID int64
@@ -595,7 +636,7 @@ func (s *Store) MarkPartCheckedWithNotice(ctx context.Context, outboxID int64, p
 		if _, err := tx.ExecContext(ctx, `UPDATE outbox_part SET checked=1 WHERE outbox_id=? AND part=? AND state='unknown'`, outboxID, part); err != nil {
 			return err
 		}
-		if _, _, err := insertItem(ctx, tx, notice, now, s.schemaVersion >= 7); err != nil {
+		if _, _, err := insertItem(ctx, tx, notice, now, s.schemaVersion >= 7, &events); err != nil {
 			return err
 		}
 		return nil
@@ -603,6 +644,7 @@ func (s *Store) MarkPartCheckedWithNotice(ctx context.Context, outboxID int64, p
 	if err != nil {
 		return fmt.Errorf("store: mark part checked with notice: %w", err)
 	}
+	s.emitDeliveryMetrics(events)
 	return nil
 }
 

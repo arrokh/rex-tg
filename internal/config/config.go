@@ -76,6 +76,9 @@ type RuntimeInput struct {
 
 // Config is the whole configuration.
 type Config struct {
+	Dashboard struct {
+		Timezone string `toml:"timezone"`
+	} `toml:"dashboard"`
 	Telegram struct {
 		APIBase string `toml:"api_base"`
 		Proxy   string `toml:"proxy"`
@@ -416,6 +419,11 @@ func (c *Config) expand(home string) {
 }
 
 func (c Config) validate() error {
+	if zone := c.Dashboard.Timezone; zone != "" {
+		if _, err := time.LoadLocation(zone); err != nil || zone == "Local" {
+			return errors.New("dashboard.timezone must be a named IANA timezone, for example Asia/Jakarta")
+		}
+	}
 	switch c.Display.Mode {
 	case "progress", "block", "final":
 	default:
@@ -572,6 +580,9 @@ func (c Config) MiniAppProblem() string {
 	}
 	return ""
 }
+
+// MetricsPath isolates optional dashboard history from the delivery database.
+func (c Config) MetricsPath() string { return filepath.Join(c.State.Dir, "metrics.db") }
 
 // DBPath is the SQLite database file.
 func (c Config) DBPath() string { return filepath.Join(c.State.Dir, "rex-tg.db") }
