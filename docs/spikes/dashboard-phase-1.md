@@ -22,6 +22,7 @@ node --test internal/miniapp/dashboard.test.js
 mise exec -- go vet -tags browser ./internal/miniapp
 DASHBOARD_ARTIFACTS=/tmp/rex-tg-dashboard-proof \
   mise exec -- go test -tags browser ./internal/miniapp -run '^TestDashboardBrowser$' -v
+gitleaks git . --pre-commit --redact
 mise exec -- go test ./internal/metrics -run '^$' \
   -bench BenchmarkDashboardMonth -benchtime=1x
 ```
@@ -34,9 +35,10 @@ It saves four screenshots and four axe reports outside the source tree.
 
 The visibility and refresh tests use a virtual browser clock and synthetic
 visibility/pagehide events. They exercise the production event handlers without
-waiting for real minute intervals. The test also verifies expired-session
-refresh stops, generic 503 errors, keyboard focus, named agent controls, the
-chart's text table, and no horizontal overflow.
+waiting for real minute intervals. The suite also verifies expired-session
+refresh stops, generic 503 errors, keyboard focus, named agent controls,
+section-link targets, hatched partial/missing chart coverage, date-aware axis
+ticks, per-point details, the expandable text table, and no horizontal overflow.
 
 ## Acceptance traceability
 
@@ -75,30 +77,31 @@ than detail. Retention removes rows; the SQLite file may retain reusable pages.
 
 ## Review and test results
 
-Two independent review axes checked standards/safety and spec/correctness.
-The first workflow timed out; its preserved reviews were recovered. Focused
-follow-up passes verified the fixes. No concrete defect remained in the final
-reviewed scopes.
+The implementation review covered dashboard behavior, privacy, rendering,
+accessibility, and the Codex recreate recovery path. An independent safety
+review found no actionable issue in the recreate change. The Codex wait now
+allows at most one optional `/status` probe. It pastes only on the exact
+neutral editor and presses Enter only after the native command menu is verified.
+Once the paste is attempted, the outer wait does not retry the probe and keeps
+checking for exact resume confirmation until its existing deadline. A regression
+test fails with the earlier return-on-probe behavior and passes with the fix.
 
-Fixed findings include dark refresh-button contrast, keyboard access to the
-scrollable chart table, the unused agent-test helper, timezone initialization,
-outage state after restart, attachment method labels, and separating ambiguous
-delivery from transport/HTTP connectivity evidence.
+- `GOMAXPROCS=4 GOFLAGS=-p=1 mise exec -- make check TEST_PARALLEL=1` passed; this ran gofmt, `go vet`, staticcheck, and the full race suite serially.
+- Focused Codex recreate race tests passed five runs, including the new hook-after-probe test.
+- `mise exec -- go vet -tags e2e ./...` and `mise exec -- go vet -tags browser ./internal/miniapp` passed.
+- `GOMAXPROCS=4 GOFLAGS=-p=1 mise exec -- make e2e` passed in **86.191 s**; `make build` passed.
+- `node --test internal/miniapp/dashboard.test.js` passed all nine tests. The pinned UI SDK build passed.
+- The authenticated Chromium fixture passed at 1280×900 and 390×844 in light and dark themes, with no horizontal overflow and zero axe violations. Axe cannot determine contrast against the hero gradient. Manual checks at its brightest stop measured at least 5.74:1 for muted text and 9.07:1 for the title. Screenshots are synthetic, not iOS validation.
+- Browser checks cover section links, partial/missing-coverage hatching, date-aware axis labels, point details, the expandable data table, keyboard focus, and refresh lifecycle.
+- Gitleaks found no secrets in the tracked worktree diff. A full history scan reports three pre-existing generic-key matches in older fixtures/vendor code; none are in this change.
 
-- Full race suite and `make check TEST_PARALLEL=1` passed on an earlier implementation snapshot.
-- The latest full gate is **not green**: `TestRecreateCodexResumesExactConversationInSameTopic` still fails intermittently, including serial execution. Its optional status-adoption check races with the natural resume hook. This is unresolved; the draft must not be marked ready based on the earlier green run.
-- Isolated E2E passed in **81.627 s**; core flows passed in **8.850 s**.
-- Browser suite passed for 1280×900 and 390×844, both light and dark.
-- Axe reported zero violations in all four variants. Gradient contrast still
-  requires visual judgment; screenshots are synthetic, not iOS validation.
-
-Default parallel-four checks were not consistently green on the busy test Mac.
-Failures varied across existing recreate, topic-name and sender timing tests.
-A pristine `6eb32f5` archive also reproduced the replaced-transcript fixture
-failure. Its fixture now pins the old inode so the intended replacement cannot
-reuse it. Publishing replacement status before process visibility did not eliminate the
-Codex recreate race, so that experimental fixture edit was reverted. Serial tests
-keep every test and assertion. No failure is skipped or marked expected.
+Earlier parallel-four checks on the busy test Mac varied across timing-sensitive
+topic-name and sender tests. The serial gate keeps every test and assertion;
+no failure is skipped or marked expected. A pristine `6eb32f5` archive also
+reproduced the replaced-transcript fixture failure. Its fixture now pins the
+old inode so the intended replacement cannot reuse it. Publishing replacement
+status before process visibility did not eliminate the Codex race, so that
+experimental fixture edit was reverted.
 
 ## Rollback
 

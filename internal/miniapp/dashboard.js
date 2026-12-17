@@ -84,6 +84,17 @@
     return formatStamp(start, zone, true) + " – " + formatStamp(end, zone, true);
   }
 
+  function formatAxisStamp(value, zone, spanMS) {
+    var ms = timestamp(value);
+    if (!ms) { return "Not recorded"; }
+    var options = spanMS < 12 * 60 * 60 * 1000
+      ? { timeStyle: "short" }
+      : spanMS <= 3 * 24 * 60 * 60 * 1000
+        ? { month: "short", day: "numeric", hour: "numeric" }
+        : { month: "short", day: "numeric" };
+    return formatter(zone, options).format(new Date(ms));
+  }
+
   function formatRelative(value, now, zone) {
     var ms = timestamp(value);
     if (!ms) { return "Not recorded"; }
@@ -201,16 +212,54 @@
       var rows = series.slice(offset, offset + groupSize);
       var first = rows[0] || {};
       var last = rows[rows.length - 1] || {};
+      var start = timestamp(first.start);
+      var end = timestamp(last.end) || timestamp(last.start);
+      var spanMS = Math.max(0, end - start);
+      var coveredMS = rows.reduce(function (sum, row) { return sum + count(row.covered_ms); }, 0);
       buckets.push({
-        start: timestamp(first.start),
-        end: timestamp(last.end) || timestamp(last.start),
+        start: start,
+        end: end,
+        spanMS: spanMS,
+        coverage: spanMS ? Math.min(1, coveredMS / spanMS) : 0,
         attempts: rows.reduce(function (sum, row) { return sum + count(row.attempts); }, 0),
         polls: rows.reduce(function (sum, row) { return sum + count(row.polls); }, 0),
         limits: rows.reduce(function (sum, row) { return sum + count(row.limits); }, 0),
-        coveredMS: rows.reduce(function (sum, row) { return sum + count(row.covered_ms); }, 0)
+        coveredMS: coveredMS
       });
     }
     return buckets;
+  }
+
+  function chartBinTooltip(bin, zone) {
+    var coverage = bin.coverage >= 0.999
+      ? "Full recorded coverage."
+      : bin.coveredMS > 0
+        ? "Partial recorded coverage; counts are observed, not estimates."
+        : "No coverage was recorded; visible counts are observations only.";
+    return formatRange(bin.start, bin.end, zone) + ". " + formatCount(bin.attempts) + " outbound attempts, " +
+      formatCount(bin.polls) + " long polls, and " + formatCount(bin.limits) + " rate limits. " +
+      formatDuration(bin.coveredMS) + " covered of " + formatDuration(bin.spanMS) + ". " + coverage;
+  }
+
+  function chartSummary(bins, zone) {
+    var attempts = bins.reduce(function (sum, bin) { return sum + bin.attempts; }, 0);
+    var peak = bins.reduce(function (best, bin) {
+      if (bin.coveredMS === 0 && bin.attempts === 0) { return best; }
+      return !best || bin.attempts > best.attempts ? bin : best;
+    }, null);
+    var incomplete = bins.filter(function (bin) { return bin.coverage < 0.999; }).length;
+    var text = bins.length + " grouped intervals · " + formatCount(attempts) + " observed outbound attempts. ";
+    if (peak && peak.attempts > 0) {
+      text += "Highest observed interval: " + formatRange(peak.start, peak.end, zone) + " with " + formatCount(peak.attempts) + " attempts. ";
+    } else if (bins.some(function (bin) { return bin.coveredMS > 0; })) {
+      text += "No outbound attempts were observed in the covered intervals. ";
+    } else {
+      text += "No outbound attempts are recorded. ";
+    }
+    text += incomplete
+      ? incomplete + " of " + bins.length + " intervals have partial or missing coverage; hatched intervals are not quiet periods."
+      : "Every interval has full recorded coverage.";
+    return text;
   }
 
   function themeColor(value) {
@@ -261,6 +310,7 @@
       lastRequestAt: 0,
       request: null,
       controller: null,
+      chartObserver: null,
       timer: null,
       sessionExpired: false,
       stopped: false,
@@ -271,7 +321,7 @@
       "health-badge", "health-label", "health-reason", "daemon-version", "daemon-uptime", "active-agents", "poll-timeout",
       "range-group", "reporting-day", "refresh-button", "request-status", "error-banner", "interval-title", "interval-details", "timezone-label",
       "attempts-value", "attempts-note", "polls-value", "polls-note", "success-value", "success-note", "failure-value", "failure-note",
-      "timeline-resolution", "traffic-chart", "series-table-body", "summary-title", "summary-subtitle", "summary-copy", "retry-count", "fallback-count",
+      "timeline-resolution", "traffic-chart", "chart-context", "series-data-summary", "series-table-body", "summary-title", "summary-subtitle", "summary-copy", "retry-count", "fallback-count",
       "refused-count", "unknown-count", "source-list", "gauge-list", "delivery-latency", "delivery-transitions", "limit-list", "hold-status",
       "network-list", "outage-status", "collector-list", "coverage-status", "refresh-list", "refresh-note"
     ].forEach(function (id) { elements[id] = doc.getElementById(id); });
@@ -543,6 +593,8 @@
       var body = elements["series-table-body"];
       var bins = chartBuckets(report.series || [], 120);
       setText("timeline-resolution", report.resolution_ms ? formatDuration(report.resolution_ms) + " resolution" : "Resolution not reported");
+      setText("series-data-summary", bins.length ? "Show chart data (" + formatCount(bins.length) + " intervals)" : "Show chart data (no intervals)");
+      setText("chart-context", bins.length ? chartSummary(bins, report.zone) : "No time-series intervals are available. Missing coverage is not a quiet period.");
       if (body) { body.replaceChildren(); }
       if (!bins.length) {
         if (chart) {
@@ -574,8 +626,10 @@
     function drawChart(host, bins, zone) {
       if (!host) { return; }
       var NS = "http://www.w3.org/2000/svg";
-      var width = 900, height = 220, left = 44, right = 14, top = 15, bottom = 35;
+      var width = Math.max(300, Math.round(host.clientWidth || 900));
+      var height = 230, left = 50, right = 14, top = 18, bottom = 42;
       var plotWidth = width - left - right, plotHeight = height - top - bottom;
+      var gap = bins.length ? plotWidth / bins.length : plotWidth;
       var max = bins.reduce(function (value, bin) { return Math.max(value, bin.attempts, bin.polls); }, 0);
       max = Math.max(1, max);
       var svg = doc.createElementNS(NS, "svg");
@@ -587,8 +641,33 @@
       title.textContent = "Outbound attempts and long polls over time";
       var desc = doc.createElementNS(NS, "desc");
       desc.id = "chart-svg-desc";
-      desc.textContent = bins.length + " grouped intervals. The data table below provides the values and covered duration for every chart interval.";
+      desc.textContent = bins.length + " grouped intervals. Hatched columns show partial or missing coverage. Expand the chart data below for exact values and covered duration.";
       svg.appendChild(title); svg.appendChild(desc);
+
+      var defs = doc.createElementNS(NS, "defs");
+      var pattern = doc.createElementNS(NS, "pattern");
+      pattern.id = "chart-gap-pattern";
+      pattern.setAttribute("width", "8"); pattern.setAttribute("height", "8");
+      pattern.setAttribute("patternUnits", "userSpaceOnUse"); pattern.setAttribute("patternTransform", "rotate(45)");
+      var patternBase = doc.createElementNS(NS, "rect");
+      patternBase.setAttribute("width", "8"); patternBase.setAttribute("height", "8"); patternBase.setAttribute("fill", "var(--surface-soft)");
+      var hatch = doc.createElementNS(NS, "line");
+      hatch.setAttribute("x1", "0"); hatch.setAttribute("y1", "0"); hatch.setAttribute("x2", "0"); hatch.setAttribute("y2", "8");
+      hatch.setAttribute("stroke", "var(--chart-gap)"); hatch.setAttribute("stroke-width", "2"); hatch.setAttribute("opacity", ".35");
+      pattern.appendChild(patternBase); pattern.appendChild(hatch); defs.appendChild(pattern); svg.appendChild(defs);
+
+      bins.forEach(function (bin, index) {
+        if (bin.coverage >= 0.999) { return; }
+        var gapRect = doc.createElementNS(NS, "rect");
+        gapRect.setAttribute("class", "chart-gap");
+        gapRect.setAttribute("x", String(left + gap * index + gap * .08)); gapRect.setAttribute("y", String(top));
+        gapRect.setAttribute("width", String(gap * .84)); gapRect.setAttribute("height", String(plotHeight));
+        gapRect.setAttribute("fill", "url(#chart-gap-pattern)"); gapRect.setAttribute("aria-hidden", "true");
+        var gapTitle = doc.createElementNS(NS, "title");
+        gapTitle.textContent = chartBinTooltip(bin, zone);
+        gapRect.appendChild(gapTitle); svg.appendChild(gapRect);
+      });
+
       [0, .5, 1].forEach(function (fraction) {
         var y = top + plotHeight * fraction;
         var line = doc.createElementNS(NS, "line");
@@ -602,35 +681,63 @@
         label.textContent = formatCount(Math.round(max * (1 - fraction)));
         svg.appendChild(label);
       });
-      var gap = bins.length ? plotWidth / bins.length : plotWidth;
-      var barWidth = Math.max(1, Math.min(15, gap * .58));
-      var linePoints = [];
+
+      var barWidth = Math.max(1, Math.min(16, gap * .58));
+      var lineSegments = [], segment = [];
+      function finishSegment() {
+        if (segment.length > 1) { lineSegments.push(segment); }
+        segment = [];
+      }
       bins.forEach(function (bin, index) {
-        var x = left + gap * index + (gap - barWidth) / 2;
-        var barHeight = (bin.attempts / max) * plotHeight;
-        var rect = doc.createElementNS(NS, "rect");
-        rect.setAttribute("x", String(x)); rect.setAttribute("y", String(top + plotHeight - barHeight));
-        rect.setAttribute("width", String(barWidth)); rect.setAttribute("height", String(Math.max(1, barHeight)));
-        rect.setAttribute("rx", String(Math.min(3, barWidth / 3))); rect.setAttribute("fill", "#347fba");
-        rect.setAttribute("aria-hidden", "true"); svg.appendChild(rect);
-        var px = left + gap * index + gap / 2;
-        var py = top + plotHeight - (bin.polls / max) * plotHeight;
-        linePoints.push(px + "," + py);
+        var center = left + gap * index + gap / 2;
+        var tooltip = chartBinTooltip(bin, zone);
+        if (bin.attempts > 0) {
+          var barHeight = (bin.attempts / max) * plotHeight;
+          var rect = doc.createElementNS(NS, "rect");
+          rect.setAttribute("x", String(center - barWidth / 2)); rect.setAttribute("y", String(top + plotHeight - barHeight));
+          rect.setAttribute("width", String(barWidth)); rect.setAttribute("height", String(barHeight));
+          rect.setAttribute("rx", String(Math.min(3, barWidth / 3))); rect.setAttribute("fill", "var(--chart-attempt)");
+          rect.setAttribute("aria-hidden", "true");
+          var barTitle = doc.createElementNS(NS, "title"); barTitle.textContent = tooltip; rect.appendChild(barTitle);
+          svg.appendChild(rect);
+        }
+        if (bin.coveredMS > 0) {
+          segment.push(center + "," + (top + plotHeight - (bin.polls / max) * plotHeight));
+        } else {
+          finishSegment();
+        }
+        if (bin.polls > 0) {
+          var dot = doc.createElementNS(NS, "circle");
+          dot.setAttribute("cx", String(center)); dot.setAttribute("cy", String(top + plotHeight - (bin.polls / max) * plotHeight));
+          dot.setAttribute("r", "3.5"); dot.setAttribute("fill", "var(--surface)");
+          dot.setAttribute("stroke", "var(--chart-poll)"); dot.setAttribute("stroke-width", "2"); dot.setAttribute("aria-hidden", "true");
+          var dotTitle = doc.createElementNS(NS, "title"); dotTitle.textContent = tooltip; dot.appendChild(dotTitle);
+          svg.appendChild(dot);
+        }
       });
-      if (linePoints.length > 1) {
+      finishSegment();
+      lineSegments.forEach(function (points) {
         var linePath = doc.createElementNS(NS, "polyline");
-        linePath.setAttribute("points", linePoints.join(" "));
-        linePath.setAttribute("fill", "none"); linePath.setAttribute("stroke", "#29926b");
+        linePath.setAttribute("points", points.join(" "));
+        linePath.setAttribute("fill", "none"); linePath.setAttribute("stroke", "var(--chart-poll)");
         linePath.setAttribute("stroke-width", "2.5"); linePath.setAttribute("stroke-linecap", "round"); linePath.setAttribute("stroke-linejoin", "round");
         linePath.setAttribute("aria-hidden", "true"); svg.appendChild(linePath);
-      }
-      var first = doc.createElementNS(NS, "text");
-      first.setAttribute("x", String(left)); first.setAttribute("y", String(height - 8)); first.setAttribute("fill", "var(--muted)"); first.setAttribute("font-size", "11");
-      first.textContent = formatStamp(bins[0].start, zone, false);
-      var last = doc.createElementNS(NS, "text");
-      last.setAttribute("x", String(width - right)); last.setAttribute("y", String(height - 8)); last.setAttribute("text-anchor", "end"); last.setAttribute("fill", "var(--muted)"); last.setAttribute("font-size", "11");
-      last.textContent = formatStamp(bins[bins.length - 1].end, zone, false);
-      svg.appendChild(first); svg.appendChild(last);
+      });
+
+      var spanMS = Math.max(0, bins[bins.length - 1].end - bins[0].start);
+      var midTime = bins[0].start + spanMS / 2;
+      [
+        { x: left, value: bins[0].start, anchor: "start" },
+        { x: left + plotWidth / 2, value: midTime, anchor: "middle" },
+        { x: width - right, value: bins[bins.length - 1].end, anchor: "end" }
+      ].forEach(function (tick) {
+        var label = doc.createElementNS(NS, "text");
+        label.setAttribute("class", "chart-axis-tick");
+        label.setAttribute("x", String(tick.x)); label.setAttribute("y", String(height - 9));
+        label.setAttribute("text-anchor", tick.anchor); label.setAttribute("fill", "var(--muted)"); label.setAttribute("font-size", "11");
+        label.textContent = formatAxisStamp(tick.value, zone, spanMS);
+        svg.appendChild(label);
+      });
       host.replaceChildren(svg);
     }
 
@@ -713,6 +820,13 @@
     }
 
     applyTheme(win, doc);
+    if (typeof win.ResizeObserver === "function" && elements["traffic-chart"]) {
+      state.chartObserver = new win.ResizeObserver(function () {
+        if (!state.report || state.stopped) { return; }
+        drawChart(elements["traffic-chart"], chartBuckets(state.report.series || [], 120), state.report.zone);
+      });
+      state.chartObserver.observe(elements["traffic-chart"]);
+    }
     queryFromLocation();
     syncControls();
     var group = elements["range-group"];
@@ -762,6 +876,7 @@
       state.stopped = true;
       if (state.timer) { win.clearTimeout(state.timer); state.timer = null; }
       if (state.controller) { state.controller.abort(); }
+      if (state.chartObserver) { state.chartObserver.disconnect(); }
     });
     if (typeof win.rexTgCreateUIAgent === "function") {
       win.rexTgUIAgent = win.rexTgCreateUIAgent();

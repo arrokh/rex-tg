@@ -27,6 +27,9 @@
     --hero-ink: #f4f8fc;
     --hero-muted: #b7cad9;
     --shadow: 0 5px 22px rgba(19, 43, 67, .055);
+    --chart-attempt: var(--accent);
+    --chart-poll: var(--good);
+    --chart-gap: var(--muted);
     font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
@@ -118,6 +121,14 @@
   .page-status { min-height: 25px; margin: 0 4px 11px; color: var(--muted); font-size: .82rem; }
   .page-status[data-tone="warn"] { color: var(--warn); }
   .page-status[data-tone="bad"] { color: var(--bad); }
+  .skip-link { position: absolute; z-index: 20; top: 8px; left: 8px; transform: translateY(-160%); padding: 9px 12px; border-radius: 9px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); font-weight: 700; }
+  .skip-link:focus { transform: translateY(0); }
+  .section-nav { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; display: flex; align-items: center; gap: 5px; margin: 0 0 14px; padding: 7px 9px; overflow-x: auto; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); box-shadow: var(--shadow); overscroll-behavior-x: contain; scrollbar-width: thin; }
+  .section-nav-label { flex: none; padding: 0 7px 0 3px; color: var(--muted); font-size: .74rem; font-weight: 700; }
+  .section-nav a { display: inline-flex; flex: none; align-items: center; min-height: 40px; padding: 0 11px; border-radius: 8px; color: var(--muted); font-size: .82rem; font-weight: 650; text-decoration: none; white-space: nowrap; }
+  .section-nav a:hover { background: var(--surface-soft); color: var(--ink); }
+  .section-nav a:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 2px; }
+  section[id] { scroll-margin-top: 76px; }
   .error-banner { margin: 0 0 15px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--bad) 28%, var(--line)); border-radius: 12px; background: var(--bad-soft); color: var(--bad); font-size: .9rem; }
   .error-banner[hidden] { display: none; }
   .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; }
@@ -135,14 +146,20 @@
   .panel-heading h2 { margin: 0; font-size: 1.03rem; letter-spacing: -.015em; }
   .panel-heading p { margin: 4px 0 0; color: var(--muted); font-size: .82rem; }
   .panel-tag { flex: none; color: var(--muted); font-size: .75rem; font-weight: 600; }
-  .chart-legend { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 3px 0 10px; color: var(--muted); font-size: .78rem; }
+  .chart-legend { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 3px 0 8px; color: var(--muted); font-size: .78rem; }
   .legend-item { display: inline-flex; align-items: center; gap: 7px; }
-  .legend-swatch { width: 10px; height: 10px; border-radius: 3px; background: #347fba; }
-  .legend-swatch.polls { height: 3px; border-radius: 2px; background: #29926b; }
-  .chart-wrap { min-height: 182px; }
-  .chart-wrap svg { display: block; width: 100%; height: auto; overflow: visible; }
-  .chart-empty { display: grid; place-items: center; min-height: 168px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); font-size: .9rem; text-align: center; }
-  .table-wrap { max-width: 100%; margin-top: 15px; overflow-x: auto; border: 1px solid var(--line); border-radius: 11px; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+  .legend-swatch { width: 10px; height: 10px; border-radius: 3px; background: var(--chart-attempt); }
+  .legend-swatch.polls { height: 3px; border-radius: 2px; background: var(--chart-poll); }
+  .legend-swatch.gap { width: 12px; height: 12px; border: 1px solid var(--chart-gap); border-radius: 2px; background: repeating-linear-gradient(135deg, var(--surface-soft), var(--surface-soft) 3px, var(--chart-gap) 3px, var(--chart-gap) 4px); }
+  .chart-context { margin: 0 0 8px; color: var(--muted); font-size: .8rem; line-height: 1.45; }
+  .chart-wrap { min-height: 230px; }
+  .chart-wrap svg { display: block; width: 100%; height: 230px; overflow: visible; }
+  .chart-empty { display: grid; place-items: center; min-height: 190px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); font-size: .9rem; text-align: center; }
+  .chart-data { margin-top: 10px; }
+  .chart-data > summary { min-height: 44px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); color: var(--accent); cursor: pointer; font-size: .83rem; font-weight: 650; }
+  .chart-data[open] > summary { border-radius: 10px 10px 0 0; }
+  .chart-data > summary:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 2px; }
+  .chart-data .table-wrap { margin-top: 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 0 0 11px 11px; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
   table { width: 100%; border-collapse: collapse; font-size: .78rem; font-variant-numeric: tabular-nums; }
   caption { padding: 10px 11px; color: var(--muted); text-align: left; }
   th, td { padding: 9px 11px; border-top: 1px solid var(--line); text-align: right; white-space: nowrap; }
@@ -204,11 +221,14 @@
     .metric-number { margin-top: 10px; font-size: 1.75rem; }
     .metric-note { font-size: .72rem; }
     .detail-grid { grid-template-columns: minmax(0,1fr); }
+    .section-nav { flex-wrap: wrap; overflow: visible; }
+    .section-nav-label { flex-basis: 100%; }
+    section[id] { scroll-margin-top: 132px; }
     .panel { padding: 15px; border-radius: 14px; }
     .panel-heading h2 { font-size: .98rem; }
     .stat-item { padding: 10px; }
     .stat-item dd { font-size: .98rem; }
-    .chart-wrap { min-height: 140px; }
+    .chart-wrap, .chart-wrap svg { min-height: 210px; height: 210px; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
@@ -217,6 +237,7 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main-content">Skip to dashboard content</a>
 <div class="shell">
   <header class="masthead">
     <span class="brand-mark" aria-hidden="true">
@@ -226,8 +247,8 @@
     <span class="read-only">Read only</span>
   </header>
 
-  <main>
-    <section class="hero" aria-labelledby="dashboard-title">
+  <main id="main-content" tabindex="-1">
+    <section class="hero" id="overview" aria-labelledby="dashboard-title">
       <div>
         <p class="eyebrow">System overview</p>
         <h1 id="dashboard-title">Know what’s running.</h1>
@@ -263,6 +284,15 @@
     </section>
 
     <p class="page-status" id="request-status" role="status" aria-live="polite">Loading dashboard…</p>
+    <nav class="section-nav" aria-label="Dashboard sections">
+      <span class="section-nav-label">On this page</span>
+      <a href="#overview">Overview</a>
+      <a href="#traffic">Traffic</a>
+      <a href="#delivery">Delivery</a>
+      <a href="#rate-limits">Rate limits</a>
+      <a href="#network">Network</a>
+      <a href="#data-coverage">Data quality</a>
+    </nav>
     <div class="error-banner" id="error-banner" role="alert" hidden></div>
 
     <section aria-labelledby="interval-heading">
@@ -287,23 +317,28 @@
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="timeline-title">
+    <section class="panel" id="traffic" aria-labelledby="timeline-title">
       <div class="panel-heading">
-        <div><h2 id="timeline-title">Traffic over time</h2><p>Attempts and long polls in covered intervals. Quiet time counts only when recorded.</p></div>
+        <div><h2 id="timeline-title">Traffic over time</h2><p>Bars show outbound attempts; the line shows long polls. Hatched spans lack full coverage.</p></div>
         <span class="panel-tag" id="timeline-resolution">—</span>
       </div>
-      <div class="chart-legend" aria-hidden="true">
-        <span class="legend-item"><i class="legend-swatch"></i>Outbound attempts</span>
-        <span class="legend-item"><i class="legend-swatch polls"></i>Long polls</span>
+      <div class="chart-legend">
+        <span class="legend-item"><i class="legend-swatch" aria-hidden="true"></i>Outbound attempts</span>
+        <span class="legend-item"><i class="legend-swatch polls" aria-hidden="true"></i>Long polls</span>
+        <span class="legend-item"><i class="legend-swatch gap" aria-hidden="true"></i>Partial or missing coverage</span>
       </div>
+      <p class="chart-context" id="chart-context">The chart summary will appear after refresh.</p>
       <div class="chart-wrap" id="traffic-chart"></div>
-      <div class="table-wrap" id="series-table-wrap" tabindex="0">
-        <table>
-          <caption>Accessible chart data · grouped intervals</caption>
-          <thead><tr><th scope="col">Interval</th><th scope="col">Attempts</th><th scope="col">Polls</th><th scope="col">Rate limits</th><th scope="col">Covered</th></tr></thead>
-          <tbody id="series-table-body"><tr><td colspan="5">No interval data yet.</td></tr></tbody>
-        </table>
-      </div>
+      <details class="chart-data" id="series-data">
+        <summary id="series-data-summary">Show chart data</summary>
+        <div class="table-wrap" id="series-table-wrap" tabindex="0">
+          <table>
+            <caption>Exact chart data · grouped intervals</caption>
+            <thead><tr><th scope="col">Interval</th><th scope="col">Attempts</th><th scope="col">Polls</th><th scope="col">Rate limits</th><th scope="col">Covered time</th></tr></thead>
+            <tbody id="series-table-body"><tr><td colspan="5">No interval data yet.</td></tr></tbody>
+          </table>
+        </div>
+      </details>
     </section>
 
     <div class="detail-grid">
@@ -319,26 +354,26 @@
         <ul class="list" id="source-list" aria-label="Attempts by bounded source and method"></ul>
       </section>
 
-      <section class="panel" aria-labelledby="delivery-title">
+      <section class="panel" id="delivery" aria-labelledby="delivery-title">
         <div class="panel-heading"><div><h2 id="delivery-title">Current delivery queue</h2><p>Live gauges, separate from historical transitions.</p></div></div>
         <ul class="list" id="gauge-list" aria-label="Current delivery queue counts"></ul>
         <div class="status-note" id="delivery-latency">Confirmation latency is unavailable.</div>
         <ul class="list" id="delivery-transitions" aria-label="Delivery transitions in selected interval"></ul>
       </section>
 
-      <section class="panel" aria-labelledby="limits-title">
+      <section class="panel" id="rate-limits" aria-labelledby="limits-title">
         <div class="panel-heading"><div><h2 id="limits-title">Rate limits &amp; holds</h2><p>Remote 429 responses are distinct from local suppression.</p></div></div>
         <ul class="list" id="limit-list"></ul>
         <div class="status-note" id="hold-status">No active hold was reported.</div>
       </section>
 
-      <section class="panel" aria-labelledby="network-title">
+      <section class="panel" id="network" aria-labelledby="network-title">
         <div class="panel-heading"><div><h2 id="network-title">Network path</h2><p>Transport classifications contain no hostnames.</p></div></div>
         <ul class="list" id="network-list"></ul>
         <div class="status-note" id="outage-status">No active outage was reported.</div>
       </section>
 
-      <section class="panel" aria-labelledby="collector-title">
+      <section class="panel" id="data-coverage" aria-labelledby="collector-title">
         <div class="panel-heading"><div><h2 id="collector-title">Data coverage</h2><p>Coverage describes observed metric intervals, not daemon uptime.</p></div></div>
         <ul class="list" id="collector-list"></ul>
         <div class="status-note" id="coverage-status">Waiting for coverage details.</div>

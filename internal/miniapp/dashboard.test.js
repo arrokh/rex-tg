@@ -63,13 +63,23 @@ test("missing coverage, stale data, and unavailable current gauges are not healt
   assert.equal(dashboard.summarizeReport(unavailable).status, "Current state unavailable");
 });
 
-test("chart table buckets preserve counts and covered time", function () {
+test("chart buckets preserve counts and distinguish covered, partial, and missing intervals", function () {
   var bins = dashboard.chartBuckets(fixture.series, 2);
   assert.equal(bins.length, 2);
   assert.equal(bins.reduce(function (sum, bin) { return sum + bin.attempts; }, 0), 13);
   assert.equal(bins.reduce(function (sum, bin) { return sum + bin.polls; }, 0), 3);
   assert.equal(bins.reduce(function (sum, bin) { return sum + bin.limits; }, 0), 1);
   assert.equal(bins.reduce(function (sum, bin) { return sum + bin.coveredMS; }, 0), 75600000);
+  assert.equal(bins[0].spanMS, 57600000);
+  assert.equal(bins[0].coverage, 1);
+  assert.equal(bins[1].coverage, 0.625);
+
+  var partial = dashboard.chartBuckets([{ start: 0, end: 4000, covered_ms: 3000, attempts: 1, polls: 0, limits: 0 }], 120)[0];
+  assert.equal(partial.spanMS, 4000);
+  assert.equal(partial.coverage, 0.75);
+  var missing = dashboard.chartBuckets([{ start: 10, end: 20, covered_ms: 0, attempts: 0, polls: 0, limits: 0 }], 120)[0];
+  assert.equal(missing.spanMS, 10);
+  assert.equal(missing.coverage, 0);
 });
 
 test("range and selected-day queries match the dashboard API query contract", function () {
