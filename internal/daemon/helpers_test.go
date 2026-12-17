@@ -126,9 +126,21 @@ func (e *env) setProcess(name, argv0 string, pid int) {
 // setStatus scripts the program status. Its time is now, so it is the newest
 // signal the registry has seen.
 func (e *env) setStatus(state, kind string) {
-	rec := map[string]any{"state": state, "kind": kind, "app": "pi", "updated_at": time.Now().UTC().Format(time.RFC3339Nano)}
-	b, _ := json.Marshal(map[string]any{"records": []any{rec}})
+	e.setStatusWithOwner(state, kind, nil)
+}
+
+func (e *env) setStatusWithOwner(state, kind string, owner *rex.ProcOwner) {
+	rec := rex.StatusRecord{State: state, Kind: kind, App: "pi", UpdatedAt: time.Now().UTC(), Owner: owner}
+	e.setProgramStatuses(rec)
+}
+
+func (e *env) setProgramStatuses(records ...rex.StatusRecord) {
+	b, _ := json.Marshal(map[string]any{"records": records})
 	e.fake.On([]string{"block", "call", "-s", rexSess, "-b", rexBlock, "program_status"}, string(b), 0)
+}
+
+func (e *env) setPiStatus(state, kind string) {
+	e.setStatusWithOwner(state, kind, &rex.ProcOwner{PID: piPID, Name: "node"})
 }
 
 func (e *env) setScreen(text string) { e.fake.On([]string{"capture"}, text, 0) }

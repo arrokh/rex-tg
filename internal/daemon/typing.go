@@ -598,9 +598,9 @@ var (
 	errSubmit       = errors.New("pressing the submit key failed")
 )
 
-// currentProgramState reads the latest status from the process in the pane.
-// Error recovery uses this fresh report at preparation and again at the typing
-// boundary, so a retry that starts after preparation keeps the message queued.
+// currentProgramState reads the latest status reported by the process in the
+// pane. Unowned or mismatched-process records cannot authorize recovery input.
+// The status is rechecked alongside registry state at the typing boundary.
 func (d *daemon) currentProgramState(ctx context.Context, pane store.Pane) (string, error) {
 	statusAPI, ok := d.rx.(interface {
 		ProgramStatus(context.Context, string, string) ([]rex.StatusRecord, error)
@@ -615,14 +615,11 @@ func (d *daemon) currentProgramState(ctx context.Context, pane store.Pane) (stri
 	var newest *rex.StatusRecord
 	for i := range statuses {
 		rec := &statuses[i]
-		if rec.Owner != nil && rec.Owner.PID != pane.PID {
-			continue
-		}
 		if newest == nil || rec.UpdatedAt.After(newest.UpdatedAt) {
 			newest = rec
 		}
 	}
-	if newest == nil {
+	if newest == nil || newest.Owner == nil || newest.Owner.PID != pane.PID || newest.Owner.Name != pane.ProcessName {
 		return "", nil
 	}
 	return newest.State, nil
@@ -630,6 +627,17 @@ func (d *daemon) currentProgramState(ctx context.Context, pane store.Pane) (stri
 
 func recoveryStateAllowsInput(state string) bool {
 	return state == "error" || state == "idle" || state == "done"
+}
+
+// errorRecoveryStillSafe also checks signals the registry has received since
+// the Rex status report, such as a newer agent_start hook or prompt line.
+func (d *daemon) errorRecoveryStillSafe(ctx context.Context, pane store.Pane) bool {
+	state, err := d.currentProgramState(ctx, pane)
+	if err != nil || !recoveryStateAllowsInput(state) {
+		return false
+	}
+	ready, reason, err := d.reg.Ready(ctx, pane.ID, d.now())
+	return err == nil && (ready || reason == registry.ReasonError)
 }
 
 // safeNow re-checks, right before a key goes out, that typing is not paused
@@ -750,11 +758,8 @@ func (d *daemon) typeInto(ctx context.Context, threadID int64, pane store.Pane, 
 			return err
 		}
 	}
-	if errorRecovery {
-		state, err := d.currentProgramState(ctx, pane)
-		if err != nil || !recoveryStateAllowsInput(state) {
-			return errRetryBefore
-		}
+	if errorRecovery && !d.errorRecoveryStillSafe(ctx, pane) {
+		return errRetryBefore
 	}
 	if err := d.rx.Paste(ctx, pane.Session, pane.Block, text); err != nil {
 		return errPaste
@@ -774,11 +779,8 @@ func (d *daemon) typeInto(ctx context.Context, threadID int64, pane store.Pane, 
 			return errStoppedAfter
 		}
 	}
-	if errorRecovery {
-		state, err := d.currentProgramState(ctx, pane)
-		if err != nil || !recoveryStateAllowsInput(state) {
-			return errStoppedAfter
-		}
+	if errorRecovery && !d.errorRecoveryStillSafe(ctx, pane) {
+		return errStoppedAfter
 	}
 	if err := d.rx.SendKeys(ctx, pane.Session, pane.Block, submit); err != nil {
 		return errSubmit
