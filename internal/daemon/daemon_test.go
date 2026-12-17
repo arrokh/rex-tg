@@ -1671,18 +1671,74 @@ func TestAnsweredPromptIsSeenWithoutATranscriptLine(t *testing.T) {
 	e.waitFor("the waiting message typed", func() bool { return len(e.pastes()) == 1 })
 }
 
-func TestPiSettledResumesQueueAfterError(t *testing.T) {
-	e, p, thread := piTopic(t, "pi-settled")
+func TestPiUsageLimitErrorAllowsTelegramInput(t *testing.T) {
+	for _, tc := range []struct {
+		name, telegramText, wantPaste string
+	}{
+		{name: "plain text", telegramText: "Continue", wantPaste: "Continue"},
+		{name: "agent command", telegramText: "//cap session alvan", wantPaste: "/cap session alvan"},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			e, p, thread := piTopic(t, "pi-usage-limit")
+			working(e, p, thread)
+			errText := "You have hit your ChatGPT usage limit (plus plan). Try again in ~225 min."
+			p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":%q}}`, p.nextID(), now(), errText))
+			e.waitText(thread, errText)
+			e.setStatus("error", "")
+
+			e.say(thread, tc.telegramText)
+			e.waitFor("Telegram input sent after usage-limit error", func() bool { return len(e.pastes()) == 1 })
+			if got := e.pastes()[0]; got != tc.wantPaste {
+				t.Fatalf("pasted %q, want %q", got, tc.wantPaste)
+			}
+		})
+	}
+}
+
+func TestPiUsageLimitRetryStartsBeforePaste(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-usage-limit-retry")
 	working(e, p, thread)
-	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"synthetic quota exhausted"}}`, p.nextID(), now()))
-	e.waitText(thread, "synthetic quota exhausted")
+	errText := "You have hit your ChatGPT usage limit (plus plan). Try again in ~225 min."
+	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":%q}}`, p.nextID(), now(), errText))
+	e.waitText(thread, errText)
 	e.setStatus("error", "")
-	e.say(thread, "resume plain text")
-	e.waitText(thread, "recover from an error")
+
+	// Pause typing at its screen check after prepare approved the error status.
+	releaseCapture := e.fake.OnHold([]string{"capture"}, "")
+	defer releaseCapture()
+	e.say(thread, "Continue")
+	e.waitFor("the pre-paste screen check", func() bool {
+		for _, call := range e.fake.Calls() {
+			for _, arg := range call.Args {
+				if arg == "capture" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	e.setStatus("working", "") // a retry starts between prepare and paste
+	releaseCapture()
+
+	e.waitText(thread, "Waiting until the agent is idle")
+	e.never("typing while Pi retries", 300*time.Millisecond, func() bool { return len(e.pastes()) > 0 })
+}
+
+// An error does not release messages while Pi is still retrying. Its
+// settled hook releases the queue after the retry/compaction run is finished.
+func TestPiSettledResumesQueueAfterRetryableError(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-retry-settled")
+	working(e, p, thread)
+	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"temporary provider failure"}}`, p.nextID(), now()))
+	e.waitText(thread, "temporary provider failure")
+	e.setStatus("working", "")
+	e.say(thread, "resume after retry")
+	e.waitText(thread, "Waiting until the agent is idle")
 	e.say(thread, "//compact")
 	e.waitText(thread, "2 messages wait")
 	if len(e.pastes()) != 0 {
-		t.Fatal("error alone released queued input")
+		t.Fatal("input was sent while Pi was still working")
 	}
 	settled := func() {
 		e.spool("pi", "agent_settled", map[string]any{
@@ -1690,12 +1746,12 @@ func TestPiSettledResumesQueueAfterError(t *testing.T) {
 		})
 	}
 	settled()
-	e.waitFor("plain text after settlement", func() bool { return len(e.pastes()) == 1 })
-	p.User("resume plain text")
+	e.waitFor("plain text after Pi settles", func() bool { return len(e.pastes()) == 1 })
+	p.User("resume after retry")
 	e.waitText(thread, "Waiting until the agent is idle")
 	settled()
-	e.waitFor("command after next settlement", func() bool { return len(e.pastes()) >= 2 })
-	if got := e.pastes(); !slices.Equal(got, []string{"resume plain text", "/compact"}) {
+	e.waitFor("command after the next settlement", func() bool { return len(e.pastes()) >= 2 })
+	if got := e.pastes(); !slices.Equal(got, []string{"resume after retry", "/compact"}) {
 		t.Fatalf("unexpected input order: %q", got)
 	}
 }

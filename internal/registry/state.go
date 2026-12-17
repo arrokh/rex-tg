@@ -99,10 +99,12 @@ func (r *Registry) TranscriptSignal(ctx context.Context, convID int64, sig Signa
 	return r.signal(ctx, pane, mem, sig.State, kind, "", sig.At, prompt, r.opt.Now())
 }
 
-// Ready tells whether a waiting message may be typed into the pane now. When
-// not, the reason says why. Ready needs an idle or done signal newer than the
-// last working signal. Silence never counts as idle. A blocked pane or a pane
-// that was typed into a moment ago is not ready.
+// Ready tells whether the pane is in its ordinary ready state for queued
+// input. When not, the reason says why. Ready needs an idle or done signal
+// newer than the last working signal. Silence never counts as idle. A blocked
+// pane, an error state, or a pane that was typed into a moment ago is not
+// ordinarily ready; the daemon may separately allow guarded recovery input
+// after a fresh Rex status confirms an error or a settled state.
 // Reasons of Ready that the daemon tells apart.
 const (
 	// ReasonWorking: the agent works and nothing else stops typing, so a

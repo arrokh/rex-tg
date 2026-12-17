@@ -11,6 +11,7 @@ import (
 	"rex-tg/internal/format"
 	"rex-tg/internal/inbound"
 	"rex-tg/internal/registry"
+	"rex-tg/internal/rex"
 	"rex-tg/internal/store"
 	"rex-tg/internal/telegram"
 )
@@ -42,10 +43,11 @@ type prepResult struct {
 	pane   store.Pane
 	rt     agents.Runtime
 	conv   int64 // the session the checks were made for
-	// guard: the agent works, so a prompt may open at any moment. The
-	// screen is read for one right before the paste and before Enter.
-	guard   bool
-	steered bool
+	// guard: the agent works, or input recovers a terminal error, so a
+	// prompt may be on screen. Read it right before paste and before Enter.
+	guard         bool
+	errorRecovery bool // recheck Rex status before paste and Enter
+	steered       bool
 }
 
 // Kinds of queued rows that wait until the agent is idle even when
@@ -346,23 +348,42 @@ func (d *daemon) prepare(th store.Thread, in store.Inbound, act inbound.Action) 
 	}
 	canSteer = steerable(in) && d.steers(rt)
 	steer := false
+	errorRecovery := false
 	if act == inbound.ActText || act == inbound.ActSendNow && !steerable(in) {
 		ready, why, err := d.reg.Ready(ctx, pane.ID, d.now())
 		if err != nil {
 			return wait("the registry is busy")
 		}
 		// While the agent works, a message steers the run when that is on:
-		// the same typing as ⚡ Send now. A prompt, a message just typed
-		// (not taken yet), or an unknown state still waits.
-		if !ready && !(why == registry.ReasonWorking && canSteer) {
+		// the same typing as ⚡ Send now. A fresh Rex error or settled status
+		// may also permit recovery input; the typing worker rechecks it.
+		errorRecovery = !ready && why == registry.ReasonError
+		if errorRecovery {
+			state, err := d.currentProgramState(ctx, pane)
+			if err != nil {
+				return wait("Rex is not reachable")
+			}
+			if !recoveryStateAllowsInput(state) {
+				switch state {
+				case "working":
+					return wait(registry.ReasonWorking)
+				case "blocked":
+					return wait(registry.ReasonBlocked)
+				default:
+					return wait("no idle signal yet")
+				}
+			}
+		}
+		if !ready && !(why == registry.ReasonWorking && canSteer) && !errorRecovery {
 			return wait(why)
 		}
 		if !ready && f.PromptOpen {
-			// A prompt may be on its way while the state still says
-			// working: wait for it to end, as a message sent then would.
+			// A prompt may be on its way while the state still says working
+			// or error: wait for it to end, as a message sent then would
+			// answer the prompt instead.
 			return wait(reasonPromptShown)
 		}
-		steer = !ready
+		steer = !ready && !errorRecovery
 	}
 	proc, err := d.rx.Process(ctx, pane.Session, pane.Block)
 	if err != nil {
@@ -374,7 +395,7 @@ func (d *daemon) prepare(th store.Thread, in store.Inbound, act inbound.Action) 
 		return refuse(reason)
 	}
 	return prepResult{kind: prepGo, pane: pane, rt: rt, conv: th.CurrentConversationID,
-		guard: steer || act == inbound.ActSendNow, steered: steer}
+		guard: steer || errorRecovery || act == inbound.ActSendNow, errorRecovery: errorRecovery, steered: steer}
 }
 
 // steers reports whether a message sent while an agent of runtime rt works
@@ -557,10 +578,10 @@ func (d *daemon) startTyping(th store.Thread, in store.Inbound, res prepResult) 
 			submit = ip.SubmitKey
 		}
 	}
-	pane, text, piVim, claudeVim, guard, steered := res.pane, in.Body, res.rt == agents.Pi, res.rt == agents.Claude, res.guard, res.steered
+	pane, text, piVim, claudeVim, guard, errorRecovery, steered := res.pane, in.Body, res.rt == agents.Pi, res.rt == agents.Claude, res.guard, res.errorRecovery, res.steered
 	d.spawn(func() {
 		defer cancel()
-		err := d.typeInto(ctx, th.ID, pane, text, delay, submit, piVim, claudeVim, guard)
+		err := d.typeInto(ctx, th.ID, pane, text, delay, submit, piVim, claudeVim, guard, errorRecovery)
 		d.emit(evTyped{thread: th.ID, in: in, steered: steered, err: err})
 	})
 }
@@ -576,6 +597,40 @@ var (
 	errPaste        = errors.New("the paste failed")
 	errSubmit       = errors.New("pressing the submit key failed")
 )
+
+// currentProgramState reads the latest status from the process in the pane.
+// Error recovery uses this fresh report at preparation and again at the typing
+// boundary, so a retry that starts after preparation keeps the message queued.
+func (d *daemon) currentProgramState(ctx context.Context, pane store.Pane) (string, error) {
+	statusAPI, ok := d.rx.(interface {
+		ProgramStatus(context.Context, string, string) ([]rex.StatusRecord, error)
+	})
+	if !ok {
+		return "", errors.New("rex cannot report program status")
+	}
+	statuses, err := statusAPI.ProgramStatus(ctx, pane.Session, pane.Block)
+	if err != nil {
+		return "", err
+	}
+	var newest *rex.StatusRecord
+	for i := range statuses {
+		rec := &statuses[i]
+		if rec.Owner != nil && rec.Owner.PID != pane.PID {
+			continue
+		}
+		if newest == nil || rec.UpdatedAt.After(newest.UpdatedAt) {
+			newest = rec
+		}
+	}
+	if newest == nil {
+		return "", nil
+	}
+	return newest.State, nil
+}
+
+func recoveryStateAllowsInput(state string) bool {
+	return state == "error" || state == "idle" || state == "done"
+}
 
 // safeNow re-checks, right before a key goes out, that typing is not paused
 // and that the prepared agent process is still in front of the pane.
@@ -657,7 +712,7 @@ func (d *daemon) promptShown(ctx context.Context, pane store.Pane) (bool, error)
 // (the agent works), the screen must also show no prompt at both points: a
 // paste would go into the prompt, and Enter would pick its answer. Errors
 // never carry Rex's output, which could hold the typed text.
-func (d *daemon) typeInto(ctx context.Context, threadID int64, pane store.Pane, text string, delay time.Duration, submit string, piVim, claudeVim, guard bool) error {
+func (d *daemon) typeInto(ctx context.Context, threadID int64, pane store.Pane, text string, delay time.Duration, submit string, piVim, claudeVim, guard, errorRecovery bool) error {
 	unlock, err := d.beginPaneInput(ctx, pane.Session, pane.Block)
 	if err != nil {
 		return err
@@ -695,6 +750,12 @@ func (d *daemon) typeInto(ctx context.Context, threadID int64, pane store.Pane, 
 			return err
 		}
 	}
+	if errorRecovery {
+		state, err := d.currentProgramState(ctx, pane)
+		if err != nil || !recoveryStateAllowsInput(state) {
+			return errRetryBefore
+		}
+	}
 	if err := d.rx.Paste(ctx, pane.Session, pane.Block, text); err != nil {
 		return errPaste
 	}
@@ -710,6 +771,12 @@ func (d *daemon) typeInto(ctx context.Context, threadID int64, pane store.Pane, 
 			return errStoppedAfter // a prompt came up after the paste
 		}
 		if err := check(); err != nil {
+			return errStoppedAfter
+		}
+	}
+	if errorRecovery {
+		state, err := d.currentProgramState(ctx, pane)
+		if err != nil || !recoveryStateAllowsInput(state) {
 			return errStoppedAfter
 		}
 	}
