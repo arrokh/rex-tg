@@ -148,6 +148,18 @@ func TestDashboardBrowser(t *testing.T) {
 			ab("", "open", server.URL+"/dashboard?local=1&theme="+theme)
 			ab("", "wait", "--fn", "document.querySelector('#attempts-value').textContent === '13'")
 			t.Log(label, ab(`if(document.documentElement.scrollWidth>innerWidth)throw Error("horizontal overflow");({width:innerWidth,theme:document.documentElement.dataset.theme})`, "eval", "--stdin"))
+			if view.name == "mobile" {
+				var button struct {
+					Width  float64 `json:"width"`
+					Height float64 `json:"height"`
+				}
+				if err := json.Unmarshal([]byte(ab(`(()=>{const r=document.querySelector("#refresh-button").getBoundingClientRect();return {width:r.width,height:r.height}})()`, "eval", "--stdin")), &button); err != nil {
+					t.Fatalf("%s refresh button size: %v", label, err)
+				}
+				if button.Width < 44 || button.Width > 96 || button.Height < 44 {
+					t.Fatalf("%s refresh button should stay compact with a 44px touch target, got %.1fx%.1f", label, button.Width, button.Height)
+				}
+			}
 			ab("", "screenshot", filepath.Join(artifacts, "dashboard-"+label+".png"), "--full")
 			audit := ab("", "a11y", "--json")
 			if err := os.WriteFile(filepath.Join(artifacts, "dashboard-a11y-"+label+".json"), []byte(audit), 0600); err != nil {

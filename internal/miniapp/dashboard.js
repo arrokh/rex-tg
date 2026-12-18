@@ -247,8 +247,10 @@
       if (bin.coveredMS === 0 && bin.attempts === 0) { return best; }
       return !best || bin.attempts > best.attempts ? bin : best;
     }, null);
+    var limits = bins.reduce(function (sum, bin) { return sum + bin.limits; }, 0);
     var incomplete = bins.filter(function (bin) { return bin.coverage < 0.999; }).length;
-    var text = bins.length + " grouped intervals · " + formatCount(attempts) + " observed outbound attempts. ";
+    var text = bins.length + " grouped intervals · " + formatCount(attempts) + " observed outbound attempts and " +
+      formatCount(limits) + " remote 429 response" + (limits === 1 ? ". " : "s. ");
     if (peak && peak.attempts > 0) {
       text += "Highest observed interval: " + formatRange(peak.start, peak.end, zone) + " with " + formatCount(peak.attempts) + " attempts. ";
     } else if (bins.some(function (bin) { return bin.coveredMS > 0; })) {
@@ -325,6 +327,38 @@
       "refused-count", "unknown-count", "source-list", "gauge-list", "delivery-latency", "delivery-transitions", "limit-list", "hold-status",
       "network-list", "outage-status", "collector-list", "coverage-status", "refresh-list", "refresh-note"
     ].forEach(function (id) { elements[id] = doc.getElementById(id); });
+
+    var sectionNav = doc.querySelector(".section-nav");
+    var sectionLinks = sectionNav ? Array.prototype.slice.call(sectionNav.querySelectorAll("a[href^='#']")) : [];
+    var currentSectionLink = null;
+    function setCurrentSection(active) {
+      if (currentSectionLink === active) { return; }
+      currentSectionLink = active;
+      sectionLinks.forEach(function (link) {
+        if (link === active) { link.setAttribute("aria-current", "location"); }
+        else { link.removeAttribute("aria-current"); }
+      });
+    }
+    function syncCurrentSection() {
+      if (!sectionNav || !sectionLinks.length || state.stopped) { return; }
+      var threshold = sectionNav.getBoundingClientRect().bottom + 24;
+      var current = sectionLinks[0];
+      sectionLinks.forEach(function (link) {
+        var target = doc.getElementById(link.hash.slice(1));
+        if (target && target.getBoundingClientRect().top <= threshold) { current = link; }
+      });
+      setCurrentSection(current);
+    }
+    if (sectionNav) {
+      sectionNav.addEventListener("click", function (event) {
+        var target = event.target;
+        var link = target && typeof target.closest === "function" ? target.closest("a[href^='#']") : null;
+        if (link && sectionNav.contains(link)) { setCurrentSection(link); }
+      });
+      win.addEventListener("scroll", syncCurrentSection, { passive: true });
+      win.addEventListener("resize", syncCurrentSection);
+      syncCurrentSection();
+    }
 
     function setText(id, value) {
       if (elements[id]) { elements[id].textContent = String(value == null ? "" : value); }
@@ -630,7 +664,7 @@
       var height = 230, left = 50, right = 14, top = 18, bottom = 42;
       var plotWidth = width - left - right, plotHeight = height - top - bottom;
       var gap = bins.length ? plotWidth / bins.length : plotWidth;
-      var max = bins.reduce(function (value, bin) { return Math.max(value, bin.attempts, bin.polls); }, 0);
+      var max = bins.reduce(function (value, bin) { return Math.max(value, bin.attempts, bin.polls, bin.limits); }, 0);
       max = Math.max(1, max);
       var svg = doc.createElementNS(NS, "svg");
       svg.setAttribute("viewBox", "0 0 " + width + " " + height);
@@ -638,10 +672,10 @@
       svg.setAttribute("aria-labelledby", "chart-svg-title chart-svg-desc");
       var title = doc.createElementNS(NS, "title");
       title.id = "chart-svg-title";
-      title.textContent = "Outbound attempts and long polls over time";
+      title.textContent = "Outbound attempts, long polls, and rate-limit responses over time";
       var desc = doc.createElementNS(NS, "desc");
       desc.id = "chart-svg-desc";
-      desc.textContent = bins.length + " grouped intervals. Hatched columns show partial or missing coverage. Expand the chart data below for exact values and covered duration.";
+      desc.textContent = bins.length + " grouped intervals. Triangles show remote HTTP 429 responses; hatched columns show partial or missing coverage. Expand the chart data below for exact values and covered duration.";
       svg.appendChild(title); svg.appendChild(desc);
 
       var defs = doc.createElementNS(NS, "defs");
@@ -722,6 +756,18 @@
         linePath.setAttribute("fill", "none"); linePath.setAttribute("stroke", "var(--chart-poll)");
         linePath.setAttribute("stroke-width", "2.5"); linePath.setAttribute("stroke-linecap", "round"); linePath.setAttribute("stroke-linejoin", "round");
         linePath.setAttribute("aria-hidden", "true"); svg.appendChild(linePath);
+      });
+      bins.forEach(function (bin, index) {
+        if (bin.limits <= 0) { return; }
+        var center = left + gap * index + gap / 2 + Math.min(6, gap * .14);
+        var valueY = top + plotHeight - (bin.limits / max) * plotHeight;
+        var marker = doc.createElementNS(NS, "polygon");
+        marker.setAttribute("class", "chart-limit-point");
+        marker.setAttribute("points", center + "," + valueY + " " + (center + 4) + "," + (valueY + 7) + " " + (center - 4) + "," + (valueY + 7));
+        marker.setAttribute("fill", "var(--chart-limit)"); marker.setAttribute("stroke", "var(--surface)");
+        marker.setAttribute("stroke-width", "1.5"); marker.setAttribute("stroke-linejoin", "round"); marker.setAttribute("aria-hidden", "true");
+        var markerTitle = doc.createElementNS(NS, "title"); markerTitle.textContent = chartBinTooltip(bin, zone); marker.appendChild(markerTitle);
+        svg.appendChild(marker);
       });
 
       var spanMS = Math.max(0, bins[bins.length - 1].end - bins[0].start);
