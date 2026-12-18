@@ -81,7 +81,7 @@ func TestDeliveryBindingIsRecheckedAfterExternalCalls(t *testing.T) {
 				case "paste":
 					r.paste = mutate
 				}
-				err := f.d.typeInto(f.d.ctx, f.th.ID, f.pane, "do the old task", 0, "enter", false, false, true)
+				err := f.d.typeInto(f.d.ctx, f.th.ID, f.pane, "do the old task", 0, "enter", false, false, true, false)
 				want := errTargetBefore
 				wantPastes := 0
 				if at == "paste" {

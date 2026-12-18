@@ -176,7 +176,7 @@ How the sources combine:
 
 - Each signal has a time: when rex-tg received the Rex event, the time that the hook wrote into its spool file, or the timestamp of the transcript line. The newest signal sets the state.
 - A prompt line or a `UserPromptSubmit` hook always means `working`, even when Rex still shows an older `done`. Rex keeps `done` until the agent reports again, so it can be stale.
-- A waiting message is delivered only after an `idle` or `done` signal that is newer than the last `working` signal. Silence never counts as idle.
+- A waiting message is delivered only after an `idle` or `done` signal that is newer than the last `working` signal. The newest Rex status permits queued recovery input only when its owner matches the pane's PID and process name and the registry still reports error or readiness; rex-tg checks both during preparation and again before paste and Enter. If status changes to `working` or `blocked` before paste, the input waits. If that happens after paste, rex-tg withholds Enter and marks delivery unknown. The pane/process checks and prompt-screen guard still apply. Silence never counts as idle.
 - If no signal arrives for 2 minutes while the state is `working`, rex-tg keeps the state without sending a typing action. `/info` shows the state and the time of its last signal. `⚡ Send now` stays available.
 
 What the states drive:
@@ -184,7 +184,7 @@ What the states drive:
 - `working`: the turn tracker starts or continues a turn. Progress mode may show one static `⏳ Working…` message after its delay.
 - `blocked` with kind `permission` or `question`: post the prompt with answer buttons (section 8.6). An untyped blocked screen gets answer buttons only when it parses as a question or an explicit Yes/No `Do you want to proceed?` confirmation. Other blocked screens still get a redacted, no-button alert, so a prompt is not silent; rex-tg sends no guessed keys.
 - `done` or `idle`: end the turn, and deliver the next waiting message.
-- `error`: post a short notice.
+- `error`: post a short notice. The newest Rex `error`, `idle`, or `done` status may allow queued Telegram recovery input only when its owner matches the pane's PID and process name and registry readiness is still error or ready, with the normal pane, process, and prompt checks. A fresh `working` or `blocked` status keeps it queued before paste; a change after paste withholds Enter and marks delivery unknown.
 
 End of a turn:
 
