@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "version": "0.7.0-dev",
+  "zone": "UTC",
+  "from": 1765800000000,
+  "to": 1765886400000,
+  "now": 1765886400000,
+  "resolution_ms": 300000,
+  "covered_ms": 75600000,
+  "uptime_ms": 86400000,
+  "poll_ms": 30000,
+  "last_flush": 1765886340000,
+  "degraded": false,
+  "dropped": 0,
+  "active_agents": 3,
+  "gauges": {
+    "queued": 3,
+    "typing": 1,
+    "pending": 2,
+    "sending": 1,
+    "unknown": 0,
+    "failed": 0
+  },
+  "hold_until": 0,
+  "outage_since": 0,
+  "totals": {
+    "attempts": 13,
+    "polls": 3,
+    "initial": 10,
+    "retries": 2,
+    "fallback": 1,
+    "refused": 4,
+    "outcomes": {
+      "success": 9,
+      "api_error": 1,
+      "dns": 1,
+      "timeout": 1,
+      "connection": 0,
+      "network": 0,
+      "cancelled": 0,
+      "unknown": 1
+    },
+    "routes": {
+      "direct": 12,
+      "proxy": 1
+    },
+    "switches": 1,
+    "limits": 1,
+    "max_retry_ms": 60000,
+    "sources": {
+      "polling.getUpdates": 3,
+      "outbox.sendMessage": 10
+    },
+    "retry_sources": {"outbox.sendMessage": 2},
+    "fallback_sources": {"outbox.sendMessage": 1},
+    "limit_sources": {
+      "outbox.sendMessage": 1
+    },
+    "delivery": {
+      "sent": 7,
+      "failed": 1,
+      "skipped": 1,
+      "unknown": 1
+    },
+    "latency": [2, 1, 2, 1, 0, 0, 0, 0],
+    "latency_ms": 13200,
+    "outages": 1,
+    "recoveries": 1,
+    "last_outage": 1765839600000,
+    "last_recovery": 1765872000000,
+    "cooldown_until": 0
+  },
+  "series": [
+    { "start": 1765800000000, "end": 1765814400000, "covered_ms": 14400000, "attempts": 2, "polls": 1, "limits": 0 },
+    { "start": 1765814400000, "end": 1765828800000, "covered_ms": 14400000, "attempts": 1, "polls": 0, "limits": 0 },
+    { "start": 1765828800000, "end": 1765843200000, "covered_ms": 14400000, "attempts": 2, "polls": 1, "limits": 1 },
+    { "start": 1765843200000, "end": 1765857600000, "covered_ms": 14400000, "attempts": 4, "polls": 0, "limits": 0 },
+    { "start": 1765857600000, "end": 1765872000000, "covered_ms": 10800000, "attempts": 1, "polls": 1, "limits": 0 },
+    { "start": 1765872000000, "end": 1765879200000, "covered_ms": 7200000, "attempts": 3, "polls": 0, "limits": 0 },
+    { "start": 1765879200000, "end": 1765886400000, "covered_ms": 0, "attempts": 0, "polls": 0, "limits": 0 }
+  ]
+}

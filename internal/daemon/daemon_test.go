@@ -2769,6 +2769,12 @@ func TestReplacedTranscriptDoesNotRepostOldAnswers(t *testing.T) {
 	thread := e.openTopic()
 	e.waitText(thread, "answer beta")
 
+	// Keep the original inode allocated so replacement cannot reuse it.
+	original, err := os.Open(p.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer original.Close()
 	// The file is rewritten (new inode) with the same history and one new answer.
 	old, err := os.ReadFile(p.Path)
 	if err != nil {

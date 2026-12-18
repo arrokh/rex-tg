@@ -492,6 +492,25 @@ dir = "~/.local/state/rex-tg"           # Database, spool, logs, and uploads.
 
 Unknown prompt layouts have no answer buttons by default, even if an older config still contains fallback answers. A typed permission screen can use `[[agents.pi.answers]]`, `[[agents.claude.answers]]`, or `[[agents.codex.answers]]` only when `allow_unknown_permission_answers = true`; set it only when you know what those keys do. Fallback choices do not apply to questions or untyped prompts.
 
+### Dashboard
+
+Run `rex-tg dashboard` on the Mac. Like `rex-tg open`, it uses a one-use local ticket and works without a Mini App URL. With the Mini App enabled, send `/dashboard` as the paired owner to open the same page in Telegram. The browser path is `/dashboard`; a URL alone does not grant access. Reopen from the CLI or Telegram if authentication expires.
+
+The page is read-only. Current queue counts, the running daemon version, uptime, active agent panes and any Telegram hold describe **now**, not the selected interval. Queue and pane samples can lag by a minute. History starts when collection starts. The first flush can take up to a minute. A gap is not zero traffic. The daemon can lose the unfinished interval on a crash; it does not reconstruct counts from chat history or logs.
+
+- Traffic counts outbound HTTP attempts, not successful messages. Long polls include normal empty responses. Retries and fallback requests are attempts too. Outcomes count completions, so a long poll can start and finish in different windows.
+- Delivery counts logical outbox state changes, not parts. A sent time is confirmation recorded by the bridge, not when the owner read the message. An unknown result stays uncertain. Network recovery does not clear a Telegram hold.
+- Rate limits count Telegram responses, not local refusals during a wait or an agent provider's quota errors. A transport failure starts an observed disruption; the next confirmed response ends it. This interval measures observations, not continuous reachability.
+
+History is local to `<state.dir>/metrics.db`. Detail covers up to 30 days and daily totals up to 365 days. Select a calendar date for a daily summary. Rolling 24 hours differs from Today. The reporting zone defaults to the Mac's named timezone captured at initialization. Override it in the config and restart the daemon:
+
+```toml
+[dashboard]
+timezone = "Asia/Jakarta"
+```
+
+Use a named IANA zone. Removing the override restores the saved default. If the Mac's named zone cannot be detected at first boot, a valid override still works. The default remains unset until system detection succeeds; removing the override before then requires fixing the system zone or supplying another valid override. This does not change reminders or scheduled work. An old daily total cannot be shifted to a different timezone without detail. Before downgrading to a build without dashboard support, back up your config and remove the unsupported `[dashboard]` section. Keep `rex-tg.db` in place. Do not restore an old delivery database to recover optional statistics. A newer unsupported metrics schema disables these statistics, not delivery. To start fresh, stop the daemon and move only `metrics.db` and any `metrics.db-wal` / `metrics.db-shm` sidecars aside together. Keep the delivery DB and its sidecars untouched. An abrupt stop can lose the open metrics bucket (up to five minutes); missing coverage is never reconstructed from conversations or logs.
+
 ### Mini App
 
 The Mini App shows what does not fit a chat message. Its pages open from buttons, and only for you:

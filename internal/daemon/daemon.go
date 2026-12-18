@@ -37,7 +37,8 @@ var ErrUpdated = errors.New("daemon: the rex-tg binary was replaced; restarting 
 
 // Options configures Run. Nil test seams use the real implementations.
 type Options struct {
-	Config config.Config
+	Version string // linker-provided version of this running process
+	Config  config.Config
 	// VoiceCommand runs Hex, FFmpeg, or Homebrew commands for local speech-to-text.
 	// Nil uses exec.CommandContext. Tests inject a fake to avoid installing software.
 	VoiceCommand func(context.Context, string, ...string) ([]byte, error)
@@ -158,6 +159,12 @@ func Run(ctx context.Context, opt Options) error {
 		PolledSince:   func(t time.Time) bool { return polled.Load() >= t.UnixNano() },
 	})
 	d := newDaemon(cfg, home, log, now, st, tg, rx, snd, opt.ProcStart, timing)
+	d.dashboard = startDashboard(cfg, opt.Version, timing.LongPoll, log)
+	defer d.dashboard.Close()
+	tg.SetMetrics(d.dashboard.Observe)
+	defer tg.SetMetrics(nil)
+	st.SetDeliveryMetrics(d.dashboard.Observe)
+	defer st.SetDeliveryMetrics(nil)
 	d.voiceCommand = opt.VoiceCommand
 	d.voiceLookPath = opt.VoiceLookPath
 	d.polled = polled

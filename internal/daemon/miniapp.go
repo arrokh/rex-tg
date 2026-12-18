@@ -147,20 +147,22 @@ func loadPage(st *store.Store, id string) (miniapp.Page, bool) {
 // [miniapp] tailnet_only it answers only requests from the tailnet.
 func (d *daemon) serveMiniApp(ctx context.Context) {
 	owner := func() int64 { return d.kvInt("owner_user_id") }
-	srv := &http.Server{
-		Handler: miniapp.NewWithSecret(d.miniSecret, owner, func(id string) (miniapp.Page, bool) { return loadPage(d.st, id) }, d.log).
-			WithScreen(d.liveScreen).
-			WithFiles(func() bool { return d.cfg.MiniApp.Files }, format.Redact).
-			WithChanges(func() bool { return d.cfg.MiniApp.Changes }, format.Redact, d.lastTurn).
-			WithControl(newControlPanel(d), d.home).
-			WithConfig(d).
-			WithTemplates(miniAppTemplates{st: d.st}).
-			WithBookmarks(miniAppBookmarks{st: d.st, chatID: func() int64 { return d.kvInt("owner_chat_id") }}).
-			WithLaunch(d, d.keyOK).
-			WithAnnotate(d).
-			WithTailnetOnly(d.cfg.MiniApp.TailnetOnly).
-			WithLogins(d.logins).
-			Handler(),
+	app := miniapp.NewWithSecret(d.miniSecret, owner, func(id string) (miniapp.Page, bool) { return loadPage(d.st, id) }, d.log).
+		WithScreen(d.liveScreen).
+		WithFiles(func() bool { return d.cfg.MiniApp.Files }, format.Redact).
+		WithChanges(func() bool { return d.cfg.MiniApp.Changes }, format.Redact, d.lastTurn).
+		WithControl(newControlPanel(d), d.home).
+		WithConfig(d).
+		WithTemplates(miniAppTemplates{st: d.st}).
+		WithBookmarks(miniAppBookmarks{st: d.st, chatID: func() int64 { return d.kvInt("owner_chat_id") }}).
+		WithLaunch(d, d.keyOK).
+		WithAnnotate(d).
+		WithTailnetOnly(d.cfg.MiniApp.TailnetOnly).
+		WithLogins(d.logins)
+	if d.dashboard != nil {
+		app.SetDashboard(d.dashboardReport)
+	}
+	srv := &http.Server{Handler: app.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,

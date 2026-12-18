@@ -36,17 +36,20 @@ func (f *failover) current() (int, *http.Client) {
 // including an API refusal, proves that route works and makes it preferred.
 // Transport failures and unknown outcomes do not establish that the other
 // route is better.
-func (f *failover) report(_ context.Context, r int, err error) {
+func (f *failover) report(_ context.Context, r int, err error) bool {
 	var api *APIError
 	if err != nil && !errors.As(err, &api) {
-		return
+		return false
 	}
-	if f.cur.Swap(int32(r)) == int32(r) || f.log == nil {
-		return
+	if f.cur.Swap(int32(r)) == int32(r) {
+		return false
 	}
-	name := "proxy"
-	if r == routeDirect {
-		name = "direct"
+	if f.log != nil {
+		name := "proxy"
+		if r == routeDirect {
+			name = "direct"
+		}
+		f.log.Info("Telegram route: "+name, "reason", "response")
 	}
-	f.log.Info("Telegram route: "+name, "reason", "response")
+	return true
 }

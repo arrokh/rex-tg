@@ -1,0 +1,57 @@
+(async function () {
+  function ensure(ok, label) { if (!ok) throw Error(label); }
+  var count = 0, active = 0, max = 0, original = window.dashboardFetch;
+  window.dashboardFetch = function (query, signal) {
+    count++; active++; max = Math.max(max, active);
+    return original(query, signal).finally(function () { active--; });
+  };
+  await window.__advance(59999);
+  ensure(count === 0, "auto refresh ran before a minute");
+  await window.__advance(1);
+  ensure(count === 1 && max === 1, "refresh cadence or concurrency");
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await window.__advance(180000);
+  ensure(count === 1, "hidden page refreshed");
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await window.__advance(0);
+  ensure(count === 2, "visible page did not resume");
+  ensure(!location.hash, "one-use ticket remained in URL");
+  ensure(document.querySelector("#series-table-body"), "chart lacks text table");
+  var navigation = Array.from(document.querySelectorAll(".section-nav a"));
+  ensure(navigation.map(function (link) { return link.textContent.trim(); }).join(",") === "Overview,Traffic,Delivery,Rate limits,Network,Data quality", "dashboard section navigation changed");
+  ensure(navigation.every(function (link) { return document.querySelector(link.getAttribute("href")); }), "a dashboard link has no target");
+  ensure(navigation.filter(function (link) { return link.getAttribute("aria-current") === "location"; }).length === 1 && navigation[0].getAttribute("aria-current") === "location", "overview is not the initial current section");
+  navigation[1].click();
+  ensure(location.hash === "#traffic", "traffic navigation did not follow its link");
+  ensure(navigation[1].getAttribute("aria-current") === "location", "current dashboard section is not announced in the navigation");
+  var sectionNav = document.querySelector(".section-nav");
+  var delivery = document.querySelector("#delivery");
+  window.scrollTo(0, delivery.getBoundingClientRect().top + window.scrollY - sectionNav.getBoundingClientRect().bottom - 20);
+  window.dispatchEvent(new Event("scroll"));
+  ensure(navigation[2].getAttribute("aria-current") === "location", "navigation did not follow manual scrolling");
+  var details = document.querySelector("#series-data");
+  ensure(details && !details.open && /7 intervals/.test(details.querySelector("summary").textContent), "chart data disclosure label or default changed");
+  var chart = document.querySelector("#traffic-chart svg");
+  ensure(chart && chart.querySelector("pattern#chart-gap-pattern"), "chart lacks a missing-coverage pattern");
+  ensure(chart.querySelectorAll(".chart-limit-point").length === 1, "chart does not plot the observed rate-limit response");
+  ensure(/Remote 429 responses/.test(document.querySelector(".chart-legend").textContent), "chart legend does not explain rate-limit markers");
+  ensure(chart.querySelector(".chart-limit-point > title"), "rate-limit point lacks a hover detail");
+  ensure(/1 remote 429 response/.test(document.querySelector("#chart-context").textContent), "chart summary omits rate-limit observations");
+  ensure(chart.querySelectorAll(".chart-gap").length === 2, "partial and missing coverage are not visible");
+  ensure(chart.querySelectorAll(".chart-axis-tick").length === 3, "time axis lacks readable date anchors");
+  ensure(chart.querySelectorAll("rect > title").length > 0 && chart.querySelectorAll("circle > title").length > 0, "chart data points lack hover details");
+  ensure(/Highest observed interval/.test(document.querySelector("#chart-context").textContent), "chart summary lacks a useful peak description");
+  details.open = true;
+  ensure(document.querySelectorAll("#series-table-body tr").length === 7, "chart data disclosure hides the text alternative");
+  details.open = false;
+  var button = document.querySelector("#refresh-button");
+  button.focus();
+  ensure(document.activeElement === button, "refresh keyboard focus");
+  window.dispatchEvent(new Event("pagehide"));
+  await window.__advance(180000);
+  ensure(count === 2, "closed page refreshed");
+  window.dashboardFetch = original;
+  return { refreshes: count, maxConcurrentRequests: max, hiddenPaused: true, pagehideStopped: true };
+})()

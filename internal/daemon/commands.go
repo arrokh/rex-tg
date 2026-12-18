@@ -26,6 +26,7 @@ const (
 		"/attach - choose an unattached Rex agent for this topic (use inside a topic)\n" +
 		"/status - daemon health\n" +
 		"/rt - the control panel: agents, topics, new agents (Mini App)\n" +
+		"/dashboard - open the read-only dashboard\n" +
 		"/bookmarks - open saved messages\n" +
 		"/bookmark or /b - save the message you are replying to\n" +
 		"/rekey - make a new key for the keyboard buttons; the old buttons stop working\n" +
@@ -45,6 +46,7 @@ const (
 		"/recreate - gracefully restart an idle, managed Pi, Claude Code, cux, or Codex session in a new tab, keeping its topic and history\n" +
 		"/bookmark or /b - save the message you are replying to\n" +
 		"/bookmarks - open saved messages\n" +
+		"/dashboard - open the read-only dashboard\n" +
 		"/attach - choose an unattached Rex agent for this topic\n" +
 		"/rekey - make a new key for the keyboard buttons; the old buttons stop working\n" +
 		"/help - this list"
@@ -73,6 +75,8 @@ func (d *daemon) mainCommand(r inbound.Route, chat, thread int64, inTopic bool) 
 		d.templatesCommand(chat, thread)
 	case "bookmarks":
 		d.bookmarksCommand(chat, thread)
+	case "dashboard":
+		d.dashboardCommand(chat, thread)
 	case "rekey":
 		if !d.rekey(d.ctx) {
 			d.say(chat, thread, "🔑 Could not make a new key: the store did not keep it. The old buttons still work. Try again.", nil)

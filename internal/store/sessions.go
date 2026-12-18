@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"rex-tg/internal/agents"
+	"rex-tg/internal/metrics"
 )
 
 // ---- Conversations ----
@@ -364,6 +365,7 @@ func (s *Store) LinkTopic(ctx context.Context, chatID, messageThreadID, convID i
 // link. It refuses live topics and conversations currently linked elsewhere.
 func (s *Store) AttachToTopic(ctx context.Context, paneID, chatID, messageThreadID, convID int64, name string, now time.Time) (Thread, error) {
 	var out Thread
+	var events []metrics.Event
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		p, err := getPane(ctx, tx, paneID)
 		if err != nil {
@@ -394,7 +396,7 @@ func (s *Store) AttachToTopic(ctx context.Context, paneID, chatID, messageThread
 			}
 		}
 		if targetExists {
-			if err := discardPendingForReattach(ctx, tx, target.ID, now); err != nil {
+			if err := discardPendingForReattach(ctx, tx, target.ID, now, &events); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE thread SET current_conversation_id=?, status='live', closed_at=NULL WHERE id=?`, convID, target.ID); err != nil {
@@ -420,6 +422,7 @@ func (s *Store) AttachToTopic(ctx context.Context, paneID, chatID, messageThread
 	if err != nil {
 		return Thread{}, err
 	}
+	s.emitDeliveryMetrics(events)
 	return out, nil
 }
 

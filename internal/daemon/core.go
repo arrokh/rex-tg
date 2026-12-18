@@ -163,6 +163,7 @@ var _ rexClient = (*rex.Client)(nil)
 // daemon is the wiring. Fields marked "core" are touched only by the core
 // goroutine; the others are safe for concurrent use.
 type daemon struct {
+	dashboard      *dashboardService
 	lastHold       atomic.Pointer[telegram.Hold] // a long Telegram wait whose end note is due (hold.go)
 	holdMu         sync.Mutex                    // orders noteHold and checkHoldEnd
 	paneNames      rexPaneNameCache              // Rex session, tab, and terminal-title labels
@@ -427,6 +428,9 @@ func (d *daemon) run(parent context.Context) error {
 	d.spawn(func() { d.spoolLoop(ctx) })
 	d.spawn(func() { d.pollLoop(ctx) })
 	if d.miniAppServerOn() && len(d.miniSecret) > 0 {
+		if d.dashboard != nil {
+			d.spawn(func() { d.sampleDashboard(ctx) })
+		}
 		d.spawn(func() { d.serveMiniApp(ctx) })
 	}
 	if d.cfg.Display.Stream {

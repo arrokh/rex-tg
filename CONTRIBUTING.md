@@ -28,7 +28,7 @@ Go **1.27.3 or newer** is required for this project's checks; `.tool-versions` i
 | Daemon, Rex, or agent behavior | `mise exec -- go vet -tags e2e ./...` and `mise exec -- make e2e` |
 | Docs | Check links and anchors, compare commands with handlers, and render Mermaid diagrams in addition to `make check`. |
 
-`make check` runs gofmt verification, vet, staticcheck, and race tests. End-to-end tests create isolated Rex services and scratch sessions. Never point tests at your active Rex server, bot, config, or state folder. Check the actual exit code; a pipe to `tail` can hide failure. Repeat tests only when investigating a flaky test, not as a routine substitute for diagnosis.
+`make check` runs gofmt verification, vet, staticcheck, and race tests. On a busy Mac, use `GOMAXPROCS=4 GOFLAGS=-p=1 mise exec -- make check TEST_PARALLEL=1` to run packages and tests serially without reducing coverage. End-to-end tests create isolated Rex services and scratch sessions. Never point tests at your active Rex server, bot, config, or state folder. Check the actual exit code; a pipe to `tail` can hide failure. Repeat tests only when investigating a flaky test, not as a routine substitute for diagnosis.
 
 ## Safety rules for code and examples
 

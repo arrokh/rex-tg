@@ -1,0 +1,233 @@
+//go:build browser
+
+package miniapp
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"rex-tg/internal/metrics"
+)
+
+// This opt-in suite needs agent-browser and Chromium. It uses the real local
+// ticket, auth bootstrap, router and assets, but no Telegram or Rex service.
+func TestDashboardBrowser(t *testing.T) {
+	if _, err := exec.LookPath("agent-browser"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("dashboard.fixture.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report metrics.Report
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	offset := time.Now().UnixMilli() - report.Now
+	report.Now += offset
+	report.LastFlush = report.Now
+	report.From += offset
+	report.To += offset
+	report.Totals.LastOutage += offset
+	report.Totals.LastRecovery += offset
+	for i := range report.Series {
+		report.Series[i].Start += offset
+		report.Series[i].End += offset
+	}
+	var mode, reads, requests atomic.Int64
+	s := New(fakeToken, func() int64 { return 42 }, nil, nil).WithTailnetOnly(true).SetDashboard(func(context.Context, string, string) (metrics.Report, error) {
+		reads.Add(1)
+		r := report
+		switch mode.Load() {
+		case 1:
+			r.CoveredMS = 0
+			r.Totals = metrics.Counts{}
+			r.Series = nil
+		case 2:
+			r.LastFlush = r.Now - 3600000
+		case 3:
+			return metrics.Report{}, errors.New("synthetic-private-failure")
+		}
+		return r, nil
+	})
+	handler := s.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/dashboard/summary" {
+			requests.Add(1)
+		}
+		if r.URL.Path == "/test-clock.js" {
+			w.Header().Set("Content-Type", "text/javascript")
+			_, _ = w.Write([]byte(dashboardTestClock))
+			return
+		}
+		if r.URL.Path == "/dashboard" {
+			captured := httptest.NewRecorder()
+			handler.ServeHTTP(captured, r)
+			for k, v := range captured.Header() {
+				w.Header()[k] = v
+			}
+			w.WriteHeader(captured.Code)
+			body := bytes.Replace(captured.Body.Bytes(), []byte(`<script src="/dashboard.js"></script>`), []byte(`<script src="/test-clock.js"></script><script src="/dashboard.js"></script>`), 1)
+			_, _ = w.Write(body)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	artifacts := os.Getenv("DASHBOARD_ARTIFACTS")
+	if artifacts == "" {
+		artifacts = t.TempDir()
+	}
+	if err := os.MkdirAll(artifacts, 0700); err != nil {
+		t.Fatal(err)
+	}
+	session := "dashboard-" + rand.Text()
+	ab := func(input string, args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "agent-browser", append([]string{"--session", session, "--engine", "chrome"}, args...)...)
+		if input != "" {
+			cmd.Stdin = strings.NewReader(input)
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("agent-browser %s: %v\n%s", args[0], err, out)
+		}
+		return string(out)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "agent-browser", "--session", session, "close")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("owned browser cleanup: %v %s", err, out)
+		}
+	}()
+	response, err := http.Post(server.URL+"/api/local/dashboard/open", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var launch struct{ Ticket string }
+	if err := json.NewDecoder(response.Body).Decode(&launch); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if !isLocalToken(launch.Ticket) {
+		t.Fatal("invalid local ticket")
+	}
+	ab("", "open", server.URL+"/dashboard?local=1#rex-tg-local="+launch.Ticket)
+	ab("", "wait", "--fn", "document.querySelector('#attempts-value').textContent === '13'")
+	helper, err := os.ReadFile("dashboard.agent-test.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := ab("(async()=>{"+string(helper)+"\nreturn await window.dashboardAgentTest();})()", "eval", "--stdin")
+	t.Log("agent controls:", result)
+	checks, err := os.ReadFile("testdata/dashboard/checks.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log("browser invariants:", ab(string(checks), "eval", "--stdin"))
+	for _, view := range []struct{ name, width, height string }{{"desktop", "1280", "900"}, {"mobile", "390", "844"}} {
+		for _, theme := range []string{"light", "dark"} {
+			label := view.name + "-" + theme
+			ab("", "set", "viewport", view.width, view.height)
+			ab("", "open", server.URL+"/dashboard?local=1&theme="+theme)
+			ab("", "wait", "--fn", "document.querySelector('#attempts-value').textContent === '13'")
+			t.Log(label, ab(`if(document.documentElement.scrollWidth>innerWidth)throw Error("horizontal overflow");({width:innerWidth,theme:document.documentElement.dataset.theme})`, "eval", "--stdin"))
+			if view.name == "mobile" {
+				var button struct {
+					Width  float64 `json:"width"`
+					Height float64 `json:"height"`
+				}
+				if err := json.Unmarshal([]byte(ab(`(()=>{const r=document.querySelector("#refresh-button").getBoundingClientRect();return {width:r.width,height:r.height}})()`, "eval", "--stdin")), &button); err != nil {
+					t.Fatalf("%s refresh button size: %v", label, err)
+				}
+				if button.Width < 44 || button.Width > 96 || button.Height < 44 {
+					t.Fatalf("%s refresh button should stay compact with a 44px touch target, got %.1fx%.1f", label, button.Width, button.Height)
+				}
+			}
+			ab("", "screenshot", filepath.Join(artifacts, "dashboard-"+label+".png"), "--full")
+			audit := ab("", "a11y", "--json")
+			if err := os.WriteFile(filepath.Join(artifacts, "dashboard-a11y-"+label+".json"), []byte(audit), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Violations []json.RawMessage `json:"violations"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal([]byte(audit), &result); err != nil || !result.Success {
+				t.Fatal("unreadable accessibility result", err)
+			}
+			if len(result.Data.Violations) > 0 {
+				t.Fatalf("%s accessibility violations: %s", label, audit)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		mode int64
+		want string
+	}{{1, "No coverage"}, {2, "Data is stale"}} {
+		mode.Store(tc.mode)
+		ab("", "open", server.URL+"/dashboard?local=1")
+		ab("", "wait", "--fn", "document.querySelector('#health-label').textContent.includes("+strconvQuote(tc.want)+")")
+	}
+	mode.Store(3)
+	ab("", "open", server.URL+"/dashboard?local=1")
+	ab("", "wait", "--fn", "document.querySelector('#error-banner').textContent.includes('temporarily unavailable')")
+	ab(`if(document.body.textContent.includes("synthetic-private"))throw Error("raw error exposed");true`, "eval", "--stdin")
+	s.localMu.Lock()
+	s.localSessions = make(map[string]time.Time)
+	s.localMu.Unlock()
+	ab("", "open", server.URL+"/dashboard?local=1")
+	ab("", "wait", "--fn", "document.querySelector('#refresh-button').disabled && document.querySelector('#request-status').textContent.includes('expired')")
+	refused := requests.Load()
+	ab("window.__advance(180000)", "eval", "--stdin")
+	if requests.Load() != refused {
+		t.Fatal("expired session kept refreshing")
+	}
+	// Every successful data request really passed the authenticated callback.
+	if reads.Load() < 8 {
+		t.Fatalf("too few authenticated requests: %d", reads.Load())
+	}
+	t.Logf("authenticated reads=%d; artifacts=%s", reads.Load(), artifacts)
+}
+
+func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+const dashboardTestClock = `
+(function(){
+ const nativeTimeout=window.setTimeout.bind(window);
+ const nativeClear=window.clearTimeout.bind(window);
+ let now=Date.now(), next=100000, timers=new Map();
+ Date.now=()=>now;
+ window.setTimeout=(fn,delay,...args)=>{
+  if(delay<1000)return nativeTimeout(fn,delay,...args);
+  const id=next++;timers.set(id,{at:now+delay,fn:()=>fn(...args)});return id;
+ };
+ window.clearTimeout=id=>{if(!timers.delete(id))nativeClear(id)};
+ window.__advance=async ms=>{
+  now+=ms;
+  const due=[...timers.entries()].filter(([,t])=>t.at<=now);
+  for(const [id,t] of due){timers.delete(id);t.fn()}
+  await new Promise(r=>nativeTimeout(r,100));
+ };
+ const dark=new URLSearchParams(location.search).get("theme")==="dark";
+ window.matchMedia=()=>({matches:dark,addEventListener(){}});
+})();
+`
