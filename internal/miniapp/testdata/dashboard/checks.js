@@ -49,9 +49,14 @@
   var button = document.querySelector("#refresh-button");
   button.focus();
   ensure(document.activeElement === button, "refresh keyboard focus");
+  var refreshIcon = button.querySelector(".refresh-icon");
+  ensure(refreshIcon && refreshIcon.getAttribute("aria-hidden") === "true", "refresh icon is missing or not decorative");
+  refreshIcon.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+  await window.__advance(0);
+  ensure(count === 3 && max === 1, "clicking the refresh icon did not trigger one serialized refresh");
   window.dispatchEvent(new Event("pagehide"));
   await window.__advance(180000);
-  ensure(count === 2, "closed page refreshed");
+  ensure(count === 3, "closed page refreshed");
   window.dashboardFetch = original;
   return { refreshes: count, maxConcurrentRequests: max, hiddenPaused: true, pagehideStopped: true };
 })()

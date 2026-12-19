@@ -148,6 +148,19 @@ func TestDashboardBrowser(t *testing.T) {
 			ab("", "open", server.URL+"/dashboard?local=1&theme="+theme)
 			ab("", "wait", "--fn", "document.querySelector('#attempts-value').textContent === '13'")
 			t.Log(label, ab(`if(document.documentElement.scrollWidth>innerWidth)throw Error("horizontal overflow");({width:innerWidth,theme:document.documentElement.dataset.theme})`, "eval", "--stdin"))
+			var icon struct {
+				Present    bool    `json:"present"`
+				Decorative bool    `json:"decorative"`
+				Display    string  `json:"display"`
+				Width      float64 `json:"width"`
+				Height     float64 `json:"height"`
+			}
+			if err := json.Unmarshal([]byte(ab(`(()=>{const i=document.querySelector("#refresh-button svg.refresh-icon");const r=i&&i.getBoundingClientRect();return {present:!!i,decorative:i&&i.getAttribute("aria-hidden")==="true",display:i?getComputedStyle(i).display:"none",width:r?r.width:0,height:r?r.height:0}})()`, "eval", "--stdin")), &icon); err != nil {
+				t.Fatalf("%s refresh icon: %v", label, err)
+			}
+			if !icon.Present || !icon.Decorative || icon.Display == "none" || icon.Width <= 0 || icon.Height <= 0 {
+				t.Fatalf("%s refresh icon should be visible and decorative at every viewport, got %+v", label, icon)
+			}
 			if view.name == "mobile" {
 				var button struct {
 					Width  float64 `json:"width"`
@@ -156,7 +169,7 @@ func TestDashboardBrowser(t *testing.T) {
 				if err := json.Unmarshal([]byte(ab(`(()=>{const r=document.querySelector("#refresh-button").getBoundingClientRect();return {width:r.width,height:r.height}})()`, "eval", "--stdin")), &button); err != nil {
 					t.Fatalf("%s refresh button size: %v", label, err)
 				}
-				if button.Width < 44 || button.Width > 96 || button.Height < 44 {
+				if button.Width < 44 || button.Width > 96 || button.Height < 44 || button.Height > 48 {
 					t.Fatalf("%s refresh button should stay compact with a 44px touch target, got %.1fx%.1f", label, button.Width, button.Height)
 				}
 			}
