@@ -37,8 +37,9 @@ The visibility and refresh tests use a virtual browser clock and synthetic
 visibility/pagehide events. They exercise the production event handlers without
 waiting for real minute intervals. The suite also verifies expired-session
 refresh stops, generic 503 errors, keyboard focus, named agent controls,
-section-link targets and active-section updates on click and scroll, the compact
-refresh button's 44px minimum touch target, hatched partial/missing coverage,
+section-link targets and active-section updates on click and scroll, the
+refresh icon and label at desktop/mobile sizes, icon-initiated refresh, and
+the compact mobile button's 44px touch target, hatched partial/missing coverage,
 remote 429 markers and summaries, date-aware axis ticks, per-point details,
 the expandable text table, and no horizontal overflow.
 
