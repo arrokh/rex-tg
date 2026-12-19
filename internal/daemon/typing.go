@@ -259,6 +259,13 @@ func (d *daemon) joined(g inbound.Joined) {
 // pump starts the delivery of the oldest queued message of each topic that
 // has one and is not busy (flow 4).
 func (d *daemon) pump(now time.Time) {
+	// Nothing is typed while no owner is paired: input queued by an owner
+	// who has since been unpaired (rex-tg unpair, then a restart) must not
+	// deliver. The rows stay queued; once a new owner pairs, the FromID
+	// check below refuses the old owner's rows instead of typing them.
+	if d.ownerUser == 0 {
+		return
+	}
 	for tid := range d.dirty {
 		if d.busy[tid] || now.Before(d.nextPrep[tid]) {
 			continue
@@ -292,6 +299,10 @@ func (d *daemon) pump(now time.Time) {
 			continue
 		}
 		in := *pick
+		if in.FromID != d.ownerUser {
+			d.refuse(th, in, "the sender is no longer the paired owner")
+			continue
+		}
 		act, forced := d.actions[in.UpdateID]
 		if !forced {
 			act = inbound.ActText
@@ -470,6 +481,11 @@ func (d *daemon) onPrepared(e evPrepared) {
 		// The checks ran in a worker. Make sure nothing changed since, right
 		// before typing (design section 9.5).
 		switch {
+		case d.ownerUser == 0 || e.in.FromID != d.ownerUser:
+			// The checks ran in a worker; re-verify the sender is still
+			// the paired owner right before typing.
+			delete(d.busy, tid)
+			d.refuse(th, e.in, "the sender is no longer the paired owner")
 		case th.Status == store.ThreadClosed:
 			delete(d.busy, tid)
 			d.refuse(th, e.in, inbound.ReasonTopicNotLive)
