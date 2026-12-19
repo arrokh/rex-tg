@@ -131,6 +131,17 @@ func TestTurnActivityCountsStartsAndOutcomeDuration(t *testing.T) {
 	}
 }
 
+func TestTurnOutcomeWithoutObservedStartHasNoDurationSample(t *testing.T) {
+	var counts Counts
+	var outage int64
+	counts.observe(Event{Action: "turn_outcome", Runtime: "pi", Outcome: "final", DurationMS: -1}, 1_000, &outage)
+
+	pi := counts.Activity["pi"]
+	if pi.Started != 0 || pi.Outcomes["final"] != 1 || pi.TurnDurationMS != 0 || pi.TurnDurationSamples != 0 {
+		t.Fatalf("completion without a start produced a duration sample: %+v", pi)
+	}
+}
+
 func TestActivityCountsToolsAnswersProgressAndBoardDecisions(t *testing.T) {
 	var c Counts
 	var outage int64

@@ -25,6 +25,9 @@ func TestCommittedTurnActivityIsCountedOnceWithoutContent(t *testing.T) {
 	p.Final("SYNTHETIC_PRIVATE_FINAL")
 	e.waitText(thread, "SYNTHETIC_PRIVATE_FINAL")
 	e.stop()
+	e.start()
+	e.waitFor("restart from the saved transcript cursor", func() bool { return len(e.tg.Calls("getMe")) >= 2 })
+	e.stop()
 
 	st, err := metrics.OpenStorage(e.cfg.MetricsPath(), e.cfg.Dashboard.Timezone)
 	if err != nil {

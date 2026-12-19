@@ -149,6 +149,15 @@ func TestDashboardBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("browser invariants:", ab(string(checks), "eval", "--stdin"))
+	ab("", "press", "Tab")
+	ab(`if(document.activeElement!==document.querySelector(".section-nav a[href='#overview']"))throw Error("Tab did not focus Overview");true`, "eval", "--stdin")
+	ab("", "press", "Enter")
+	ab("", "wait", "--fn", "location.hash === '#overview'")
+	ab("", "focus", "#refresh-button")
+	ab(`if(document.activeElement.id!=="refresh-button")throw Error("Refresh could not receive keyboard focus");true`, "eval", "--stdin")
+	ab("", "press", "Space")
+	ab("", "wait", "--fn", "window.__dashboardTestFetchCount === 4")
+	ab(`(async()=>{const before=window.__dashboardTestFetchCount;window.dispatchEvent(new Event("pagehide"));await window.__advance(180000);if(window.__dashboardTestFetchCount!==before)throw Error("closed page refreshed");window.__restoreDashboardTestFetch();return true})()`, "eval", "--stdin")
 	for _, view := range []struct{ name, width, height string }{{"desktop", "1280", "900"}, {"mobile", "390", "844"}} {
 		for _, theme := range []string{"light", "dark"} {
 			label := view.name + "-" + theme

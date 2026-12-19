@@ -1,8 +1,10 @@
 (async function () {
   function ensure(ok, label) { if (!ok) throw Error(label); }
   var count = 0, active = 0, max = 0, original = window.dashboardFetch;
+  window.__dashboardTestFetchCount = 0;
+  window.__restoreDashboardTestFetch = function () { window.dashboardFetch = original; };
   window.dashboardFetch = function (query, signal) {
-    count++; active++; max = Math.max(max, active);
+    count++; window.__dashboardTestFetchCount = count; active++; max = Math.max(max, active);
     return original(query, signal).finally(function () { active--; });
   };
   await window.__advance(59999);
@@ -65,9 +67,5 @@
   refreshIcon.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
   await window.__advance(0);
   ensure(count === 3 && max === 1, "clicking the refresh icon did not trigger one serialized refresh");
-  window.dispatchEvent(new Event("pagehide"));
-  await window.__advance(180000);
-  ensure(count === 3, "closed page refreshed");
-  window.dashboardFetch = original;
-  return { refreshes: count, maxConcurrentRequests: max, hiddenPaused: true, pagehideStopped: true };
+  return { refreshes: count, maxConcurrentRequests: max, hiddenPaused: true };
 })()

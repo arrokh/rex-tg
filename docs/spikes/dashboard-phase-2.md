@@ -18,11 +18,11 @@ observation; it does not change dashboard health status or trigger an alert.
 | Mobile, 390×844 | [PNG](dashboard-phase-2/mobile-light.png) | [PNG](dashboard-phase-2/mobile-dark.png) |
 
 The same browser run checks the local one-time ticket and authenticated reads,
-keyboard-named controls, chart text alternative, theme/viewport overflow,
-refresh lifecycle, and zero accessibility violations. It invokes the
-`dashboard.agent-test.js` helper in the browser; running that helper file
-alone with Node does not execute its assertions. The suite closes its owned
-browser session after the test.
+real Tab/Enter navigation and Space activation, chart text alternative,
+theme/viewport overflow, refresh lifecycle, and zero accessibility violations.
+It invokes the `dashboard.agent-test.js` helper in the browser; running that
+helper file alone with Node does not execute its assertions. The suite closes
+its owned browser session after the test.
 
 ## Verification results
 
@@ -39,7 +39,27 @@ written with `DASHBOARD_ARTIFACTS` to retain the screenshots above.
 | `mise exec -- make e2e` | Pass |
 | `npm ci` in `internal/miniapp/third_party/ui-sdk` | Pass in a clean verification worktree: 4 packages, 0 vulnerabilities |
 | `npm run build` in `internal/miniapp/third_party/ui-sdk` | Pass |
-| `DASHBOARD_ARTIFACTS=<temporary-dir> mise exec -- go test -tags browser -run TestDashboardBrowser -v ./internal/miniapp` | Pass: 14 authenticated reads; desktop/mobile, light/dark; agent assertions; no axe violations |
+| `DASHBOARD_ARTIFACTS=<temporary-dir> mise exec -- go test -tags browser -run TestDashboardBrowser -v ./internal/miniapp` | Pass: 15 authenticated reads; desktop/mobile, light/dark; agent assertions; real keyboard input; no axe violations |
+
+## Follow-up acceptance tests
+
+| Command | Result |
+|---|---|
+| `mise exec -- go test ./internal/metrics/ -run 'TestIncidentTimelineSurvivesRestartAcrossRepeatedDSTHourAndLockedReplay|TestTrafficAnomalyRemainsStableAfterStorageRestartAndReplay|TestTurnOutcomeWithoutObservedStartHasNoDurationSample' -v` | Pass |
+| `mise exec -- go test ./internal/daemon/ -run 'TestBatchFailureReplaysTrackerOnceAndRestoresSnapshot|TestCommittedTurnActivityIsCountedOnceWithoutContent|TestLockedDashboardMetricsDoNotBlockFakeDeliveryOrRestart|TestLateFinalDoesNotReplaceInterruptedOutcome|TestCompletionWithoutObservedStartHasNoDurationSample' -v` | Pass |
+| `mise exec -- go test -tags browser -run TestDashboardBrowser -v ./internal/miniapp` | Pass: keyboard navigation and activation, pagehide behavior, 15 authenticated reads |
+
+The storage recovery fixture spans local midnight and the repeated fall-back
+hour. It holds a SQLite write lock through the recovery write, retries after
+unlock, reopens the database, and verifies one incident with 15 minutes on the
+first local day and 2.5 hours on the 25-hour day. A separate fake-daemon test
+holds the metrics database lock during one reply, releases it, restarts, and
+checks that delivery remains exactly once and the authenticated dashboard
+opens again. Turn tests verify that a failed transcript batch contributes
+activity only after retry, a saved-cursor restart does not duplicate it, a late
+final does not replace `interrupted`, and a completion without an observed
+start has no duration sample. A persisted 14-bucket anomaly fixture keeps the
+same state and start boundary after storage reopen and idempotent replay.
 
 Proposed anomaly thresholds and incident grouping boundaries remain display
 defaults, not approved alert rules. Anomaly alerting stays disabled until the
