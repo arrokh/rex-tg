@@ -57,6 +57,14 @@ func TestDashboardBrowser(t *testing.T) {
 			r.Series = nil
 		case 2:
 			r.LastFlush = r.Now - 3600000
+			r.Anomaly = metrics.AnomalyStatus{State: "normal", PollMS: r.PollMS, ValidSamples: 24, RequiredSamples: 12}
+			filtered := r.Incidents[:0]
+			for _, incident := range r.Incidents {
+				if incident.Category != "traffic_anomaly" {
+					filtered = append(filtered, incident)
+				}
+			}
+			r.Incidents = filtered
 		case 3:
 			return metrics.Report{}, errors.New("synthetic-private-failure")
 		}
@@ -141,6 +149,15 @@ func TestDashboardBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("browser invariants:", ab(string(checks), "eval", "--stdin"))
+	ab("", "press", "Tab")
+	ab(`if(document.activeElement!==document.querySelector(".section-nav a[href='#overview']"))throw Error("Tab did not focus Overview");true`, "eval", "--stdin")
+	ab("", "press", "Enter")
+	ab("", "wait", "--fn", "location.hash === '#overview'")
+	ab("", "focus", "#refresh-button")
+	ab(`if(document.activeElement.id!=="refresh-button")throw Error("Refresh could not receive keyboard focus");true`, "eval", "--stdin")
+	ab("", "press", "Space")
+	ab("", "wait", "--fn", "window.__dashboardTestFetchCount === 4")
+	ab(`(async()=>{const before=window.__dashboardTestFetchCount;window.dispatchEvent(new Event("pagehide"));await window.__advance(180000);if(window.__dashboardTestFetchCount!==before)throw Error("closed page refreshed");window.__restoreDashboardTestFetch();return true})()`, "eval", "--stdin")
 	for _, view := range []struct{ name, width, height string }{{"desktop", "1280", "900"}, {"mobile", "390", "844"}} {
 		for _, theme := range []string{"light", "dark"} {
 			label := view.name + "-" + theme
@@ -171,6 +188,38 @@ func TestDashboardBrowser(t *testing.T) {
 				}
 				if button.Width < 44 || button.Width > 96 || button.Height < 44 || button.Height > 48 {
 					t.Fatalf("%s refresh button should stay compact with a 44px touch target, got %.1fx%.1f", label, button.Width, button.Height)
+				}
+				ab(`document.querySelector(".section-nav a[href='#incidents']").click();true`, "eval", "--stdin")
+				ab("", "wait", "--fn", "location.hash === '#incidents'")
+				var incident struct {
+					Category       string  `json:"category"`
+					Status         string  `json:"status"`
+					When           string  `json:"when"`
+					Duration       string  `json:"duration"`
+					Details        string  `json:"details"`
+					Display        string  `json:"display"`
+					Visibility     string  `json:"visibility"`
+					Width          float64 `json:"width"`
+					Height         float64 `json:"height"`
+					Top            float64 `json:"top"`
+					Bottom         float64 `json:"bottom"`
+					ViewportHeight float64 `json:"viewport_height"`
+					ScrollWidth    float64 `json:"scroll_width"`
+					ClientWidth    float64 `json:"client_width"`
+					CurrentSection string  `json:"current_section"`
+				}
+				inspection := `(()=>{const item=[...document.querySelectorAll(".incident-item")].find(x=>x.querySelector("h3")?.textContent==="Network outage");if(!item)throw Error("network incident missing");item.scrollIntoView({block:"center"});const details=item.querySelector(".incident-details"),r=item.getBoundingClientRect(),style=getComputedStyle(details);return {category:item.querySelector("h3").textContent,status:item.querySelector(".incident-status").textContent,when:item.querySelector(".incident-when").textContent,duration:item.querySelector(".incident-duration").textContent,details:details.textContent,display:style.display,visibility:style.visibility,width:r.width,height:r.height,top:r.top,bottom:r.bottom,viewport_height:innerHeight,scroll_width:item.scrollWidth,client_width:item.clientWidth,current_section:document.querySelector(".section-nav a[href='#incidents']").getAttribute("aria-current")}})()`
+				if err := json.Unmarshal([]byte(ab(inspection, "eval", "--stdin")), &incident); err != nil {
+					t.Fatalf("%s mobile incident inspection: %v", label, err)
+				}
+				if incident.Category != "Network outage" || incident.Status != "Resolved" || !strings.Contains(incident.When, "ended") || !strings.Contains(incident.Duration, "9h") || incident.Details != "A normal response confirmed recovery." {
+					t.Fatalf("%s mobile incident content is incomplete: %+v", label, incident)
+				}
+				if incident.Display == "none" || incident.Visibility != "visible" || incident.Width <= 0 || incident.Height <= 0 || incident.Top < 0 || incident.Bottom > incident.ViewportHeight || incident.ScrollWidth > incident.ClientWidth || incident.CurrentSection != "location" {
+					t.Fatalf("%s incident cannot be inspected without hover or clipping: %+v", label, incident)
+				}
+				if theme == "light" {
+					ab("", "screenshot", filepath.Join(artifacts, "dashboard-mobile-incident-light.png"))
 				}
 			}
 			ab("", "screenshot", filepath.Join(artifacts, "dashboard-"+label+".png"), "--full")

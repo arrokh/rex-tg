@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"rex-tg/internal/agents"
+	"rex-tg/internal/metrics"
 )
 
 // turnDiagnostics holds only low-cardinality counters and durations. It is
@@ -120,6 +121,27 @@ func diagnosticOutcome(e agents.Event) string {
 }
 
 // toolKindIndex maps parser tool kinds into a fixed, bounded set of buckets.
+func diagnosticToolKind(kind agents.ToolKind) string {
+	switch kind {
+	case agents.ToolRead:
+		return "read"
+	case agents.ToolEdit:
+		return "edit"
+	case agents.ToolShell:
+		return "shell"
+	case agents.ToolSearch:
+		return "search"
+	case agents.ToolWeb:
+		return "web"
+	case agents.ToolSubagent:
+		return "subagent"
+	case agents.ToolPlan:
+		return "plan"
+	default:
+		return "other"
+	}
+}
+
 func toolKindIndex(kind agents.ToolKind) int {
 	switch kind {
 	case agents.ToolRead:
@@ -138,6 +160,46 @@ func toolKindIndex(kind agents.ToolKind) int {
 		return 6
 	default:
 		return 7
+	}
+}
+
+func (m *turnDiagnostics) completeMetric(outcome string, at time.Time, events *[]metrics.Event) bool {
+	if !m.complete(outcome, at) {
+		return false
+	}
+	stageActivityMetric(events, metrics.Event{Action: "turn_outcome", Runtime: diagnosticRuntime(m.runtime), Outcome: outcome, DurationMS: turnDurationMS(*m)})
+	return true
+}
+
+func turnDurationMS(m turnDiagnostics) int64 {
+	if m.started.IsZero() || m.ended.IsZero() || m.ended.Before(m.started) {
+		return -1
+	}
+	return m.ended.Sub(m.started).Milliseconds()
+}
+
+func stageActivityMetric(events *[]metrics.Event, event metrics.Event) {
+	if events != nil {
+		*events = append(*events, event)
+	}
+}
+
+func (d *daemon) stageOrObserveActivity(events *[]metrics.Event, event metrics.Event) {
+	if events != nil {
+		stageActivityMetric(events, event)
+		return
+	}
+	if d.dashboard != nil {
+		d.dashboard.Observe(event)
+	}
+}
+
+func (d *daemon) recordCommittedActivity(events []metrics.Event) {
+	if d.dashboard == nil {
+		return
+	}
+	for _, event := range events {
+		d.dashboard.Observe(event)
 	}
 }
 

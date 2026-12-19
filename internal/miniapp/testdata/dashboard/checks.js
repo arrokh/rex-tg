@@ -1,8 +1,10 @@
 (async function () {
   function ensure(ok, label) { if (!ok) throw Error(label); }
   var count = 0, active = 0, max = 0, original = window.dashboardFetch;
+  window.__dashboardTestFetchCount = 0;
+  window.__restoreDashboardTestFetch = function () { window.dashboardFetch = original; };
   window.dashboardFetch = function (query, signal) {
-    count++; active++; max = Math.max(max, active);
+    count++; window.__dashboardTestFetchCount = count; active++; max = Math.max(max, active);
     return original(query, signal).finally(function () { active--; });
   };
   await window.__advance(59999);
@@ -20,17 +22,17 @@
   ensure(!location.hash, "one-use ticket remained in URL");
   ensure(document.querySelector("#series-table-body"), "chart lacks text table");
   var navigation = Array.from(document.querySelectorAll(".section-nav a"));
-  ensure(navigation.map(function (link) { return link.textContent.trim(); }).join(",") === "Overview,Traffic,Delivery,Rate limits,Network,Data quality", "dashboard section navigation changed");
+  ensure(navigation.map(function (link) { return link.textContent.trim(); }).join(",") === "Overview,Traffic,Activity & efficiency,Incidents,Delivery,Rate limits,Network,Data quality", "dashboard section navigation changed");
   ensure(navigation.every(function (link) { return document.querySelector(link.getAttribute("href")); }), "a dashboard link has no target");
   ensure(navigation.filter(function (link) { return link.getAttribute("aria-current") === "location"; }).length === 1 && navigation[0].getAttribute("aria-current") === "location", "overview is not the initial current section");
   navigation[1].click();
   ensure(location.hash === "#traffic", "traffic navigation did not follow its link");
   ensure(navigation[1].getAttribute("aria-current") === "location", "current dashboard section is not announced in the navigation");
   var sectionNav = document.querySelector(".section-nav");
-  var delivery = document.querySelector("#delivery");
-  window.scrollTo(0, delivery.getBoundingClientRect().top + window.scrollY - sectionNav.getBoundingClientRect().bottom - 20);
+  var activity = document.querySelector("#activity");
+  window.scrollTo(0, activity.getBoundingClientRect().top + window.scrollY - sectionNav.getBoundingClientRect().bottom - 20);
   window.dispatchEvent(new Event("scroll"));
-  ensure(navigation[2].getAttribute("aria-current") === "location", "navigation did not follow manual scrolling");
+  ensure(navigation[2].getAttribute("aria-current") === "location", "navigation did not follow manual scrolling to activity");
   var details = document.querySelector("#series-data");
   ensure(details && !details.open && /7 intervals/.test(details.querySelector("summary").textContent), "chart data disclosure label or default changed");
   var chart = document.querySelector("#traffic-chart svg");
@@ -46,6 +48,17 @@
   details.open = true;
   ensure(document.querySelectorAll("#series-table-body tr").length === 7, "chart data disclosure hides the text alternative");
   details.open = false;
+  ensure(document.querySelector("#active-turns").textContent === "2", "current active turns are not shown separately");
+  ensure(document.querySelector("#efficiency-requests").textContent === "5 (10 / 2)", "requests per turn does not show its matched numerator and denominator");
+  ensure(document.querySelector("#efficiency-progress").textContent === "20% (2 / 10)", "progress overhead does not show its matched numerator and denominator");
+  ensure(document.querySelector("#efficiency-board-edits").textContent === "1", "board edit attempts are missing");
+  ensure(/Queued answers 1 across 2 visible parts; queued does not mean delivered/.test(document.querySelector("#activity-list").textContent), "turn activity confuses queued answers with delivery");
+  var anomalyItem = Array.from(document.querySelectorAll(".incident-item")).find(function (item) { return /Actual 28/.test(item.textContent); });
+  ensure(anomalyItem && anomalyItem.dataset.status === "observed" && anomalyItem.querySelector(".incident-status").textContent === "Observation", "proposed anomaly was presented as an active alert");
+  ensure(document.querySelector("#incident-count").textContent === "7 / 7", "incident timeline does not show the unfiltered count");
+  ensure(/two consecutive comparable buckets|two consecutive/i.test(document.querySelector("#anomaly-status").textContent), "anomaly status does not explain its local threshold");
+  ensure(document.querySelector("#anomaly-status").dataset.tone === "neutral", "proposed anomaly criteria were styled as an alert");
+  ensure(!/anomaly/i.test(document.querySelector("#health-label").textContent), "anomaly criteria changed the health alert state");
   var button = document.querySelector("#refresh-button");
   button.focus();
   ensure(document.activeElement === button, "refresh keyboard focus");
@@ -54,9 +67,5 @@
   refreshIcon.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
   await window.__advance(0);
   ensure(count === 3 && max === 1, "clicking the refresh icon did not trigger one serialized refresh");
-  window.dispatchEvent(new Event("pagehide"));
-  await window.__advance(180000);
-  ensure(count === 3, "closed page refreshed");
-  window.dashboardFetch = original;
-  return { refreshes: count, maxConcurrentRequests: max, hiddenPaused: true, pagehideStopped: true };
+  return { refreshes: count, maxConcurrentRequests: max, hiddenPaused: true };
 })()

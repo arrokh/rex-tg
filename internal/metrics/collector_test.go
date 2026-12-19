@@ -49,6 +49,40 @@ func TestTrafficAndDelivery(t *testing.T) {
 	}
 }
 
+func TestCollectorCollectsContentFreeIncidentTransitions(t *testing.T) {
+	c := &Collector{}
+	a := accumulator{start: 1_000}
+	feed := func(at int64, event Event) {
+		c.consumeObservation(&a, observation{at: at, event: event})
+	}
+	feed(1_000, Event{Action: "outcome", Outcome: "timeout", Failure: "timeout"})
+	feed(2_000, Event{Action: "outcome", Outcome: "connection", Failure: "connection"})
+	feed(2_500, Event{Action: "switch", Route: "proxy"}) // a route change is not recovery
+	feed(3_000, Event{Action: "outcome", Outcome: "api_error", Failure: "api_error", Response: true})
+	feed(4_000, Event{Action: "outcome", Outcome: "api_error", Failure: "api_error", Response: true, Limit: true, RetryMS: 60_000, Method: "sendMessage"})
+	feed(5_000, Event{Action: "chat_hold", State: "opened", Method: "sendMessage", SinceMS: 4_000, UntilMS: 100_000})
+	feed(6_000, Event{Action: "delivery", State: "unknown", PreviousState: "pending"})
+	feed(7_000, Event{Action: "delivery", State: "sent", PreviousState: "unknown"})
+
+	want := []IncidentEvent{
+		{AtMS: 1_000, SinceMS: 1_000, Category: "network", State: "opened", Count: 1},
+		{AtMS: 3_000, SinceMS: 1_000, UntilMS: 3_000, Category: "network", State: "resolved", Count: 1},
+		{AtMS: 4_000, Category: "telegram_429", State: "observed", Method: "sendMessage", Count: 1},
+		{AtMS: 4_000, SinceMS: 4_000, UntilMS: 64_000, Category: "method_cooldown", State: "observed", Method: "sendMessage", Count: 1},
+		{AtMS: 5_000, SinceMS: 4_000, UntilMS: 100_000, Category: "chat_hold", State: "opened", Method: "sendMessage", Count: 1},
+		{AtMS: 6_000, Category: "delivery_unknown", State: "opened", Count: 1},
+		{AtMS: 7_000, Category: "delivery_unknown", State: "resolved", Count: 1},
+	}
+	if len(a.incidentEvents) != len(want) {
+		t.Fatalf("incident events = %+v, want %+v", a.incidentEvents, want)
+	}
+	for i := range want {
+		if a.incidentEvents[i] != want[i] {
+			t.Fatalf("incident event %d = %+v, want %+v", i, a.incidentEvents[i], want[i])
+		}
+	}
+}
+
 func TestDashboardRange(t *testing.T) {
 	zone, err := time.LoadLocation("America/New_York")
 	if err != nil {
@@ -82,5 +116,46 @@ func TestDropRatherThanWait(t *testing.T) {
 	c.Observe(Event{Action: "attempt"})
 	if c.dropped.Load() != 1 {
 		t.Fatal("saturated queue must drop")
+	}
+}
+
+func TestTurnActivityCountsStartsAndOutcomeDuration(t *testing.T) {
+	var c Counts
+	var outage int64
+	c.observe(Event{Action: "turn_started", Runtime: "pi"}, 1_000, &outage)
+	c.observe(Event{Action: "turn_outcome", Runtime: "pi", Outcome: "final", DurationMS: 1_500}, 2_500, &outage)
+
+	pi := c.Activity["pi"]
+	if pi.Started != 1 || pi.Outcomes["final"] != 1 || pi.TurnDurationMS != 1_500 || pi.TurnDurationSamples != 1 || pi.TurnDurations[1] != 1 {
+		t.Fatalf("unexpected turn activity: %+v", pi)
+	}
+}
+
+func TestTurnOutcomeWithoutObservedStartHasNoDurationSample(t *testing.T) {
+	var counts Counts
+	var outage int64
+	counts.observe(Event{Action: "turn_outcome", Runtime: "pi", Outcome: "final", DurationMS: -1}, 1_000, &outage)
+
+	pi := counts.Activity["pi"]
+	if pi.Started != 0 || pi.Outcomes["final"] != 1 || pi.TurnDurationMS != 0 || pi.TurnDurationSamples != 0 {
+		t.Fatalf("completion without a start produced a duration sample: %+v", pi)
+	}
+}
+
+func TestActivityCountsToolsAnswersProgressAndBoardDecisions(t *testing.T) {
+	var c Counts
+	var outage int64
+	c.observe(Event{Action: "tool_call", Runtime: "pi", Method: "shell"}, 1_000, &outage)
+	c.observe(Event{Action: "tool_result", Runtime: "pi", Method: "shell", Outcome: "ok", DurationMS: 120}, 1_100, &outage)
+	c.observe(Event{Action: "answer_queued", Runtime: "pi", Count: 1, Parts: 2}, 1_200, &outage)
+	c.observe(Event{Action: "progress", Runtime: "pi", Method: "show"}, 1_300, &outage)
+	c.observe(Event{Action: "board", State: "updated", Count: 3}, 1_400, &outage)
+
+	pi := c.Activity["pi"]
+	if pi.ToolCalls["shell"] != 1 || pi.ToolResults["ok"] != 1 || pi.ToolDurationMS != 120 || pi.ToolDurationSamples != 1 || pi.ToolDurations[0] != 1 {
+		t.Fatalf("unexpected tool activity: %+v", pi)
+	}
+	if pi.VisibleAnswers != 1 || pi.VisibleParts != 2 || pi.Progress["show"] != 1 || c.Board["updated"] != 3 {
+		t.Fatalf("unexpected output activity: %+v, board=%v", pi, c.Board)
 	}
 }

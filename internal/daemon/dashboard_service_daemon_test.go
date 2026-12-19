@@ -1,9 +1,12 @@
 package daemon_test
 
 import (
+	"database/sql"
 	"os"
 	"testing"
 	"time"
+
+	"rex-tg/internal/metrics"
 )
 
 // Exercise the real HTTP path with fake Telegram. A report is a local read,
@@ -48,4 +51,63 @@ func TestDashboardUnavailableDoesNotBlockReply(t *testing.T) {
 	p.Final("single synthetic reply")
 	e.waitText(thread, "single synthetic reply")
 	e.never("duplicate reply", 100*time.Millisecond, func() bool { return e.countText(thread, "single synthetic reply") > 1 })
+}
+
+func TestLockedDashboardMetricsDoNotBlockFakeDeliveryOrRestart(t *testing.T) {
+	addr := freeAddr(t)
+	e := newEnv(t)
+	e.seedOwner()
+	e.cfg.MiniApp.URL = "https://mac.example.ts.net:8443"
+	e.cfg.MiniApp.Listen = addr
+	e.cfg.Dashboard.Timezone = "UTC"
+	st, err := metrics.OpenStorage(e.cfg.MetricsPath(), e.cfg.Dashboard.Timezone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p := e.newPi("pi-locked-dashboard-metrics")
+	p.User("startup")
+	p.Final("ready")
+
+	locker, err := sql.Open("sqlite", e.cfg.MetricsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locker.Close()
+	locker.SetMaxOpenConns(1)
+	tx, err := locker.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`INSERT INTO metrics_metadata(key,value) VALUES('delivery-lock-test','1')`); err != nil {
+		t.Fatal(err)
+	}
+
+	e.start()
+	e.hookPi(p, "startup")
+	thread := e.openTopic()
+	e.say(thread, "synthetic request while metrics are locked")
+	e.waitFor("fake request delivery while metrics are locked", func() bool { return len(e.pastes()) == 1 })
+	p.User("synthetic request while metrics are locked")
+	p.Final("single reply while metrics are locked")
+	e.waitText(thread, "single reply while metrics are locked")
+	if got := e.countText(thread, "single reply while metrics are locked"); got != 1 {
+		t.Fatalf("reply while metrics were locked was delivered %d times, want 1", got)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	e.stop()
+	e.start()
+	e.waitFor("daemon restart with released metrics database", func() bool { return len(e.tg.Calls("getMe")) >= 2 })
+	if got := e.countText(thread, "single reply while metrics are locked"); got != 1 {
+		t.Fatalf("restart changed fake delivery count to %d, want 1", got)
+	}
+	if code, body := miniGet(t, e, addr, "/api/dashboard/summary?range=24h", ownerID); code != 200 || body["schema"] != float64(3) {
+		t.Fatalf("dashboard did not recover after metrics lock: status=%d body=%v", code, body)
+	}
 }

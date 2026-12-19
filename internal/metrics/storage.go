@@ -21,12 +21,14 @@ import (
 )
 
 const (
-	storageSchemaVersion = 1
-	metricsBusyTimeoutMS = 250
-	maxStorageRows       = 20000
-	bucketMaxMS          = int64(5 * time.Minute / time.Millisecond)
-	detailRetention      = 30 * 24 * time.Hour
-	dailyRetention       = 365 * 24 * time.Hour
+	storageSchemaVersion      = 3
+	metricsBusyTimeoutMS      = 250
+	maxStorageRows            = 20000
+	maxIncidentEvents         = 20000
+	maxIncidentEventsPerBatch = 64
+	bucketMaxMS               = int64(5 * time.Minute / time.Millisecond)
+	detailRetention           = 30 * 24 * time.Hour
+	dailyRetention            = 365 * 24 * time.Hour
 )
 
 var (
@@ -75,6 +77,22 @@ CREATE TABLE metrics_daily (
   CHECK(day_end_ms > day_start_ms)
 ) STRICT;
 CREATE INDEX metrics_daily_overlap ON metrics_daily(day_start_ms, day_end_ms);
+CREATE TABLE metrics_incident_event (
+  batch_key TEXT NOT NULL,
+  ordinal INTEGER NOT NULL CHECK(ordinal >= 0 AND ordinal < 64),
+  at_ms INTEGER NOT NULL,
+  since_ms INTEGER NOT NULL CHECK(since_ms >= 0),
+  until_ms INTEGER NOT NULL CHECK(until_ms >= 0),
+  category TEXT NOT NULL CHECK(category IN ('network','telegram_429','method_cooldown','chat_hold','delivery_unknown','other')),
+  state TEXT NOT NULL CHECK(state IN ('opened','extended','resolved','observed','other')),
+  method TEXT NOT NULL CHECK(length(method) <= 64),
+  count INTEGER NOT NULL CHECK(count > 0),
+  version TEXT NOT NULL,
+  poll_ms INTEGER NOT NULL CHECK(poll_ms >= 0),
+  zone TEXT NOT NULL,
+  PRIMARY KEY(batch_key, ordinal)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX metrics_incident_time ON metrics_incident_event(at_ms, category, state);
 `
 
 // Storage is an independently versioned, private SQLite database for bounded
@@ -203,6 +221,28 @@ func (s *Storage) Write(ctx context.Context, b Batch) error {
 	if err := addDaily(ctx, tx, b, dayStart, dayEnd, countsJSON); err != nil {
 		return fmt.Errorf("metrics: update daily rollup: %w", err)
 	}
+	for ordinal, event := range b.IncidentEvents {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO metrics_incident_event(
+			batch_key,ordinal,at_ms,since_ms,until_ms,category,state,method,count,version,poll_ms,zone)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, b.Key, ordinal, event.AtMS, event.SinceMS, event.UntilMS, event.Category, event.State, event.Method, event.Count, b.Version, b.PollMS, b.Zone); err != nil {
+			return fmt.Errorf("metrics: store incident event: %w", err)
+		}
+	}
+	if len(b.IncidentEvents) > 0 {
+		var incidentCount int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM metrics_incident_event`).Scan(&incidentCount); err != nil {
+			return fmt.Errorf("metrics: count incident events: %w", err)
+		}
+		if incidentCount > maxIncidentEvents {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM metrics_incident_event
+				WHERE (batch_key,ordinal) NOT IN (
+					SELECT batch_key,ordinal FROM metrics_incident_event
+					ORDER BY at_ms DESC,batch_key DESC,ordinal DESC LIMIT ?)
+				`, maxIncidentEvents); err != nil {
+				return fmt.Errorf("metrics: bound incident events: %w", err)
+			}
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("metrics: commit batch: %w", err)
 	}
@@ -212,6 +252,34 @@ func (s *Storage) Write(ctx context.Context, b Batch) error {
 // Read returns overlapping records at exactly one resolution. Detail reads do
 // not include rollups; daily reads return only full reporting-day rollups.
 // Results preserve version, poll configuration, and timezone attribution.
+func (s *Storage) ReadIncidentEvents(ctx context.Context, from, to time.Time) ([]IncidentEvent, error) {
+	if from.IsZero() || to.IsZero() || !to.After(from) {
+		return nil, ErrRange
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT at_ms,since_ms,until_ms,category,state,method,count
+		FROM metrics_incident_event WHERE at_ms >= ? AND at_ms < ?
+		ORDER BY at_ms,batch_key,ordinal LIMIT ?`, from.UnixMilli(), to.UnixMilli(), maxIncidentEvents+1)
+	if err != nil {
+		return nil, fmt.Errorf("metrics: read incident events: %w", err)
+	}
+	defer rows.Close()
+	out := make([]IncidentEvent, 0)
+	for rows.Next() {
+		var event IncidentEvent
+		if err := rows.Scan(&event.AtMS, &event.SinceMS, &event.UntilMS, &event.Category, &event.State, &event.Method, &event.Count); err != nil {
+			return nil, fmt.Errorf("metrics: scan incident event: %w", err)
+		}
+		if len(out) == maxIncidentEvents {
+			return nil, ErrRange
+		}
+		out = append(out, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("metrics: read incident events: %w", err)
+	}
+	return out, nil
+}
+
 func (s *Storage) Read(ctx context.Context, from, to time.Time, daily bool) ([]Batch, error) {
 	if from.IsZero() || to.IsZero() || !to.After(from) {
 		return nil, ErrRange
@@ -263,8 +331,8 @@ func (s *Storage) Read(ctx context.Context, from, to time.Time, daily bool) ([]B
 	return out, nil
 }
 
-// Maintenance prunes detail older than 30 days, daily rollups older than 365
-// days, and the corresponding idempotency receipts in one bounded transaction.
+// Maintenance prunes detail older than 30 days, daily rollups and incident
+// events older than 365 days, and the corresponding idempotency receipts in one bounded transaction.
 // Daily rollups are maintained transactionally by Write, so rerunning this
 // method cannot double-count a batch.
 func (s *Storage) Maintenance(ctx context.Context, now time.Time) error {
@@ -286,6 +354,9 @@ func (s *Storage) Maintenance(ctx context.Context, now time.Time) error {
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM metrics_batch_key WHERE day_end_ms <= ?`, dailyCutoff); err != nil {
 		return fmt.Errorf("metrics: prune batch keys: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM metrics_incident_event WHERE at_ms <= ?`, dailyCutoff); err != nil {
+		return fmt.Errorf("metrics: prune incident events: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("metrics: commit maintenance: %w", err)
@@ -311,6 +382,15 @@ func (c *Counts) Add(other Counts) {
 	c.Outages = addCounter(c.Outages, other.Outages)
 	c.Recoveries = addCounter(c.Recoveries, other.Recoveries)
 	c.LatencyMS = addCounter(c.LatencyMS, other.LatencyMS)
+	c.ActivityCoveredMS = addCounter(c.ActivityCoveredMS, other.ActivityCoveredMS)
+	c.Matched.CoveredMS = addCounter(c.Matched.CoveredMS, other.Matched.CoveredMS)
+	c.Matched.NonPollAttempts = addCounter(c.Matched.NonPollAttempts, other.Matched.NonPollAttempts)
+	c.Matched.CompletedTurns = addCounter(c.Matched.CompletedTurns, other.Matched.CompletedTurns)
+	c.Matched.ProgressAttempts = addCounter(c.Matched.ProgressAttempts, other.Matched.ProgressAttempts)
+	c.Matched.Polls = addCounter(c.Matched.Polls, other.Matched.Polls)
+	c.Matched.PollOnlyCoveredMS = addCounter(c.Matched.PollOnlyCoveredMS, other.Matched.PollOnlyCoveredMS)
+	c.Matched.ActiveCoveredMS = addCounter(c.Matched.ActiveCoveredMS, other.Matched.ActiveCoveredMS)
+	c.Matched.BoardEditAttempts = addCounter(c.Matched.BoardEditAttempts, other.Matched.BoardEditAttempts)
 	for i := range c.Latency {
 		c.Latency[i] = addCounter(c.Latency[i], other.Latency[i])
 	}
@@ -334,6 +414,36 @@ func (c *Counts) Add(other Counts) {
 	addCountMap(&c.FallbackSources, other.FallbackSources)
 	addCountMap(&c.LimitSources, other.LimitSources)
 	addCountMap(&c.Delivery, other.Delivery)
+	addRuntimeActivity(&c.Activity, other.Activity)
+	addCountMap(&c.Board, other.Board)
+}
+
+func addRuntimeActivity(dst *map[string]RuntimeActivity, src map[string]RuntimeActivity) {
+	if len(src) == 0 {
+		return
+	}
+	if *dst == nil {
+		*dst = make(map[string]RuntimeActivity, len(src))
+	}
+	for runtime, value := range src {
+		current := (*dst)[runtime]
+		current.Started = addCounter(current.Started, value.Started)
+		current.TurnDurationMS = addCounter(current.TurnDurationMS, value.TurnDurationMS)
+		current.TurnDurationSamples = addCounter(current.TurnDurationSamples, value.TurnDurationSamples)
+		current.VisibleAnswers = addCounter(current.VisibleAnswers, value.VisibleAnswers)
+		current.VisibleParts = addCounter(current.VisibleParts, value.VisibleParts)
+		current.ToolDurationMS = addCounter(current.ToolDurationMS, value.ToolDurationMS)
+		current.ToolDurationSamples = addCounter(current.ToolDurationSamples, value.ToolDurationSamples)
+		for i := range current.TurnDurations {
+			current.TurnDurations[i] = addCounter(current.TurnDurations[i], value.TurnDurations[i])
+			current.ToolDurations[i] = addCounter(current.ToolDurations[i], value.ToolDurations[i])
+		}
+		addCountMap(&current.Outcomes, value.Outcomes)
+		addCountMap(&current.Progress, value.Progress)
+		addCountMap(&current.ToolCalls, value.ToolCalls)
+		addCountMap(&current.ToolResults, value.ToolResults)
+		(*dst)[runtime] = current
+	}
 }
 
 func addCounter(a, b int64) int64 {
@@ -371,9 +481,10 @@ func (s *Storage) normalizeBatch(b Batch) (Batch, string, *time.Location, error)
 	if b.PollMS < 0 || b.PollMS > int64((24*time.Hour)/time.Millisecond) {
 		return Batch{}, "", nil, errors.New("metrics: invalid poll timeout")
 	}
-	if b.Start <= 0 || b.End <= b.Start || b.End-b.Start > bucketMaxMS || b.CoveredMS < 0 || b.CoveredMS > b.End-b.Start {
+	if b.Start <= 0 || b.End <= b.Start || b.End-b.Start > bucketMaxMS || b.CoveredMS < 0 || b.CoveredMS > b.End-b.Start || b.Counts.ActivityCoveredMS < 0 || b.Counts.ActivityCoveredMS > b.End-b.Start {
 		return Batch{}, "", nil, ErrRange
 	}
+	b.Counts.Matched = MatchedCounts{}
 	if b.Zone == "" {
 		b.Zone = s.zone.String()
 	}
@@ -385,11 +496,38 @@ func (s *Storage) normalizeBatch(b Batch) (Batch, string, *time.Location, error)
 	if err != nil {
 		return Batch{}, "", nil, err
 	}
+	b.Counts.Matched = matchedCounts(b.Counts, b.CoveredMS, b.End-b.Start)
+	b.IncidentEvents, err = normalizeIncidentEvents(b.IncidentEvents, b.Start, b.End)
+	if err != nil {
+		return Batch{}, "", nil, err
+	}
 	raw, err := json.Marshal(b.Counts)
 	if err != nil {
 		return Batch{}, "", nil, fmt.Errorf("metrics: encode counts: %w", err)
 	}
 	return b, string(raw), loc, nil
+}
+
+func normalizeIncidentEvents(events []IncidentEvent, start, end int64) ([]IncidentEvent, error) {
+	if len(events) > maxIncidentEventsPerBatch {
+		return nil, errors.New("metrics: too many incident events in batch")
+	}
+	out := make([]IncidentEvent, len(events))
+	for i, event := range events {
+		if event.AtMS < start || event.AtMS >= end || event.SinceMS < 0 || event.UntilMS < 0 || event.Count <= 0 || event.Count > maxStorageRows {
+			return nil, ErrRange
+		}
+		event.Category = normalizeEnum(event.Category, "network", "telegram_429", "method_cooldown", "chat_hold", "delivery_unknown", "other")
+		event.State = normalizeEnum(event.State, "opened", "extended", "resolved", "observed", "other")
+		if event.Method != "" && !allowedMethod(event.Method) {
+			event.Method = "other"
+		}
+		if len(event.Method) > 64 {
+			event.Method = "other"
+		}
+		out[i] = event
+	}
+	return out, nil
 }
 
 func validBatchKey(key string) bool {
@@ -407,7 +545,9 @@ func validBatchKey(key string) bool {
 func normalizeCounts(c Counts) (Counts, error) {
 	for _, n := range []int64{
 		c.Attempts, c.Polls, c.Responses, c.Initial, c.Retries, c.Fallback, c.Refused, c.Switches,
-		c.Limits, c.MaxRetryMS, c.LatencyMS, c.Outages, c.Recoveries, c.LastOutage,
+		c.Limits, c.MaxRetryMS, c.LatencyMS, c.ActivityCoveredMS, c.Outages, c.Recoveries, c.LastOutage,
+		c.Matched.CoveredMS, c.Matched.NonPollAttempts, c.Matched.CompletedTurns, c.Matched.ProgressAttempts,
+		c.Matched.Polls, c.Matched.PollOnlyCoveredMS, c.Matched.ActiveCoveredMS, c.Matched.BoardEditAttempts,
 		c.LastRecovery, c.CooldownUntil,
 	} {
 		if n < 0 {
@@ -419,7 +559,16 @@ func normalizeCounts(c Counts) (Counts, error) {
 			return Counts{}, errors.New("metrics: negative latency count")
 		}
 	}
+	if c.Matched.CoveredMS > c.ActivityCoveredMS || c.Matched.PollOnlyCoveredMS > c.Matched.CoveredMS || c.Matched.ActiveCoveredMS > c.Matched.CoveredMS {
+		return Counts{}, errors.New("metrics: invalid matched coverage components")
+	}
 	var err error
+	if c.Activity, err = normalizeRuntimeActivity(c.Activity); err != nil {
+		return Counts{}, err
+	}
+	if c.Board, err = normalizeEnumMap("board decisions", c.Board, "updated", "unchanged", "obsolete", "suppressed", "failed", "other"); err != nil {
+		return Counts{}, err
+	}
 	if c.Outcomes, err = normalizeEnumMap("outcomes", c.Outcomes, "success", "api_error", "dns", "timeout", "connection", "network", "cancelled", "unknown", "other"); err != nil {
 		return Counts{}, err
 	}
@@ -445,6 +594,69 @@ func normalizeCounts(c Counts) (Counts, error) {
 		return Counts{}, err
 	}
 	return c, nil
+}
+
+func normalizeRuntimeActivity(values map[string]RuntimeActivity) (map[string]RuntimeActivity, error) {
+	if len(values) > 4096 {
+		return nil, errors.New("metrics: too many activity runtimes")
+	}
+	if values == nil {
+		return nil, nil
+	}
+	out := make(map[string]RuntimeActivity, min(len(values), 4))
+	for key, value := range values {
+		for _, n := range []int64{value.Started, value.TurnDurationMS, value.TurnDurationSamples, value.VisibleAnswers, value.VisibleParts, value.ToolDurationMS, value.ToolDurationSamples} {
+			if n < 0 {
+				return nil, errors.New("metrics: negative activity count")
+			}
+		}
+		for _, n := range value.TurnDurations {
+			if n < 0 {
+				return nil, errors.New("metrics: negative activity duration count")
+			}
+		}
+		for _, n := range value.ToolDurations {
+			if n < 0 {
+				return nil, errors.New("metrics: negative tool duration count")
+			}
+		}
+		var err error
+		if value.Outcomes, err = normalizeEnumMap("activity outcomes", value.Outcomes, "final", "error", "interrupted", "other"); err != nil {
+			return nil, err
+		}
+		if value.Progress, err = normalizeEnumMap("progress actions", value.Progress, "show", "normalize", "finish", "remove", "other"); err != nil {
+			return nil, err
+		}
+		if value.ToolCalls, err = normalizeEnumMap("tool calls", value.ToolCalls, "read", "edit", "shell", "search", "web", "subagent", "plan", "other"); err != nil {
+			return nil, err
+		}
+		if value.ToolResults, err = normalizeToolResults(value.ToolResults); err != nil {
+			return nil, err
+		}
+		runtime := normalizeRuntime(key)
+		current := out[runtime]
+		current.Started = addCounter(current.Started, value.Started)
+		current.TurnDurationMS = addCounter(current.TurnDurationMS, value.TurnDurationMS)
+		current.TurnDurationSamples = addCounter(current.TurnDurationSamples, value.TurnDurationSamples)
+		current.VisibleAnswers = addCounter(current.VisibleAnswers, value.VisibleAnswers)
+		current.VisibleParts = addCounter(current.VisibleParts, value.VisibleParts)
+		current.ToolDurationMS = addCounter(current.ToolDurationMS, value.ToolDurationMS)
+		current.ToolDurationSamples = addCounter(current.ToolDurationSamples, value.ToolDurationSamples)
+		for i := range current.TurnDurations {
+			current.TurnDurations[i] = addCounter(current.TurnDurations[i], value.TurnDurations[i])
+			current.ToolDurations[i] = addCounter(current.ToolDurations[i], value.ToolDurations[i])
+		}
+		addCountMap(&current.Outcomes, value.Outcomes)
+		addCountMap(&current.Progress, value.Progress)
+		addCountMap(&current.ToolCalls, value.ToolCalls)
+		addCountMap(&current.ToolResults, value.ToolResults)
+		out[runtime] = current
+	}
+	return out, nil
+}
+
+func normalizeToolResults(values map[string]int64) (map[string]int64, error) {
+	return normalizeEnumMap("tool results", values, "ok", "failed", "other")
 }
 
 func normalizeEnumMap(name string, values map[string]int64, allowed ...string) (map[string]int64, error) {
@@ -573,12 +785,13 @@ func reportingDay(startMS int64, loc *time.Location) (int64, int64) {
 
 func batchHash(b Batch, countsJSON string) ([32]byte, error) {
 	payload := struct {
-		Version, Zone string
-		PollMS        int64
-		Start, End    int64
-		CoveredMS     int64
-		Counts        json.RawMessage
-	}{b.Version, b.Zone, b.PollMS, b.Start, b.End, b.CoveredMS, json.RawMessage(countsJSON)}
+		Version, Zone  string
+		PollMS         int64
+		Start, End     int64
+		CoveredMS      int64
+		Counts         json.RawMessage
+		IncidentEvents []IncidentEvent
+	}{b.Version, b.Zone, b.PollMS, b.Start, b.End, b.CoveredMS, json.RawMessage(countsJSON), b.IncidentEvents}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return [32]byte{}, err
@@ -661,6 +874,52 @@ func migrateStorage(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("metrics: database schema %d is newer than supported schema %d", version, storageSchemaVersion)
 	}
 	if version == storageSchemaVersion {
+		return nil
+	}
+	if version == 1 {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("metrics: begin schema migration: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 2`); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("metrics: upgrade schema version: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("metrics: commit schema migration: %w", err)
+		}
+		version = 2
+	}
+	if version == 2 {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("metrics: begin incident migration: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE metrics_incident_event (
+			batch_key TEXT NOT NULL,
+			ordinal INTEGER NOT NULL CHECK(ordinal >= 0 AND ordinal < 64),
+			at_ms INTEGER NOT NULL,
+			since_ms INTEGER NOT NULL CHECK(since_ms >= 0),
+			until_ms INTEGER NOT NULL CHECK(until_ms >= 0),
+			category TEXT NOT NULL CHECK(category IN ('network','telegram_429','method_cooldown','chat_hold','delivery_unknown','other')),
+			state TEXT NOT NULL CHECK(state IN ('opened','extended','resolved','observed','other')),
+			method TEXT NOT NULL CHECK(length(method) <= 64),
+			count INTEGER NOT NULL CHECK(count > 0),
+			version TEXT NOT NULL,
+			poll_ms INTEGER NOT NULL CHECK(poll_ms >= 0),
+			zone TEXT NOT NULL,
+			PRIMARY KEY(batch_key, ordinal)
+		) STRICT, WITHOUT ROWID; CREATE INDEX metrics_incident_time ON metrics_incident_event(at_ms, category, state);`); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("metrics: create incident event schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, storageSchemaVersion)); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("metrics: set incident schema version: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("metrics: commit incident migration: %w", err)
+		}
 		return nil
 	}
 	var existing int

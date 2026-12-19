@@ -301,9 +301,13 @@ func recompute(ctx context.Context, tx *sql.Tx, outboxID int64, now time.Time, e
 			if sentMS >= createdAt {
 				latencyMS = sentMS - createdAt
 			}
-			appendDeliveryEvent(events, metrics.Event{Action: "delivery", State: state, LatencyMS: latencyMS})
+			appendDeliveryEvent(events, metrics.Event{Action: "delivery", State: state, PreviousState: previous, LatencyMS: latencyMS})
 		case OutboxFailed, OutboxUnknown:
-			appendDeliveryEvent(events, metrics.Event{Action: "delivery", State: state, LatencyMS: -1})
+			appendDeliveryEvent(events, metrics.Event{Action: "delivery", State: state, PreviousState: previous, LatencyMS: -1})
+		case OutboxPending:
+			if previous == OutboxUnknown {
+				appendDeliveryEvent(events, metrics.Event{Action: "delivery_resolution", State: "resent", PreviousState: previous})
+			}
 		}
 	}
 	return nil

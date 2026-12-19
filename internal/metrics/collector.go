@@ -16,6 +16,7 @@ type Sink interface {
 	Zone() *time.Location
 	Write(context.Context, Batch) error
 	Read(context.Context, time.Time, time.Time, bool) ([]Batch, error)
+	ReadIncidentEvents(context.Context, time.Time, time.Time) ([]IncidentEvent, error)
 	Maintenance(context.Context, time.Time) error
 	Close() error
 }
@@ -76,8 +77,98 @@ func inc(m *map[string]int64, key string) {
 	(*m)[key]++
 }
 
+func addMetricCount(m *map[string]int64, key string, count int64) {
+	if count <= 0 {
+		return
+	}
+	if *m == nil {
+		*m = make(map[string]int64)
+	}
+	(*m)[key] = addCounter((*m)[key], count)
+}
+
+func (c *Counts) updateActivity(runtime string, update func(*RuntimeActivity)) {
+	if c.Activity == nil {
+		c.Activity = make(map[string]RuntimeActivity)
+	}
+	runtime = normalizeRuntime(runtime)
+	activity := c.Activity[runtime]
+	update(&activity)
+	c.Activity[runtime] = activity
+}
+
+func eventCount(count int64) int64 {
+	if count <= 0 {
+		return 1
+	}
+	return count
+}
+
+func normalizeRuntime(runtime string) string {
+	switch runtime {
+	case "pi", "claude", "codex", "other":
+		return runtime
+	default:
+		return "other"
+	}
+}
+
+func normalizeEnum(value string, allowed ...string) string {
+	for _, candidate := range allowed {
+		if value == candidate {
+			return value
+		}
+	}
+	return "other"
+}
+
+func durationBucket(durationMS int64) int {
+	edges := [...]int64{1000, 2000, 5000, 10000, 30000, 60000, 300000}
+	return sort.Search(len(edges), func(i int) bool { return durationMS <= edges[i] })
+}
+
 func (c *Counts) observe(e Event, at int64, outage *int64) {
 	switch e.Action {
+	case "turn_started":
+		c.updateActivity(e.Runtime, func(activity *RuntimeActivity) {
+			activity.Started = addCounter(activity.Started, 1)
+		})
+	case "turn_outcome":
+		c.updateActivity(e.Runtime, func(activity *RuntimeActivity) {
+			addMetricCount(&activity.Outcomes, normalizeEnum(e.Outcome, "final", "error", "interrupted", "other"), 1)
+			if e.DurationMS >= 0 {
+				bucket := durationBucket(e.DurationMS)
+				activity.TurnDurationMS = addCounter(activity.TurnDurationMS, e.DurationMS)
+				activity.TurnDurationSamples = addCounter(activity.TurnDurationSamples, 1)
+				activity.TurnDurations[bucket] = addCounter(activity.TurnDurations[bucket], 1)
+			}
+		})
+	case "tool_call":
+		c.updateActivity(e.Runtime, func(activity *RuntimeActivity) {
+			addMetricCount(&activity.ToolCalls, normalizeEnum(e.Method, "read", "edit", "shell", "search", "web", "subagent", "plan", "other"), eventCount(e.Count))
+		})
+	case "tool_result":
+		c.updateActivity(e.Runtime, func(activity *RuntimeActivity) {
+			outcome := normalizeEnum(e.Outcome, "ok", "failed", "other")
+			addMetricCount(&activity.ToolResults, outcome, eventCount(e.Count))
+			if e.DurationMS >= 0 {
+				bucket := durationBucket(e.DurationMS)
+				activity.ToolDurationMS = addCounter(activity.ToolDurationMS, e.DurationMS)
+				activity.ToolDurationSamples = addCounter(activity.ToolDurationSamples, 1)
+				activity.ToolDurations[bucket] = addCounter(activity.ToolDurations[bucket], 1)
+			}
+		})
+	case "answer_queued":
+		c.updateActivity(e.Runtime, func(activity *RuntimeActivity) {
+			activity.VisibleAnswers = addCounter(activity.VisibleAnswers, eventCount(e.Count))
+			activity.VisibleParts = addCounter(activity.VisibleParts, max(0, e.Parts))
+		})
+	case "progress":
+		c.updateActivity(e.Runtime, func(activity *RuntimeActivity) {
+			addMetricCount(&activity.Progress, normalizeEnum(e.Method, "show", "normalize", "finish", "remove", "other"), eventCount(e.Count))
+		})
+	case "board":
+		addMetricCount(&c.Board, normalizeEnum(e.State, "updated", "unchanged", "obsolete", "suppressed", "failed", "other"), eventCount(e.Count))
 	case "attempt":
 		c.Attempts++
 		if e.Method == "getUpdates" {
@@ -155,10 +246,48 @@ const interval = 5 * time.Minute
 // Persist at UTC five-minute boundaries. A short initial segment establishes
 // a watermark and avoids a full interval of cold start.
 type accumulator struct {
-	start  int64
-	counts Counts
-	outage int64
-	drops  int64
+	start          int64
+	counts         Counts
+	outage         int64
+	drops          int64
+	incidentEvents []IncidentEvent
+}
+
+func (c *Collector) appendIncident(a *accumulator, event IncidentEvent) {
+	if len(a.incidentEvents) >= maxIncidentEventsPerBatch {
+		c.dropped.Add(1)
+		return
+	}
+	a.incidentEvents = append(a.incidentEvents, event)
+}
+
+func (c *Collector) consumeObservation(a *accumulator, o observation) {
+	if o.at < a.start {
+		c.dropped.Add(1)
+		return
+	}
+	previousOutage := a.outage
+	a.counts.observe(o.event, o.at, &a.outage)
+	if previousOutage == 0 && a.outage != 0 {
+		c.appendIncident(a, IncidentEvent{AtMS: o.at, SinceMS: a.outage, Category: "network", State: "opened", Count: 1})
+	} else if previousOutage != 0 && a.outage == 0 {
+		c.appendIncident(a, IncidentEvent{AtMS: o.at, SinceMS: previousOutage, UntilMS: o.at, Category: "network", State: "resolved", Count: 1})
+	}
+	switch {
+	case o.event.Action == "outcome" && o.event.Limit:
+		c.appendIncident(a, IncidentEvent{AtMS: o.at, Category: "telegram_429", State: "observed", Method: o.event.Method, Count: 1})
+		if o.event.RetryMS > 0 && o.event.RetryMS <= int64((365*24*time.Hour)/time.Millisecond) {
+			c.appendIncident(a, IncidentEvent{AtMS: o.at, SinceMS: o.at, UntilMS: o.at + o.event.RetryMS, Category: "method_cooldown", State: "observed", Method: o.event.Method, Count: 1})
+		}
+	case o.event.Action == "chat_hold":
+		state := normalizeEnum(o.event.State, "opened", "extended", "resolved")
+		c.appendIncident(a, IncidentEvent{AtMS: o.at, SinceMS: o.event.SinceMS, UntilMS: o.event.UntilMS, Category: "chat_hold", State: state, Method: o.event.Method, Count: 1})
+	case o.event.Action == "delivery" && o.event.State == "unknown" && o.event.PreviousState != "unknown":
+		c.appendIncident(a, IncidentEvent{AtMS: o.at, Category: "delivery_unknown", State: "opened", Count: eventCount(o.event.Count)})
+	case (o.event.Action == "delivery" && o.event.PreviousState == "unknown" && (o.event.State == "sent" || o.event.State == "failed")) || (o.event.Action == "delivery_resolution" && o.event.PreviousState == "unknown"):
+		c.appendIncident(a, IncidentEvent{AtMS: o.at, Category: "delivery_unknown", State: "resolved", Count: eventCount(o.event.Count)})
+	}
+	c.outage.Store(a.outage)
 }
 
 func (c *Collector) flush(db Sink, a *accumulator, end int64) {
@@ -172,7 +301,9 @@ func (c *Collector) flush(db Sink, a *accumulator, end int64) {
 	}
 	var key [16]byte
 	rand.Read(key[:])
-	b := Batch{Key: hex.EncodeToString(key[:]), Start: a.start, End: end, CoveredMS: covered, Version: c.version, PollMS: c.pollMS, Zone: db.Zone().String(), Counts: a.counts}
+	counts := a.counts
+	counts.ActivityCoveredMS = covered
+	b := Batch{Key: hex.EncodeToString(key[:]), Start: a.start, End: end, CoveredMS: covered, Version: c.version, PollMS: c.pollMS, Zone: db.Zone().String(), Counts: counts, IncidentEvents: append([]IncidentEvent(nil), a.incidentEvents...)}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	err := db.Write(ctx, b)
 	cancel()
@@ -184,6 +315,7 @@ func (c *Collector) flush(db Sink, a *accumulator, end int64) {
 	}
 	a.start = end
 	a.counts = Counts{}
+	a.incidentEvents = nil
 	a.drops = dropped
 }
 
@@ -232,12 +364,7 @@ func (c *Collector) run(open func() (Sink, error)) {
 	}
 	consume := func(o observation) {
 		advance(o.at)
-		if o.at < a.start {
-			c.dropped.Add(1)
-			return
-		}
-		a.counts.observe(o.event, o.at, &a.outage)
-		c.outage.Store(a.outage)
+		c.consumeObservation(&a, o)
 	}
 	for {
 		select {
@@ -256,6 +383,8 @@ func (c *Collector) run(open func() (Sink, error)) {
 					b.CoveredMS = 0
 				}
 				b.Counts.Add(a.counts)
+				b.Counts.ActivityCoveredMS = b.CoveredMS
+				b.IncidentEvents = append([]IncidentEvent(nil), a.incidentEvents...)
 				c.preview.Store(b)
 			}
 			if !now.Before(maintenance) {
@@ -284,19 +413,45 @@ func (c *Collector) run(open func() (Sink, error)) {
 func (c *Collector) restoreOutage(db Sink, now time.Time) (int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	rows, err := db.Read(ctx, now.Add(-dailyRetention), now.Add(time.Millisecond), true)
-	if err != nil {
-		return 0, err
-	}
+	end := now.Add(time.Millisecond)
 	var began, recovered int64
-	for _, b := range rows {
-		began = max(began, b.Counts.LastOutage)
-		recovered = max(recovered, b.Counts.LastRecovery)
+	for _, span := range []struct {
+		from  time.Time
+		daily bool
+	}{{now.Add(-dailyRetention), true}, {now.Add(-detailRetention), false}} {
+		rows, err := db.Read(ctx, span.from, end, span.daily)
+		if err != nil {
+			return 0, err
+		}
+		for _, b := range rows {
+			began = max(began, b.Counts.LastOutage)
+			recovered = max(recovered, b.Counts.LastRecovery)
+		}
+	}
+	events, eventErr := db.ReadIncidentEvents(ctx, now.Add(-dailyRetention), end)
+	for _, event := range events {
+		if event.Category != "network" {
+			continue
+		}
+		switch event.State {
+		case "opened":
+			start := event.SinceMS
+			if start == 0 {
+				start = event.AtMS
+			}
+			began = max(began, start)
+		case "resolved":
+			end := event.UntilMS
+			if end == 0 {
+				end = event.AtMS
+			}
+			recovered = max(recovered, end)
+		}
 	}
 	if began > recovered {
-		return began, nil
+		return began, eventErr
 	}
-	return 0, nil
+	return 0, eventErr
 }
 
 var errUnavailable = errors.New("metrics unavailable")

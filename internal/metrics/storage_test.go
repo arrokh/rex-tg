@@ -210,12 +210,12 @@ func TestStorageDailyRollupKeepsVersionAndPollSplits(t *testing.T) {
 	first := Batch{
 		Key: storageKey("outgoing"), Version: "v1.0.0", Zone: "UTC", PollMS: 30000,
 		Start: start.UnixMilli(), End: start.Add(2 * time.Minute).UnixMilli(), CoveredMS: 2 * 60 * 1000,
-		Counts: Counts{Attempts: 2},
+		Counts: Counts{Attempts: 2, ActivityCoveredMS: 2 * 60 * 1000, Activity: map[string]RuntimeActivity{"pi": {Started: 1, Outcomes: map[string]int64{"final": 1}}}, Board: map[string]int64{"updated": 3}},
 	}
 	second := Batch{
 		Key: storageKey("incoming"), Version: "v1.1.0", Zone: "UTC", PollMS: 45000,
 		Start: start.Add(2 * time.Minute).UnixMilli(), End: start.Add(5 * time.Minute).UnixMilli(), CoveredMS: 3 * 60 * 1000,
-		Counts: Counts{Attempts: 3},
+		Counts: Counts{Attempts: 3, ActivityCoveredMS: 3 * 60 * 1000, Activity: map[string]RuntimeActivity{"codex": {Started: 2, Outcomes: map[string]int64{"interrupted": 1}}}, Board: map[string]int64{"suppressed": 4}},
 	}
 	for _, batch := range []Batch{first, second} {
 		if err := s.Write(context.Background(), batch); err != nil {
@@ -229,10 +229,10 @@ func TestStorageDailyRollupKeepsVersionAndPollSplits(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("version/config rollups = %+v", rows)
 	}
-	if rows[0].Version != first.Version || rows[0].PollMS != first.PollMS || rows[0].Counts.Attempts != 2 || rows[0].CoveredMS != first.CoveredMS {
+	if rows[0].Version != first.Version || rows[0].PollMS != first.PollMS || rows[0].Counts.Attempts != 2 || rows[0].CoveredMS != first.CoveredMS || rows[0].Counts.ActivityCoveredMS != first.Counts.ActivityCoveredMS || rows[0].Counts.Activity["pi"].Outcomes["final"] != 1 || rows[0].Counts.Board["updated"] != 3 {
 		t.Errorf("outgoing rollup = %+v", rows[0])
 	}
-	if rows[1].Version != second.Version || rows[1].PollMS != second.PollMS || rows[1].Counts.Attempts != 3 || rows[1].CoveredMS != second.CoveredMS {
+	if rows[1].Version != second.Version || rows[1].PollMS != second.PollMS || rows[1].Counts.Attempts != 3 || rows[1].CoveredMS != second.CoveredMS || rows[1].Counts.ActivityCoveredMS != second.Counts.ActivityCoveredMS || rows[1].Counts.Activity["codex"].Outcomes["interrupted"] != 1 || rows[1].Counts.Board["suppressed"] != 4 {
 		t.Errorf("incoming rollup = %+v", rows[1])
 	}
 }
@@ -339,6 +339,7 @@ func TestStorageMaintenanceRetention(t *testing.T) {
 	}
 	for i, tc := range cases {
 		b := storageBatch(tc.key, tc.at, Counts{Attempts: int64(i + 1)})
+		b.IncidentEvents = []IncidentEvent{{AtMS: b.Start + 1, Category: "telegram_429", State: "observed", Method: "sendMessage", Count: 1}}
 		if err := s.Write(context.Background(), b); err != nil {
 			t.Fatal(err)
 		}
@@ -365,8 +366,13 @@ func TestStorageMaintenanceRetention(t *testing.T) {
 	if len(daily) != 3 {
 		t.Fatalf("retained daily rows = %d: %+v", len(daily), daily)
 	}
+	incidentRows, err := s.ReadIncidentEvents(context.Background(), from, to)
+	if err != nil || len(incidentRows) != 2 {
+		t.Fatalf("retained incident events = %+v, %v", incidentRows, err)
+	}
 	// The receipt survives detail pruning, so a replay cannot inflate a rollup.
 	mid := storageBatch("detail-pruned", now.Add(-200*24*time.Hour), Counts{Attempts: 3})
+	mid.IncidentEvents = []IncidentEvent{{AtMS: mid.Start + 1, Category: "telegram_429", State: "observed", Method: "sendMessage", Count: 1}}
 	if err := s.Write(context.Background(), mid); err != nil {
 		t.Fatalf("replay after detail pruning: %v", err)
 	}
@@ -429,7 +435,7 @@ func TestStorageBoundsDimensionsAndRejectsNewerSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`PRAGMA user_version = 2`); err != nil {
+	if _, err := db.Exec(`PRAGMA user_version = 4`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -437,6 +443,124 @@ func TestStorageBoundsDimensionsAndRejectsNewerSchema(t *testing.T) {
 	}
 	if _, err := OpenStorage(path, "UTC"); err == nil || !strings.Contains(err.Error(), "newer") {
 		t.Fatalf("newer schema error = %v", err)
+	}
+}
+
+func TestStorageMigratesVersionOneWithoutLosingHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "metrics.db")
+	s, err := OpenStorage(path, "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := storageBatch("v1-history", time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC), Counts{Attempts: 7, Polls: 2})
+	if err := s.Write(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE metrics_incident_event`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	migrated, err := OpenStorage(path, "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	var version int
+	if err := migrated.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 3 {
+		t.Fatalf("schema version = %d, want 3", version)
+	}
+	rows, err := migrated.Read(context.Background(), time.UnixMilli(b.Start), time.UnixMilli(b.End), false)
+	if err != nil || len(rows) != 1 || rows[0].Counts.Attempts != 7 || rows[0].Counts.Polls != 2 || len(rows[0].Counts.Activity) != 0 {
+		t.Fatalf("migrated history = %+v, %v", rows, err)
+	}
+}
+
+func TestStorageMigratesVersionTwoWithoutLosingHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "metrics.db")
+	s, err := OpenStorage(path, "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := storageBatch("v2-history", time.Date(2025, 2, 2, 0, 0, 0, 0, time.UTC), Counts{Attempts: 9, Polls: 3})
+	if err := s.Write(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE metrics_incident_event`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	migrated, err := OpenStorage(path, "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	var version int
+	if err := migrated.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 3 {
+		t.Fatalf("schema version = %d, %v", version, err)
+	}
+	rows, err := migrated.Read(context.Background(), time.UnixMilli(b.Start), time.UnixMilli(b.End), false)
+	if err != nil || len(rows) != 1 || rows[0].Counts.Attempts != 9 || rows[0].Counts.Polls != 3 {
+		t.Fatalf("migrated history = %+v, %v", rows, err)
+	}
+}
+
+func TestStoragePersistsBoundedIncidentEventsIdempotently(t *testing.T) {
+	s := openTestStorage(t, "UTC")
+	start := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	b := storageBatch("incident-events", start, Counts{Attempts: 1})
+	b.IncidentEvents = []IncidentEvent{
+		{AtMS: b.Start + 1_000, Category: "network", State: "opened", Count: 1},
+		{AtMS: b.Start + 2_000, Category: "method_cooldown", State: "observed", Method: "sendMessage", UntilMS: b.Start + 5_000, Count: 1},
+	}
+	if err := s.Write(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Write(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.ReadIncidentEvents(context.Background(), start, start.Add(5*time.Minute))
+	if err != nil || len(events) != 2 || events[0].Category != "network" || events[1].Method != "sendMessage" {
+		t.Fatalf("incident events = %+v, %v", events, err)
+	}
+
+	private := storageBatch("incident-private-label", start.Add(5*time.Minute), Counts{})
+	private.IncidentEvents = []IncidentEvent{{AtMS: private.Start + 1, Category: "PRIVATE_CATEGORY", State: "PRIVATE_STATE", Method: "PRIVATE_METHOD", Count: 1}}
+	if err := s.Write(context.Background(), private); err != nil {
+		t.Fatal(err)
+	}
+	clean, err := s.ReadIncidentEvents(context.Background(), start.Add(5*time.Minute), start.Add(10*time.Minute))
+	if err != nil || len(clean) != 1 || clean[0].Category != "other" || clean[0].State != "other" || clean[0].Method != "other" {
+		t.Fatalf("unbounded incident labels = %+v, %v", clean, err)
 	}
 }
 

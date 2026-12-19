@@ -77,5 +77,6 @@ func (d *daemon) dashboardReport(ctx context.Context, period, day string) (metri
 	if h, ok := d.tg.CurrentHold(); ok {
 		r.HoldUntil = h.Until.UnixMilli()
 	}
+	metrics.ReconcileSnapshotIncidents(&r)
 	return r, nil
 }

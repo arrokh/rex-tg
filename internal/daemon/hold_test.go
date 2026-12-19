@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"rex-tg/internal/config"
+	"rex-tg/internal/metrics"
 	"rex-tg/internal/sender"
 	"rex-tg/internal/store"
 	"rex-tg/internal/telegram"
@@ -28,6 +29,8 @@ func TestHoldOutlivesARestartAndEndsWithANote(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	var mu sync.Mutex
+	sink := &boardMetricsSink{}
+	var collectors []*metrics.Collector
 	now := time.Date(2026, 11, 14, 17, 23, 0, 0, time.Local)
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 
@@ -38,8 +41,10 @@ func TestHoldOutlivesARestartAndEndsWithANote(t *testing.T) {
 		tg := srv.Client(telegram.WithClock(clock))
 		snd := sender.New(st, tg, sender.Options{Now: clock})
 		go func() { _ = snd.Run(ctx) }()
+		collector := metrics.Start("hold-test", time.Minute, func() (metrics.Sink, error) { return sink, nil })
+		collectors = append(collectors, collector)
 		d := &daemon{st: st, ctx: ctx, tg: tg, snd: snd, cfg: config.Default(t.TempDir()), now: clock, ownerChat: chat,
-			log: slog.New(slog.NewTextHandler(io.Discard, nil)), timing: Timing{}.withDefaults()}
+			log: slog.New(slog.NewTextHandler(io.Discard, nil)), timing: Timing{}.withDefaults(), dashboard: &dashboardService{Collector: collector}}
 		tg.OnHold(d.noteHold)
 		d.restoreHold(ctx)
 		return d
@@ -89,5 +94,30 @@ func TestHoldOutlivesARestartAndEndsWithANote(t *testing.T) {
 	}
 	if _, ok, _ := st.Get(d.ctx, holdKey); ok {
 		t.Fatal("the hold is still kept after its end")
+	}
+	for _, collector := range collectors {
+		collector.Close()
+	}
+	sink.mu.Lock()
+	var holdEvents []metrics.IncidentEvent
+	for _, batch := range sink.batches {
+		for _, event := range batch.IncidentEvents {
+			if event.Category == "chat_hold" {
+				holdEvents = append(holdEvents, event)
+			}
+		}
+	}
+	sink.mu.Unlock()
+	opened, resolved := 0, 0
+	for _, event := range holdEvents {
+		if event.State == "opened" {
+			opened++
+		}
+		if event.State == "resolved" {
+			resolved++
+		}
+	}
+	if opened < 1 || resolved != 1 {
+		t.Fatalf("hold lifecycle metrics = %+v", holdEvents)
 	}
 }

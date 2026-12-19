@@ -11,6 +11,7 @@ import (
 	"rex-tg/internal/agents"
 	"rex-tg/internal/format"
 	"rex-tg/internal/inbound"
+	"rex-tg/internal/metrics"
 	"rex-tg/internal/registry"
 	"rex-tg/internal/sender"
 	"rex-tg/internal/store"
@@ -401,12 +402,13 @@ func (d *daemon) wouldSplitIntoMessages(md string) bool {
 // work carries out the tracker's actions: progress changes go to the sender
 // at once; posts come back as outbox items for the caller to commit.
 func (d *daemon) work(th store.Thread, acts []turn.Action) []store.OutboxItem {
-	return d.workWithDiagnostics(th, acts, d.turnDiagnosticsForThread(th.ID, th.CurrentConversationID))
+	return d.workWithDiagnostics(th, acts, d.turnDiagnosticsForThread(th.ID, th.CurrentConversationID), nil)
 }
 
 // workWithDiagnostics also counts requested output in a caller-owned candidate
-// when the transcript batch has not committed yet.
-func (d *daemon) workWithDiagnostics(th store.Thread, acts []turn.Action, diag *turnDiagnostics) []store.OutboxItem {
+// when the transcript batch has not committed yet. Metrics are staged until
+// that same batch commits.
+func (d *daemon) workWithDiagnostics(th store.Thread, acts []turn.Action, diag *turnDiagnostics, activityEvents *[]metrics.Event) []store.OutboxItem {
 	var items []store.OutboxItem
 	for _, a := range acts {
 		switch a := a.(type) {
@@ -434,6 +436,7 @@ func (d *daemon) workWithDiagnostics(th store.Thread, acts []turn.Action, diag *
 			items = append(items, store.OutboxItem{ThreadID: th.ID, Key: a.Key, Kind: a.Kind, Parts: parts, FullText: fullText, Silent: a.Silent || a.Kind != "answer"})
 			if diag != nil && a.Kind == "answer" {
 				diag.noteVisibleAnswer(len(parts))
+				stageActivityMetric(activityEvents, metrics.Event{Action: "answer_queued", Runtime: diagnosticRuntime(diag.runtime), Count: 1, Parts: int64(len(parts))})
 			}
 			if a.Kind == "answer" && a.HTML == "" {
 				if img, ok := d.imageItem(th, a); ok {
@@ -449,21 +452,25 @@ func (d *daemon) workWithDiagnostics(th store.Thread, acts []turn.Action, diag *
 		case turn.ShowProgress:
 			if diag != nil {
 				diag.noteProgress(progressShow)
+				d.stageOrObserveActivity(activityEvents, metrics.Event{Action: "progress", Runtime: diagnosticRuntime(diag.runtime), Method: "show"})
 			}
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Show, HTML: a.HTML})
 		case turn.NormalizeProgress:
 			if diag != nil {
 				diag.noteProgress(progressNormalize)
+				d.stageOrObserveActivity(activityEvents, metrics.Event{Action: "progress", Runtime: diagnosticRuntime(diag.runtime), Method: "normalize"})
 			}
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Edit, HTML: a.HTML})
 		case turn.FinishProgress:
 			if diag != nil {
 				diag.noteProgress(progressFinish)
+				d.stageOrObserveActivity(activityEvents, metrics.Event{Action: "progress", Runtime: diagnosticRuntime(diag.runtime), Method: "finish"})
 			}
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Finish, HTML: a.HTML})
 		case turn.RemoveProgress:
 			if diag != nil {
 				diag.noteProgress(progressRemove)
+				d.stageOrObserveActivity(activityEvents, metrics.Event{Action: "progress", Runtime: diagnosticRuntime(diag.runtime), Method: "remove"})
 			}
 			d.snd.Progress(th.ID, sender.ProgressOp{Kind: sender.Remove})
 		case turn.MacNotice:
@@ -571,6 +578,7 @@ func (d *daemon) onBatch(ev evBatch) {
 	finishedTree := ""
 	var items []store.OutboxItem
 	var completedDiagnostics []turnDiagnostics
+	var activityEvents []metrics.Event
 
 	for _, ln := range ev.b.Lines {
 		d.noteSeen(conv.ID, a, ln.Data) // model and effort, see controls.go
@@ -602,6 +610,7 @@ func (d *daemon) onBatch(ev evBatch) {
 				joins := tr.Running()
 				if !joins {
 					diagnostics.start(e.At, conv.Runtime)
+					stageActivityMetric(&activityEvents, metrics.Event{Action: "turn_started", Runtime: diagnosticRuntime(conv.Runtime)})
 				}
 				d.turnStarted(conv.ID, conv.CWD, e.Key, joins)
 				if !e.Auto { // no person typed it, so it is no Telegram message
@@ -626,9 +635,23 @@ func (d *daemon) onBatch(ev evBatch) {
 				d.checkPromptGone(conv.ID, now)
 				if e.Kind == agents.ToolCall {
 					diagnostics.noteToolCall(e.Tool)
+					if e.Tool != nil {
+						stageActivityMetric(&activityEvents, metrics.Event{Action: "tool_call", Runtime: diagnosticRuntime(conv.Runtime), Method: diagnosticToolKind(e.Tool.Kind)})
+					}
 					d.noteShownCall(th.ID, e)
 				} else {
 					diagnostics.noteToolResult(e.Tool)
+					if e.Tool != nil {
+						duration := int64(-1)
+						if e.Tool.Took > 0 {
+							duration = e.Tool.Took.Milliseconds()
+						}
+						outcome := "failed"
+						if e.Tool.OK {
+							outcome = "ok"
+						}
+						stageActivityMetric(&activityEvents, metrics.Event{Action: "tool_result", Runtime: diagnosticRuntime(conv.Runtime), Method: diagnosticToolKind(e.Tool.Kind), Outcome: outcome, DurationMS: duration})
+					}
 					d.noteShownResult(th.ID, e)
 				}
 			case agents.TurnEnd:
@@ -644,8 +667,8 @@ func (d *daemon) onBatch(ev evBatch) {
 			if steered {
 				tr.SteeredPrompt()
 			}
-			items = append(items, d.workWithDiagnostics(th, actions, &diagnostics)...)
-			if outcome := diagnosticOutcome(e); outcome != "" && diagnostics.complete(outcome, e.At) {
+			items = append(items, d.workWithDiagnostics(th, actions, &diagnostics, &activityEvents)...)
+			if outcome := diagnosticOutcome(e); outcome != "" && diagnostics.completeMetric(outcome, e.At, &activityEvents) {
 				completedDiagnostics = append(completedDiagnostics, diagnostics)
 			}
 		}
@@ -669,6 +692,7 @@ func (d *daemon) onBatch(ev evBatch) {
 	}
 	d.snaps[th.ID] = snapshotValue
 	tl.diagnostics = diagnostics
+	d.recordCommittedActivity(activityEvents)
 	for _, diag := range completedDiagnostics {
 		d.logTurnDiagnostics(diag)
 	}
