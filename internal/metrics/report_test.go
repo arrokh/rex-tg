@@ -224,28 +224,37 @@ func TestEfficiencyUsesIssueFixtureAndActualProgressAttempts(t *testing.T) {
 	}
 }
 
-func TestMatchedEfficiencyComponentsSurviveDailyRollup(t *testing.T) {
+func TestIssueMatchedCoverageFixtureSurvivesDailyRollup(t *testing.T) {
 	storage := openTestStorage(t, "UTC")
 	start := time.Date(2025, 5, 7, 10, 0, 0, 0, time.UTC)
 	batches := []Batch{
-		storageBatch("traffic-only", start, Counts{Attempts: 30}),
-		storageBatch("matched", start.Add(5*time.Minute), Counts{
+		storageBatch("traffic-a", start, Counts{Attempts: 30}),
+		storageBatch("matched-b", start.Add(5*time.Minute), Counts{
 			Attempts: 12, Polls: 2, ActivityCoveredMS: interval.Milliseconds(),
 			Sources:  map[string]int64{"progress.sendChatAction": 2, "agents_board.editMessageText": 1},
 			Activity: map[string]RuntimeActivity{"pi": {Outcomes: map[string]int64{"final": 2}}},
 		}),
-		storageBatch("activity-only", start.Add(10*time.Minute), Counts{
+		storageBatch("activity-c", start.Add(10*time.Minute), Counts{
 			ActivityCoveredMS: interval.Milliseconds(),
 			Activity:          map[string]RuntimeActivity{"pi": {Outcomes: map[string]int64{"final": 8}}},
 		}),
 	}
 	batches[2].CoveredMS = 0
-	batches[2].PollMS = 60_000
-	for _, batch := range batches {
+	disjointStart := start.AddDate(0, 0, 1)
+	disjoint := []Batch{
+		storageBatch("disjoint-traffic-a", disjointStart, Counts{Attempts: 30}),
+		storageBatch("disjoint-activity-c", disjointStart.Add(5*time.Minute), Counts{
+			ActivityCoveredMS: interval.Milliseconds(),
+			Activity:          map[string]RuntimeActivity{"pi": {Outcomes: map[string]int64{"final": 2}}},
+		}),
+	}
+	disjoint[1].CoveredMS = 0
+	for _, batch := range append(batches, disjoint...) {
 		if err := storage.Write(context.Background(), batch); err != nil {
 			t.Fatal(err)
 		}
 	}
+
 	end := start.Add(15 * time.Minute)
 	detail, err := storage.Read(context.Background(), start, end, false)
 	if err != nil {
@@ -253,9 +262,22 @@ func TestMatchedEfficiencyComponentsSurviveDailyRollup(t *testing.T) {
 	}
 	before := summarizeForConfig(window{start, end, false, interval}, detail, 30_000)
 	if before.Efficiency.MatchedCoveredMS != interval.Milliseconds() || before.Efficiency.NonPollAttempts != 10 || before.Efficiency.CompletedTurns != 2 || before.Efficiency.RequestsPerTurn == nil || *before.Efficiency.RequestsPerTurn != 5 || before.Efficiency.ProgressAttempts != 2 || before.Efficiency.ProgressOverhead == nil || *before.Efficiency.ProgressOverhead != 0.2 || before.Efficiency.Polls != 2 || before.Efficiency.PollsPerCoveredHour == nil || *before.Efficiency.PollsPerCoveredHour != 24 || before.Efficiency.BoardEditAttempts != 1 {
-		t.Fatalf("matched detail fixture = %+v", before.Efficiency)
+		t.Fatalf("A+B traffic and B+C turn fixture = %+v", before.Efficiency)
 	}
-	if err := storage.Maintenance(context.Background(), start.Add(40*24*time.Hour)); err != nil {
+	if before.Activity["pi"].Completed != 10 {
+		t.Fatalf("activity must include turns from B and C: %+v", before.Activity)
+	}
+	disjointEnd := disjointStart.Add(10 * time.Minute)
+	disjointRows, err := storage.Read(context.Background(), disjointStart, disjointEnd, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disjointBefore := summarizeForConfig(window{disjointStart, disjointEnd, false, interval}, disjointRows, 30_000)
+	if disjointBefore.Efficiency.MatchedCoveredMS != 0 || disjointBefore.Efficiency.RequestsPerTurn != nil {
+		t.Fatalf("disjoint detail coverage must be N/A: %+v", disjointBefore.Efficiency)
+	}
+
+	if err := storage.Maintenance(context.Background(), disjointStart.Add(40*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	dayStart := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
@@ -266,10 +288,21 @@ func TestMatchedEfficiencyComponentsSurviveDailyRollup(t *testing.T) {
 	}
 	after := summarizeForConfig(window{dayStart, dayEnd, true, 24 * time.Hour}, daily, 30_000)
 	if after.Efficiency.MatchedCoveredMS != before.Efficiency.MatchedCoveredMS || after.Efficiency.NonPollAttempts != 10 || after.Efficiency.CompletedTurns != 2 || after.Efficiency.RequestsPerTurn == nil || *after.Efficiency.RequestsPerTurn != 5 || after.Efficiency.ProgressAttempts != 2 || after.Efficiency.ProgressOverhead == nil || *after.Efficiency.ProgressOverhead != 0.2 || after.Efficiency.Polls != 2 || after.Efficiency.PollsPerCoveredHour == nil || *after.Efficiency.PollsPerCoveredHour != 24 || after.Efficiency.BoardEditAttempts != 1 {
-		t.Fatalf("daily rollup lost aligned coverage components: before=%+v after=%+v rows=%+v", before.Efficiency, after.Efficiency, daily)
+		t.Fatalf("daily rollup lost matched B coverage: before=%+v after=%+v rows=%+v", before.Efficiency, after.Efficiency, daily)
 	}
-	if before.Activity["pi"].Completed != 10 || after.Activity["pi"].Completed != 10 {
-		t.Fatalf("daily activity changed across polling settings: before=%+v after=%+v", before.Activity, after.Activity)
+	if after.Activity["pi"].Completed != 10 {
+		t.Fatalf("daily activity changed across B+C rollup: %+v", after.Activity)
+	}
+
+	disjointDayStart := time.Date(disjointStart.Year(), disjointStart.Month(), disjointStart.Day(), 0, 0, 0, 0, time.UTC)
+	disjointDayEnd := disjointDayStart.AddDate(0, 0, 1)
+	disjointDaily, err := storage.Read(context.Background(), disjointDayStart, disjointDayEnd, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disjointAfter := summarizeForConfig(window{disjointDayStart, disjointDayEnd, true, 24 * time.Hour}, disjointDaily, 30_000)
+	if disjointAfter.Efficiency.MatchedCoveredMS != 0 || disjointAfter.Efficiency.RequestsPerTurn != nil {
+		t.Fatalf("disjoint daily coverage must remain N/A: %+v", disjointAfter.Efficiency)
 	}
 }
 

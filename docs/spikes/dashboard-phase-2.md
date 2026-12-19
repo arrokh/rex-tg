@@ -16,6 +16,7 @@ observation; it does not change dashboard health status or trigger an alert.
 |---|---|---|
 | Desktop, 1280×900 | [PNG](dashboard-phase-2/desktop-light.png) | [PNG](dashboard-phase-2/desktop-dark.png) |
 | Mobile, 390×844 | [PNG](dashboard-phase-2/mobile-light.png) | [PNG](dashboard-phase-2/mobile-dark.png) |
+| Mobile incident inspection, 390×844 | [PNG](dashboard-phase-2/mobile-incident-light.png) | — |
 
 The same browser run checks the local one-time ticket and authenticated reads,
 real Tab/Enter navigation and Space activation, chart text alternative,
@@ -26,8 +27,9 @@ its owned browser session after the test.
 
 ## Verification results
 
-These checks passed against the Phase 2 branch. The browser artifacts were
-written with `DASHBOARD_ARTIFACTS` to retain the screenshots above.
+These checks were run from the Phase 2 worktree after the latest acceptance
+test updates. The browser artifacts were written with `DASHBOARD_ARTIFACTS` to
+retain the screenshots above.
 
 | Command | Result |
 |---|---|
@@ -36,18 +38,27 @@ written with `DASHBOARD_ARTIFACTS` to retain the screenshots above.
 | `mise exec -- make check` | Pass: gofmt, go vet, staticcheck, and full race suite |
 | `mise exec -- go vet -tags e2e ./...` | Pass |
 | `mise exec -- go vet -tags browser ./internal/miniapp` | Pass |
-| `mise exec -- make e2e` | Pass |
+| `mise exec -- make e2e` | Pass: 76.289s on the latest worktree |
 | `npm ci` in `internal/miniapp/third_party/ui-sdk` | Pass in a clean verification worktree: 4 packages, 0 vulnerabilities |
 | `npm run build` in `internal/miniapp/third_party/ui-sdk` | Pass |
-| `DASHBOARD_ARTIFACTS=<temporary-dir> mise exec -- go test -tags browser -run TestDashboardBrowser -v ./internal/miniapp` | Pass: 15 authenticated reads; desktop/mobile, light/dark; agent assertions; real keyboard input; no axe violations |
+| `DASHBOARD_ARTIFACTS=<temporary-dir> mise exec -- go test -tags browser -run TestDashboardBrowser -v ./internal/miniapp` | Pass: 15 authenticated reads; desktop/mobile, light/dark; real keyboard input; mobile incident inspection without hover; no axe violations |
 
 ## Follow-up acceptance tests
 
 | Command | Result |
 |---|---|
-| `mise exec -- go test ./internal/metrics/ -run 'TestIncidentTimelineSurvivesRestartAcrossRepeatedDSTHourAndLockedReplay|TestTrafficAnomalyRemainsStableAfterStorageRestartAndReplay|TestTurnOutcomeWithoutObservedStartHasNoDurationSample' -v` | Pass |
+| `mise exec -- go test ./internal/metrics/ -run 'TestIssueMatchedCoverageFixtureSurvivesDailyRollup|TestIncidentTimelineSurvivesRestartAcrossRepeatedDSTHourAndLockedReplay|TestTrafficAnomalyRemainsStableAfterStorageRestartAndReplay|TestTurnOutcomeWithoutObservedStartHasNoDurationSample' -v` | Pass: A+B HTTP and B+C turn coverage gives 5 requests/turn before and after daily rollup; disjoint coverage stays N/A |
 | `mise exec -- go test ./internal/daemon/ -run 'TestBatchFailureReplaysTrackerOnceAndRestoresSnapshot|TestCommittedTurnActivityIsCountedOnceWithoutContent|TestLockedDashboardMetricsDoNotBlockFakeDeliveryOrRestart|TestLateFinalDoesNotReplaceInterruptedOutcome|TestCompletionWithoutObservedStartHasNoDurationSample' -v` | Pass |
-| `mise exec -- go test -tags browser -run TestDashboardBrowser -v ./internal/miniapp` | Pass: keyboard navigation and activation, pagehide behavior, 15 authenticated reads |
+| `mise exec -- go test -tags browser -run TestDashboardBrowser -v ./internal/miniapp` | Pass: keyboard navigation, pagehide, 15 authenticated reads, and mobile incident status/time/duration/recovery text visible without hover or clipping |
+
+The matched-coverage fixture stores 30 HTTP attempts in A, 10 non-poll attempts
+and 2 completions in B, then 8 completions in activity-only C. It reports 5
+requests per turn from B before and after daily rollup; a separate disjoint
+fixture remains N/A before and after rollup. The mobile browser test opens the
+Incidents section at 390×844 and verifies a resolved network incident's status,
+end time, duration, and recovery evidence are visible without hover or clipping.
+The screenshot above records that view using only the synthetic dashboard
+fixture.
 
 The storage recovery fixture spans local midnight and the repeated fall-back
 hour. It holds a SQLite write lock through the recovery write, retries after
