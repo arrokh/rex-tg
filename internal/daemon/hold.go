@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"rex-tg/internal/metrics"
 	"rex-tg/internal/telegram"
 )
 
@@ -16,6 +17,13 @@ import (
 // The held messages go out at the same time, some of them before the note.
 
 const holdKey = "telegram_hold"
+
+func (d *daemon) recordHoldMetric(h telegram.Hold, state string) {
+	if d.dashboard == nil || d.dashboard.Collector == nil {
+		return
+	}
+	d.dashboard.Observe(metrics.Event{Action: "chat_hold", State: state, Method: h.Method, SinceMS: h.Since.UnixMilli(), UntilMS: h.Until.UnixMilli()})
+}
 
 // restoreHold puts back a hold that an earlier run kept.
 func (d *daemon) restoreHold(ctx context.Context) {
@@ -31,6 +39,7 @@ func (d *daemon) restoreHold(ctx context.Context) {
 	}
 	d.tg.SetHold(h)
 	d.lastHold.Store(&h)
+	d.recordHoldMetric(h, "opened")
 	if h.Until.After(d.now()) {
 		d.log.Warn("Telegram asked rex-tg to wait; messages wait until then", "until", h.Until.Format(time.RFC3339), "method", h.Method)
 	}
@@ -41,8 +50,13 @@ func (d *daemon) restoreHold(ctx context.Context) {
 func (d *daemon) noteHold(h telegram.Hold) {
 	d.holdMu.Lock()
 	defer d.holdMu.Unlock()
-	if cur := d.lastHold.Load(); cur != nil && !h.Until.After(cur.Until) {
+	cur := d.lastHold.Load()
+	if cur != nil && !h.Until.After(cur.Until) {
 		return
+	}
+	state := "opened"
+	if cur != nil && h.Since.Equal(cur.Since) {
+		state = "extended"
 	}
 	if b, err := json.Marshal(h); err == nil {
 		if err := d.st.Set(context.Background(), holdKey, string(b)); err != nil {
@@ -50,6 +64,7 @@ func (d *daemon) noteHold(h telegram.Hold) {
 		}
 	}
 	d.lastHold.Store(&h)
+	d.recordHoldMetric(h, state)
 }
 
 // checkHoldEnd posts one note to the main chat once a hold has ended
@@ -73,6 +88,7 @@ func (d *daemon) checkHoldEnd() {
 		d.log.Warn("forget the hold", "err", err)
 	}
 	d.holdMu.Unlock()
+	d.recordHoldMetric(*h, "resolved")
 	if d.ownerChat == 0 {
 		return
 	}

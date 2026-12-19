@@ -45,7 +45,7 @@ func TestMetricsDatabaseIsIndependentOfPendingDelivery(t *testing.T) {
 	noErr(t, err)
 	future, err := sql.Open("sqlite", path)
 	noErr(t, err)
-	_, err = future.Exec("PRAGMA user_version=2")
+	_, err = future.Exec("PRAGMA user_version=4")
 	noErr(t, err)
 	noErr(t, future.Close())
 	if _, err := metrics.OpenStorage(path, "UTC"); err == nil {

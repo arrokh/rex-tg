@@ -8,7 +8,10 @@ var dashboard = require("./dashboard.js");
 var fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "dashboard.fixture.json"), "utf8"));
 
 function cloneFixture() {
-  return JSON.parse(JSON.stringify(fixture));
+  var copy = JSON.parse(JSON.stringify(fixture));
+  copy.anomaly = { state: "normal", poll_ms: fixture.poll_ms, valid_samples: 24, required_samples: 12 };
+  copy.incidents = copy.incidents.filter(function (incident) { return incident.category !== "traffic_anomaly"; });
+  return copy;
 }
 
 test("synthetic traffic counts distinguish attempts, refusals, and resolved outcomes", function () {
@@ -25,7 +28,7 @@ test("synthetic traffic counts distinguish attempts, refusals, and resolved outc
 });
 
 test("partial coverage and current queue gauges remain separate", function () {
-  var summary = dashboard.summarizeReport(fixture);
+  var summary = dashboard.summarizeReport(cloneFixture());
   assert.equal(summary.status, "Partial coverage");
   assert.equal(summary.tone, "warn");
   assert.equal(summary.coverage, 75600000 / 86400000);
@@ -95,6 +98,80 @@ test("coverage percentages preserve partial state near full coverage", function 
   assert.equal(dashboard.formatCoverage(0.875), "87.5%");
   assert.equal(dashboard.formatCoverage(0.99899), "99.9%");
   assert.equal(dashboard.formatCoverage(1), "100%");
+});
+
+test("efficiency values expose unavailable ratios instead of inventing zeroes", function () {
+  var display = dashboard.efficiencyDisplay({
+    matched_covered_ms: 3600000,
+    non_poll_attempts: 45,
+    completed_turns: 10,
+    requests_per_turn: 4.5,
+    progress_attempts: 9,
+    progress_overhead: 0.2,
+    polls: 60,
+    polls_per_covered_hour: 60,
+    board_edit_attempts: 3
+  });
+  assert.equal(display.requestsPerTurn, "4.5 (45 / 10)");
+  assert.equal(display.progressOverhead, "20% (9 / 45)");
+  assert.equal(display.pollsPerCoveredHour, "60 (60 polls / 1h 0m matched)");
+  assert.equal(display.matchedCoverage, "1h 0m");
+  assert.equal(display.completedTurns, "10");
+  assert.equal(display.boardEditAttempts, "3");
+  assert.equal(dashboard.efficiencyDisplay({}).requestsPerTurn, "Not available");
+  assert.equal(dashboard.efficiencyDisplay({ matched_covered_ms: 0, completed_turns: 0 }).completedTurns, "Not available");
+});
+
+test("incident filters combine category and status without mutating the report", function () {
+  var incidents = [
+    { category: "network", status: "active" },
+    { category: "network", status: "resolved" },
+    { category: "chat_hold", status: "active" }
+  ];
+  assert.deepEqual(dashboard.filterIncidents(incidents, "network", "active"), [{ category: "network", status: "active" }]);
+  assert.equal(incidents.length, 3);
+});
+
+test("incident methods are reduced to a fixed display label", function () {
+  var display = dashboard.incidentDisplay({
+    category: "telegram_429", status: "observed", method: "unexpected_method", start: 1000, end: 1000, count: 1
+  }, "UTC");
+  assert.match(display.details, /Other Telegram method/);
+  assert.doesNotMatch(display.details, /unexpected_method/);
+});
+
+test("daily coverage envelopes do not claim exact gap times", function () {
+  var display = dashboard.incidentDisplay({
+    category: "telemetry_gap", status: "unknown", start: 1735689600000, end: 1735776000000,
+    duration_ms: 0, count: 1, evidence: "daily totals show incomplete coverage; exact gap boundaries unavailable"
+  }, "UTC");
+  assert.match(display.when, /Reporting-day envelope/);
+  assert.match(display.details, /exact gap boundaries unavailable/);
+  assert.doesNotMatch(display.when, /observed through/);
+  assert.equal(display.duration, "Duration unknown");
+});
+
+test("unknown incidents do not invent an end or duration", function () {
+  var display = dashboard.incidentDisplay({
+    category: "delivery_unknown", status: "unknown", start: 1000, end: 0,
+    duration_ms: 0, count: 2, evidence: "committed state unavailable"
+  }, "UTC");
+  assert.equal(display.category, "Unknown delivery");
+  assert.equal(display.status, "Unknown");
+  assert.match(display.when, /End not observed/);
+  assert.equal(display.duration, "Duration unknown");
+  assert.match(display.details, /2/);
+});
+
+test("local anomaly status is visible without changing delivery outcome totals", function () {
+  var report = cloneFixture();
+  report.covered_ms = report.to - report.from;
+  report.last_flush = report.now - 60000;
+  report.anomaly = { state: "active", poll_ms: 30000, valid_samples: 24, required_samples: 12 };
+  report.incidents = [{ category: "traffic_anomaly", status: "active" }];
+  var summary = dashboard.summarizeReport(report);
+  assert.equal(summary.status, "Traffic anomaly");
+  assert.equal(summary.outcomes.unresolved, 1);
 });
 
 test("duration labels use compact units", function () {

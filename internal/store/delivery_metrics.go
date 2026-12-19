@@ -42,8 +42,11 @@ func (s *Store) DashboardGauges(ctx context.Context) (metrics.Gauges, error) {
 		(SELECT count(*) FROM outbox o WHERE o.state='pending' AND EXISTS (
 			SELECT 1 FROM outbox_part p WHERE p.outbox_id=o.id AND p.state='sending')),
 		(SELECT count(*) FROM outbox WHERE state='unknown'),
-		(SELECT count(*) FROM outbox WHERE state='failed')`).Scan(
-		&gauges.Queued, &gauges.Typing, &gauges.Pending, &gauges.Sending, &gauges.Unknown, &gauges.Failed)
+		(SELECT count(*) FROM outbox WHERE state='failed'),
+		(SELECT count(*) FROM kv k JOIN thread t ON t.id=CAST(substr(k.key,6) AS INTEGER)
+		 WHERE k.key GLOB 'turn:[0-9]*' AND t.status<>'closed'
+		 AND CASE WHEN json_valid(k.value) THEN json_extract(k.value,'$.phase') ELSE '' END IN ('active','ending'))`).Scan(
+		&gauges.Queued, &gauges.Typing, &gauges.Pending, &gauges.Sending, &gauges.Unknown, &gauges.Failed, &gauges.ActiveTurns)
 	if err != nil {
 		return metrics.Gauges{}, fmt.Errorf("store: dashboard gauges: %w", err)
 	}

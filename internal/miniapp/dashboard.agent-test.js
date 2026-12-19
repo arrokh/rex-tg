@@ -59,7 +59,28 @@
       await waitFor(function () { return calls.length >= 3 && active === 0; }, "the manual refresh");
       ensure(calls[2] === "?day=2025-12-16", "Manual refresh changed the selected reporting day.");
       ensure(maxActive === 1, "Dashboard refreshes overlapped.");
-      return { labels: labels, queries: calls, maxConcurrentRequests: maxActive };
+
+      root.document.getElementById("incidents").scrollIntoView();
+      var filterLabels = agent.snapshot().filter(function (entry) { return !entry.offPage && entry.component !== "more"; }).map(function (entry) { return entry.label; });
+      ensure(filterLabels.indexOf("Incident category") >= 0 && filterLabels.indexOf("Incident status") >= 0, "Incident filters are not named and reachable.");
+      var categoryResult = await agent.act({ steps: [{ ref: "Incident category", action: "setValue", args: ["chat_hold"] }] });
+      ensure(categoryResult.ok, "An agent could not filter incident category.");
+      var statusResult = await agent.act({ steps: [{ ref: "Incident status", action: "setValue", args: ["active"] }] });
+      ensure(statusResult.ok, "An agent could not filter incident status.");
+      await waitFor(function () { return root.document.getElementById("incident-count").textContent === "1 / 7"; }, "combined incident filters");
+      ensure(/Chat-wide hold/.test(root.document.getElementById("incident-list").textContent), "The filtered incident is missing.");
+      ensure(!/Traffic anomaly/.test(root.document.getElementById("incident-list").textContent), "The incident filters did not combine.");
+      ensure(calls.length === 3, "Client-side incident filters made an API request.");
+      await agent.act({ steps: [{ ref: "Incident category", action: "setValue", args: ["all"] }] });
+      await agent.act({ steps: [{ ref: "Incident status", action: "setValue", args: ["all"] }] });
+      await waitFor(function () { return root.document.getElementById("incident-count").textContent === "7 / 7"; }, "incident filter reset");
+      root.scrollTo(0, 0);
+      root.dispatchEvent(new Event("scroll"));
+      await waitFor(function () {
+        var current = root.document.querySelector(".section-nav a[aria-current='location']");
+        return current && current.getAttribute("href") === "#overview";
+      }, "overview navigation reset");
+      return { labels: labels, filterLabels: filterLabels, queries: calls, maxConcurrentRequests: maxActive };
     } finally {
       root.dashboardFetch = originalFetch;
     }

@@ -861,6 +861,12 @@ The daemon passes its own build label at startup. A Homebrew symlink change does
 
 The CLI exchanges a local ticket for a browser session. Telegram uses the paired owner's signed launch. Dashboard responses are private and not cached. No raw messages, payloads, identifiers, hosts, file names or exception strings belong in metrics. This is an aggregate diagnostics surface, not an audit log.
 
+Phase 2 keeps these rules. Committed turn diagnostics, bounded board decisions, HTTP observations and delivery transitions feed the same non-blocking collector. The collector stores only normalized runtime, outcome, tool/progress categories and counts in the separate metrics database. It does not join a turn to an HTTP request or preserve a conversation key. A queued answer is not delivery confirmation. Current active turns remain a gauge, separate from interval totals.
+
+Schema 3 adds runtime activity, matched-coverage efficiency, board decision totals and bounded incident events. Traffic/activity ratios include only matching covered intervals with the same polling configuration. Daily rollups retain their aligned counts and coverage components. Incident reconstruction uses persisted transitions and current aggregate gauges; a missing end stays unknown. A route switch is not a network recovery. UTC timestamps define durations; the persisted reporting zone is for calendar selection and display, so midnight and DST do not reset incidents.
+
+Traffic anomaly detection compares complete UTC five-minute buckets for one polling configuration. It uses earlier covered samples only, requires 12 of the prior 24, and breaches when non-poll attempts are at least `max(20, 3 × median)`; the 20-attempt floor handles a zero median. Two consecutive breaches show a local observation; two covered normal buckets resolve it. A gap or configuration change cannot resolve an active observation. The detector sends no Telegram message and takes no action. Synthetic fixtures test the policy; real-traffic accuracy is not measured.
+
 ## 10. SQLite schema
 
 The database lives at `~/.local/state/rex-tg/rex-tg.db` and uses WAL mode. Only the daemon writes to it. `Open` sets WAL mode, foreign keys, and a 5-second busy timeout (`internal/store/store.go`). The schema is in `internal/store/schema.sql`, which the binary embeds. The SQL below is a copy of that file.

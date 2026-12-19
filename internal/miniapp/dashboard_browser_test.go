@@ -57,6 +57,14 @@ func TestDashboardBrowser(t *testing.T) {
 			r.Series = nil
 		case 2:
 			r.LastFlush = r.Now - 3600000
+			r.Anomaly = metrics.AnomalyStatus{State: "normal", PollMS: r.PollMS, ValidSamples: 24, RequiredSamples: 12}
+			filtered := r.Incidents[:0]
+			for _, incident := range r.Incidents {
+				if incident.Category != "traffic_anomaly" {
+					filtered = append(filtered, incident)
+				}
+			}
+			r.Incidents = filtered
 		case 3:
 			return metrics.Report{}, errors.New("synthetic-private-failure")
 		}

@@ -84,6 +84,116 @@
     return formatStamp(start, zone, true) + " – " + formatStamp(end, zone, true);
   }
 
+  function formatRatio(value, percent) {
+    if (value == null || !Number.isFinite(Number(value)) || Number(value) < 0) { return "Not available"; }
+    var n = Number(value);
+    return percent
+      ? (n * 100).toLocaleString(undefined, { maximumFractionDigits: 1 }) + "%"
+      : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+
+  function efficiencyDisplay(efficiency) {
+    var e = efficiency || {};
+    var matched = count(e.matched_covered_ms);
+    var completed = count(e.completed_turns);
+    var attempts = count(e.non_poll_attempts);
+    var progress = count(e.progress_attempts);
+    var polls = count(e.polls);
+    var ratio = formatRatio(e.requests_per_turn, false);
+    var overhead = formatRatio(e.progress_overhead, true);
+    var pollsPerHour = formatRatio(e.polls_per_covered_hour, false);
+    return {
+      requestsPerTurn: ratio === "Not available" || !matched ? "Not available" : ratio + " (" + formatCount(attempts) + " / " + formatCount(completed) + ")",
+      progressOverhead: overhead === "Not available" || !matched ? "Not available" : overhead + " (" + formatCount(progress) + " / " + formatCount(attempts) + ")",
+      pollsPerCoveredHour: pollsPerHour === "Not available" || !matched
+        ? "Not available"
+        : pollsPerHour + " (" + formatCount(polls) + " polls / " + formatDuration(matched) + " matched)",
+      matchedCoverage: matched ? formatDuration(matched) : "Not available",
+      pollOnlyCoverage: matched ? formatDuration(count(e.poll_only_covered_ms)) : "Not available",
+      activeCoverage: matched ? formatDuration(count(e.active_covered_ms)) : "Not available",
+      noRequestCoverage: matched ? formatDuration(Math.max(0, matched - count(e.poll_only_covered_ms) - count(e.active_covered_ms))) : "Not available",
+      completedTurns: matched ? formatCount(completed) : "Not available",
+      boardEditAttempts: matched ? formatCount(e.board_edit_attempts) : "Not available"
+    };
+  }
+
+  function incidentDisplay(incident, zone) {
+    var i = incident || {};
+    var categoryLabels = {
+      network: "Network outage",
+      telegram_429: "Telegram 429",
+      method_cooldown: "Method cooldown",
+      chat_hold: "Chat-wide hold",
+      delivery_unknown: "Unknown delivery",
+      telemetry_gap: "Telemetry gap",
+      traffic_anomaly: "Traffic anomaly"
+    };
+    var statusLabels = { active: "Active", resolved: "Resolved", unknown: "Unknown", observed: "Observed" };
+    var methodLabels = {
+      answerCallbackQuery: "Answer callback", closeForumTopic: "Close forum topic", createForumTopic: "Create forum topic",
+      deleteMessage: "Delete message", deleteForumTopic: "Delete forum topic", editForumTopic: "Edit forum topic",
+      editMessageReplyMarkup: "Edit message buttons", editMessageText: "Edit message", getFile: "Get file",
+      getMe: "Get bot details", getMyCommands: "Get commands", getUpdates: "Get updates", sendChatAction: "Send chat action",
+      sendDocument: "Send document", sendMessage: "Send message", sendMessageDraft: "Send draft", sendPhoto: "Send photo",
+      sendRichMessage: "Send rich message", setMessageReaction: "Set reaction", setMyCommands: "Set commands", download: "Download", other: "Other Telegram method"
+    };
+    var category = categoryLabels[i.category] || "Other incident";
+    var status = statusLabels[i.status] || "Unknown";
+    var start = timestamp(i.start), end = timestamp(i.end);
+    var dailyGapEnvelope = i.category === "telemetry_gap" && String(i.evidence || "").indexOf("exact gap boundaries unavailable") >= 0;
+    var when = start ? (i.category === "telegram_429" ? "Observed " : "Started ") + formatStamp(start, zone, true) : "Start unavailable";
+    if (status === "Resolved" && end) {
+      when += " · ended " + formatStamp(end, zone, true);
+    } else if (end && (i.category === "chat_hold" || i.category === "method_cooldown")) {
+      when += " · deadline " + formatStamp(end, zone, true);
+    } else if (status === "Unknown" && end) {
+      if (dailyGapEnvelope) {
+        when = "Reporting-day envelope " + formatStamp(start, zone, true) + " – " + formatStamp(end, zone, true);
+      } else {
+        when += " · observed through " + formatStamp(end, zone, true) + " · recovery unknown";
+      }
+    } else if (status === "Active") {
+      when += " · ongoing; no end confirmed";
+    } else if (!end && status !== "Observed") {
+      when += " · End not observed";
+    }
+    var duration = status === "Unknown"
+      ? "Duration unknown"
+      : status === "Observed"
+        ? "Point observation"
+        : count(i.duration_ms) > 0
+          ? (status === "Active" ? "Elapsed in selection: " : "Duration: ") + formatDuration(i.duration_ms)
+          : "Duration not available";
+    var details = [];
+    if (i.method) { details.push("Method " + (methodLabels[i.method] || methodLabels.other)); }
+    if (count(i.count) > 1) { details.push("Count " + formatCount(i.count)); }
+    if (i.category === "traffic_anomaly") {
+      details.push("Actual " + formatCount(i.actual) + " · median " + Number(i.baseline || 0).toLocaleString(undefined, { maximumFractionDigits: 1 }) +
+        " · threshold " + Number(i.threshold || 0).toLocaleString(undefined, { maximumFractionDigits: 1 }) +
+        " · " + formatCount(i.sample_size) + " baseline samples · " + formatDuration(i.poll_ms) + " polling setting");
+    } else if (i.category === "network") {
+      details.push(status === "Resolved" ? "A normal response confirmed recovery." : status === "Active" ? "A transport failure was observed." : "No recovery observation is available.");
+    } else if (i.category === "telegram_429") {
+      details.push("Telegram returned HTTP 429.");
+    } else if (i.category === "method_cooldown") {
+      details.push("A retry_after deadline was recorded.");
+    } else if (i.category === "chat_hold") {
+      details.push("A chat-wide Telegram hold was recorded.");
+    } else if (i.category === "delivery_unknown") {
+      details.push(status === "Resolved" ? "A committed delivery transition resolved the outstanding count." : "Aggregate delivery state is unresolved or lacks a retained resolution.");
+    } else if (i.category === "telemetry_gap") {
+      details.push(i.evidence || "Coverage is missing; absence is not zero.");
+    }
+    return { category: category, status: status, when: when, duration: duration, details: details.join(" · ") || "No additional details." };
+  }
+
+  function filterIncidents(incidents, category, status) {
+    if (!Array.isArray(incidents)) { return []; }
+    return incidents.filter(function (item) {
+      return item && (category === "all" || item.category === category) && (status === "all" || item.status === status);
+    });
+  }
+
   function formatAxisStamp(value, zone, spanMS) {
     var ms = timestamp(value);
     if (!ms) { return "Not recorded"; }
@@ -141,6 +251,10 @@
     var outageSince = timestamp(report.outage_since);
     var activeHold = !!holdUntil && holdUntil > now;
     var activeOutage = !!outageSince && timestamp(totals.last_recovery) < outageSince;
+    var anomaly = report.anomaly || {};
+    var activeAnomaly = anomaly.state === "active" || (Array.isArray(report.incidents) && report.incidents.some(function (item) {
+      return item && item.category === "traffic_anomaly" && item.status === "active";
+    }));
     var lastFlush = timestamp(report.last_flush);
     var stale = !lastFlush || (now > lastFlush && now - lastFlush > STALE_MS);
     var hasCoverage = coveredMS > 0;
@@ -164,6 +278,15 @@
       reason = count(gauges.unknown) > 0
         ? formatCount(gauges.unknown) + " current outbox item(s) have an unknown outcome. They are not shown as sent."
         : formatCount(gauges.failed) + " current outbox item(s) are failed and need attention.";
+    } else if (activeAnomaly) {
+      status = "Traffic anomaly"; tone = "warn";
+      reason = "A local traffic anomaly met the configured threshold in two comparable covered buckets. No remote alert was sent.";
+    } else if (anomaly.state === "recovering") {
+      status = "Anomaly recovering"; tone = "warn";
+      reason = "One covered normal bucket is recorded; a second is required to resolve the local anomaly.";
+    } else if (anomaly.state === "unknown") {
+      status = "Anomaly state unknown"; tone = "warn";
+      reason = "A coverage or configuration gap prevents a current anomaly comparison. Missing data is not recovery.";
     } else if (!gauges) {
       status = "Current state unavailable"; tone = "warn";
       reason = "Metrics are recorded, but current delivery gauges are unavailable.";
@@ -192,6 +315,8 @@
       holdUntil: holdUntil,
       activeOutage: activeOutage,
       outageSince: outageSince,
+      activeAnomaly: activeAnomaly,
+      anomalyState: anomaly.state || "unavailable",
       outcomes: outcomeSummary(report)
     };
   }
@@ -307,6 +432,8 @@
     var state = {
       range: "24h",
       day: "",
+      incidentCategory: "all",
+      incidentStatus: "all",
       report: null,
       lastSuccessAt: 0,
       lastRequestAt: 0,
@@ -320,12 +447,14 @@
     };
     var elements = {};
     [
-      "health-badge", "health-label", "health-reason", "daemon-version", "daemon-uptime", "active-agents", "poll-timeout",
+      "health-badge", "health-label", "health-reason", "daemon-version", "daemon-uptime", "active-agents", "active-turns", "poll-timeout",
       "range-group", "reporting-day", "refresh-button", "request-status", "error-banner", "interval-title", "interval-details", "timezone-label",
       "attempts-value", "attempts-note", "polls-value", "polls-note", "success-value", "success-note", "failure-value", "failure-note",
       "timeline-resolution", "traffic-chart", "chart-context", "series-data-summary", "series-table-body", "summary-title", "summary-subtitle", "summary-copy", "retry-count", "fallback-count",
       "refused-count", "unknown-count", "source-list", "gauge-list", "delivery-latency", "delivery-transitions", "limit-list", "hold-status",
-      "network-list", "outage-status", "collector-list", "coverage-status", "refresh-list", "refresh-note"
+      "network-list", "outage-status", "collector-list", "coverage-status", "refresh-list", "refresh-note",
+      "efficiency-requests", "efficiency-progress", "efficiency-polls", "efficiency-coverage", "efficiency-poll-only", "efficiency-active", "efficiency-no-request", "efficiency-board-edits",
+      "activity-list", "board-list", "anomaly-status", "incident-category", "incident-status-filter", "incident-filter-status", "incident-count", "incident-list"
     ].forEach(function (id) { elements[id] = doc.getElementById(id); });
 
     var sectionNav = doc.querySelector(".section-nav");
@@ -440,6 +569,7 @@
       setText("daemon-version", report.version || "Unknown");
       setText("daemon-uptime", report.uptime_ms ? formatDuration(report.uptime_ms) : "Not reported");
       setText("active-agents", Number(report.active_agents) >= 0 ? formatCount(report.active_agents) : "Not reported");
+      setText("active-turns", report.gauges ? formatCount(report.gauges.active_turns) : "Not reported");
       setText("poll-timeout", report.poll_ms ? formatDuration(report.poll_ms) : "Not reported");
       setText("timezone-label", "Timezone " + (report.zone || "UTC"));
 
@@ -475,6 +605,9 @@
       renderSources(totals, attemptsCoveredMinutes);
       renderGauges(summary.gauges);
       renderDelivery(totals, summary.gauges);
+      renderEfficiency(report);
+      renderActivity(report);
+      renderIncidents(report);
       renderLimits(report, totals, summary);
       renderNetwork(report, totals, summary);
       renderCollector(report, summary);
@@ -543,6 +676,190 @@
         ["Unknown transitions", formatCount(mapValue(delivery, "unknown"))]
       ], "No delivery transitions recorded.");
       if (gauges && count(gauges.unknown) > 0) { setText("delivery-latency", latency.textContent + " Current unknown work remains outstanding."); }
+    }
+
+    function renderEfficiency(report) {
+      var display = efficiencyDisplay(report.efficiency);
+      setText("efficiency-requests", display.requestsPerTurn);
+      setText("efficiency-progress", display.progressOverhead);
+      setText("efficiency-polls", display.pollsPerCoveredHour);
+      setText("efficiency-coverage", display.matchedCoverage);
+      setText("efficiency-poll-only", display.pollOnlyCoverage);
+      setText("efficiency-active", display.activeCoverage);
+      setText("efficiency-no-request", display.noRequestCoverage);
+      setText("efficiency-board-edits", display.boardEditAttempts);
+    }
+
+    function renderActivity(report) {
+      var list = elements["activity-list"];
+      if (!list) { return; }
+      list.replaceChildren();
+      var activity = report.activity || {};
+      var runtimes = Object.keys(activity).sort();
+      if (!runtimes.length) {
+        var empty = doc.createElement("li");
+        empty.className = "empty-row";
+        empty.textContent = "No committed turn activity is available for this interval. Missing activity is not zero.";
+        list.appendChild(empty);
+      }
+      var runtimeLabels = { pi: "Pi", claude: "Claude Code (including CUX)", codex: "Codex", other: "Other runtime" };
+      var toolLabels = { read: "read", edit: "edit", shell: "shell", search: "search", web: "web", subagent: "subagent", plan: "plan", other: "other" };
+      var outcomeLabels = { final: "final", error: "error", interrupted: "interrupted", other: "other" };
+      var resultLabels = { ok: "ok", failed: "failed", other: "other" };
+      var progressLabels = { show: "show", normalize: "normalize", finish: "finish", remove: "remove", other: "other" };
+      function sum(values) {
+        return Object.keys(values || {}).reduce(function (total, key) { return total + count(values[key]); }, 0);
+      }
+      function breakdown(values, allowed, labels) {
+        var counts = {};
+        Object.keys(values || {}).forEach(function (key) {
+          var normalized = allowed.indexOf(key) >= 0 ? key : "other";
+          counts[normalized] = count(counts[normalized]) + count(values[key]);
+        });
+        return allowed.filter(function (key) { return count(counts[key]) > 0; }).map(function (key) {
+          return labels[key] + " " + formatCount(counts[key]);
+        }).join(", ") || "none";
+      }
+      function percentile(summary, key) {
+        if (!summary || count(summary.samples) === 0) { return "N/A"; }
+        if (summary[key + "_over_5m"]) { return "5m+"; }
+        var value = summary[key + "_ms"];
+        return value == null ? "N/A" : formatDuration(value);
+      }
+      runtimes.forEach(function (runtime) {
+        var value = activity[runtime] || {};
+        var outcomes = value.outcomes || {};
+        var calls = value.tool_calls || {};
+        var results = value.tool_results || {};
+        var progress = value.progress || {};
+        var turnDuration = value.turn_duration || {};
+        var toolDuration = value.tool_duration || {};
+        var details = [
+          "Started " + formatCount(value.started) + " · completed " + formatCount(value.completed) +
+            " (final " + formatCount(outcomes.final) + ", error " + formatCount(outcomes.error) + ", interrupted " + formatCount(outcomes.interrupted) + ").",
+          "Queued answers " + formatCount(value.visible_answers) + " across " + formatCount(value.visible_parts) +
+            " visible parts; queued does not mean delivered.",
+          "Tool calls " + formatCount(sum(calls)) + " (" + breakdown(calls, ["read", "edit", "shell", "search", "web", "subagent", "plan", "other"], toolLabels) +
+            ") · results " + formatCount(sum(results)) + " (" + breakdown(results, ["ok", "failed", "other"], resultLabels) + ").",
+          "Progress actions requested " + formatCount(sum(progress)) + " (" + breakdown(progress, ["show", "normalize", "finish", "remove", "other"], progressLabels) + ").",
+          "Turn duration p50 " + percentile(turnDuration, "p50") + " · p95 " + percentile(turnDuration, "p95") + " (" + formatCount(turnDuration.samples) +
+            " samples); tool duration p50 " + percentile(toolDuration, "p50") + " · p95 " + percentile(toolDuration, "p95") + " (" + formatCount(toolDuration.samples) + " samples)."
+        ];
+        var item = doc.createElement("li");
+        item.className = "activity-entry";
+        var heading = doc.createElement("h3");
+        heading.textContent = runtimeLabels[runtime] || "Other runtime";
+        var summary = doc.createElement("p");
+        summary.textContent = details.join(" ");
+        item.appendChild(heading);
+        item.appendChild(summary);
+        list.appendChild(item);
+      });
+      var board = report.totals && report.totals.board || {};
+      var boardRows = [];
+      [
+        ["updated", "Updated (confirmed content change)"],
+        ["unchanged", "Unchanged"],
+        ["obsolete", "Superseded"],
+        ["suppressed", "Suppressed"],
+        ["failed", "Failed"],
+        ["other", "Other decision"]
+      ].forEach(function (entry) {
+        if (Object.prototype.hasOwnProperty.call(board, entry[0])) { boardRows.push([entry[1], formatCount(board[entry[0]])]); }
+      });
+      fillList("board-list", boardRows, "No board decision samples recorded for this interval.");
+    }
+
+    function renderAnomalyStatus(report) {
+      var anomaly = report.anomaly || {};
+      var samples = formatCount(anomaly.valid_samples);
+      var required = formatCount(anomaly.required_samples || 12);
+      var polling = anomaly.poll_ms ? formatDuration(anomaly.poll_ms) : "unknown";
+      var message;
+      var tone = "neutral";
+      switch (anomaly.state) {
+      case "cold_start":
+        message = "Warm-up: " + samples + " of " + required + " prior complete, comparable five-minute buckets for the " + polling + " polling setting. Gaps and configuration changes do not count as samples.";
+        break;
+      case "normal":
+        message = "Baseline ready: " + samples + " comparable buckets are available for the " + polling + " polling setting. No current anomaly is detected.";
+        break;
+      case "candidate":
+        message = "Candidate only: one complete bucket crossed the local threshold. A second consecutive covered breach is required before an anomaly is shown.";
+        break;
+      case "active":
+        tone = "warn";
+        message = "Local anomaly: the threshold held for two consecutive comparable buckets. Values and baseline are shown below; no Telegram message or automated action was sent.";
+        break;
+      case "recovering":
+        tone = "warn";
+        message = "Recovery is not confirmed: one covered normal bucket is recorded; a second is required. A gap is not recovery.";
+        break;
+      case "unknown":
+        tone = "warn";
+        message = "Anomaly state unknown: a coverage gap or polling-configuration change prevents comparison. No recovery is inferred.";
+        break;
+      case "unavailable":
+        message = "Anomaly detection is unavailable for this selection or retained detail. No anomaly state is inferred.";
+        break;
+      default:
+        message = "Anomaly status is not available.";
+      }
+      setText("anomaly-status", message);
+      setTextTone(elements["anomaly-status"], tone);
+    }
+
+    function renderIncidents(report) {
+      var all = Array.isArray(report.incidents) ? report.incidents : [];
+      var category = state.incidentCategory || "all";
+      var status = state.incidentStatus || "all";
+      var filtered = filterIncidents(all, category, status);
+      var list = elements["incident-list"];
+      if (list) {
+        list.replaceChildren();
+        if (!filtered.length) {
+          var empty = doc.createElement("li");
+          empty.className = "empty-row";
+          empty.textContent = all.length ? "No incidents match these filters." : "No incidents are recorded in this interval.";
+          list.appendChild(empty);
+        }
+        filtered.forEach(function (incident) {
+          var display = incidentDisplay(incident, report.zone);
+          var item = doc.createElement("li");
+          item.className = "incident-item";
+          var statusToken = ["active", "resolved", "unknown", "observed"].indexOf(incident.status) >= 0 ? incident.status : "unknown";
+          item.setAttribute("data-status", statusToken);
+          var heading = doc.createElement("div");
+          heading.className = "incident-heading";
+          var title = doc.createElement("h3");
+          title.textContent = display.category;
+          var badge = doc.createElement("span");
+          badge.className = "incident-status";
+          badge.textContent = display.status;
+          heading.appendChild(title);
+          heading.appendChild(badge);
+          var when = doc.createElement("p");
+          when.className = "incident-when";
+          when.textContent = display.when;
+          var duration = doc.createElement("p");
+          duration.className = "incident-duration";
+          duration.textContent = display.duration;
+          var details = doc.createElement("p");
+          details.className = "incident-details";
+          details.textContent = display.details;
+          item.appendChild(heading);
+          item.appendChild(when);
+          item.appendChild(duration);
+          item.appendChild(details);
+          list.appendChild(item);
+        });
+      }
+      setText("incident-count", filtered.length + " / " + all.length);
+      var categoryLabels = { all: "all categories", network: "network outages", telegram_429: "Telegram 429s", method_cooldown: "method cooldowns", chat_hold: "chat holds", delivery_unknown: "unknown deliveries", telemetry_gap: "telemetry gaps", traffic_anomaly: "traffic anomalies" };
+      var statusLabels = { all: "all statuses", active: "active", resolved: "resolved", unknown: "unknown", observed: "observed" };
+      setText("incident-filter-status", "Showing " + formatCount(filtered.length) + " of " + formatCount(all.length) + " incidents · " +
+        (categoryLabels[category] || "selected category") + " · " + (statusLabels[status] || "selected status") + ".");
+      renderAnomalyStatus(report);
     }
 
     function renderLimits(report, totals, summary) {
@@ -875,6 +1192,10 @@
     }
     queryFromLocation();
     syncControls();
+    var categoryFilter = elements["incident-category"];
+    var statusFilter = elements["incident-status-filter"];
+    if (categoryFilter && typeof categoryFilter.value === "string" && categoryFilter.value) { state.incidentCategory = categoryFilter.value; }
+    if (statusFilter && typeof statusFilter.value === "string" && statusFilter.value) { state.incidentStatus = statusFilter.value; }
     var group = elements["range-group"];
     if (group) {
       group.addEventListener("valuechange", function (event) {
@@ -906,6 +1227,24 @@
     if (dayControl) {
       dayControl.addEventListener("valuechange", function (event) { selectDay(event.detail && event.detail.value); });
     }
+    function onIncidentFilterChange(event, key, allowed) {
+      var value = event && event.detail && event.detail.value;
+      if (Array.isArray(value)) { value = value[0]; }
+      value = typeof value === "string" && allowed.indexOf(value) >= 0 ? value : "all";
+      if (state[key] === value) { return; }
+      state[key] = value;
+      if (state.report) { renderIncidents(state.report); }
+    }
+    if (categoryFilter) {
+      categoryFilter.addEventListener("valuechange", function (event) {
+        onIncidentFilterChange(event, "incidentCategory", ["all", "network", "telegram_429", "method_cooldown", "chat_hold", "delivery_unknown", "telemetry_gap", "traffic_anomaly"]);
+      });
+    }
+    if (statusFilter) {
+      statusFilter.addEventListener("valuechange", function (event) {
+        onIncidentFilterChange(event, "incidentStatus", ["all", "active", "resolved", "unknown", "observed"]);
+      });
+    }
     var refreshWrapper = doc.querySelector(".refresh");
     if (refreshWrapper) { refreshWrapper.addEventListener("action", function () { refresh(true); }); }
     if (doc.visibilityState === "visible") { refresh(false); }
@@ -933,6 +1272,9 @@
     RANGES: RANGES.slice(),
     buildQuery: buildQuery,
     chartBuckets: chartBuckets,
+    efficiencyDisplay: efficiencyDisplay,
+    filterIncidents: filterIncidents,
+    incidentDisplay: incidentDisplay,
     formatCoverage: formatCoverage,
     formatDuration: formatDuration,
     isDay: isDay,

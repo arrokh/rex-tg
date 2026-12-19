@@ -1,6 +1,9 @@
 package store
 
 import (
+	"encoding/json"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,7 +48,7 @@ func TestDeliveryMetricsObserveCommittedLogicalSentTransition(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("events = %+v, want one", events)
 	}
-	want := metrics.Event{Action: "delivery", State: OutboxSent, LatencyMS: 27_000}
+	want := metrics.Event{Action: "delivery", State: OutboxSent, PreviousState: OutboxPending, LatencyMS: 27_000}
 	if events[0] != want {
 		t.Fatalf("event = %+v, want %+v", events[0], want)
 	}
@@ -83,7 +86,7 @@ func TestDeliveryMetricsObserveRecoveredUnknownOutcomeOnce(t *testing.T) {
 	})
 
 	parts := must(s.RecoverSending(ctx))
-	if len(parts) != 2 || len(events) != 1 || events[0] != (metrics.Event{Action: "delivery", State: OutboxUnknown, LatencyMS: -1}) {
+	if len(parts) != 2 || len(events) != 1 || events[0] != (metrics.Event{Action: "delivery", State: OutboxUnknown, PreviousState: OutboxPending, LatencyMS: -1}) {
 		t.Fatalf("recovered parts=%+v events=%+v", parts, events)
 	}
 	if got := must(s.RecoverSending(ctx)); len(got) != 0 || len(events) != 1 {
@@ -123,13 +126,20 @@ func TestDeliveryMetricsCountStateTransitionsAndSkipOnce(t *testing.T) {
 	noErr(t, s.MarkPartFailed(ctx, id, 0, "synthetic failure"))
 	noErr(t, s.MarkPartFailed(ctx, id, 0, "synthetic failure"))
 
-	wantStates := []string{OutboxSkipped, OutboxUnknown, OutboxUnknown, OutboxFailed}
-	if len(events) != len(wantStates) {
-		t.Fatalf("events = %+v, want states %v", events, wantStates)
+	want := []metrics.Event{
+		{Action: "delivery", State: OutboxSkipped, LatencyMS: -1},
+		{Action: "delivery", State: OutboxUnknown, PreviousState: OutboxPending, LatencyMS: -1},
+		{Action: "delivery_resolution", State: "resent", PreviousState: OutboxUnknown},
+		{Action: "delivery", State: OutboxUnknown, PreviousState: OutboxPending, LatencyMS: -1},
+		{Action: "delivery_resolution", State: "resent", PreviousState: OutboxUnknown},
+		{Action: "delivery", State: OutboxFailed, PreviousState: OutboxPending, LatencyMS: -1},
 	}
-	for i, state := range wantStates {
-		if events[i].Action != "delivery" || events[i].State != state || events[i].LatencyMS != -1 {
-			t.Fatalf("event %d = %+v, want delivery %s with invalid latency", i, events[i], state)
+	if len(events) != len(want) {
+		t.Fatalf("events = %+v, want %+v", events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("event %d = %+v, want %+v", i, events[i], want[i])
 		}
 	}
 }
@@ -152,6 +162,25 @@ func TestDeliveryMetricsAreNotEmittedForRolledBackInsert(t *testing.T) {
 	}
 	if _, found, err := s.OutboxIDByKey(ctx, th.ID, skip.Key); err != nil || found {
 		t.Fatalf("rolled-back skip exists: found=%v err=%v", found, err)
+	}
+}
+
+func TestDashboardGaugesCountCurrentActiveTurnsWithoutSnapshotContent(t *testing.T) {
+	s := newStore(t)
+	active, _ := topic(t, s, 106)
+	ending, _ := topic(t, s, 107)
+	noErr(t, s.Set(ctx, "turn:"+strconv.FormatInt(active.ID, 10), `{"phase":"active","commentary":"SYNTHETIC_PRIVATE_TURN"}`))
+	noErr(t, s.Set(ctx, "turn:"+strconv.FormatInt(ending.ID, 10), `{"phase":"ending"}`))
+
+	got, err := s.DashboardGauges(ctx)
+	noErr(t, err)
+	if got.ActiveTurns != 2 {
+		t.Fatalf("active turns = %d, want 2", got.ActiveTurns)
+	}
+	encoded, err := json.Marshal(got)
+	noErr(t, err)
+	if strings.Contains(string(encoded), "SYNTHETIC_PRIVATE_TURN") || strings.Contains(string(encoded), strconv.FormatInt(active.ID, 10)) {
+		t.Fatalf("gauge contains turn content or identifier: %s", encoded)
 	}
 }
 

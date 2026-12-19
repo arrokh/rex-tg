@@ -176,6 +176,36 @@
   .stat-item { min-width: 0; padding: 12px 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-soft); }
   .stat-item dt { color: var(--muted); font-size: .76rem; }
   .stat-item dd { margin: 5px 0 0; font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .subsection-title { margin: 15px 0 3px; font-size: .88rem; }
+  .incident-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; margin: 9px 0; }
+  .incident-filter { min-width: 0; }
+  .incident-filter ui-field-label { display: block; margin: 0 0 6px; color: var(--muted); font-size: .77rem; font-weight: 650; }
+  .incident-filter ui-select, .incident-filter ui-select-trigger { display: block; width: 100%; }
+  .incident-filter ui-select-trigger button { display: flex; width: 100%; min-height: 44px; align-items: center; justify-content: space-between; gap: 9px; padding: 0 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); cursor: pointer; text-align: left; }
+  .incident-filter ui-select-trigger button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 2px; }
+  .incident-filter ui-select-content { z-index: 20; min-width: var(--anchor-width); max-height: min(18rem, var(--available-height, 18rem)); overflow: auto; padding: 5px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+  .incident-filter ui-select-item { display: flex; min-height: 44px; align-items: center; padding: 0 10px; border-radius: 7px; cursor: pointer; }
+  .incident-filter ui-select-item[data-highlighted], .incident-filter ui-select-item[data-selected] { background: var(--accent-soft); color: var(--accent); }
+  .incident-filter ui-select-item[data-disabled] { opacity: .55; cursor: not-allowed; }
+  #incidents { grid-column: 1 / -1; }
+  .activity-list { display: grid; gap: 0; margin: 10px 0 0; padding: 0; list-style: none; }
+  .activity-entry { min-width: 0; padding: 12px 2px; border-top: 1px solid var(--line); }
+  .activity-entry h3 { margin: 0; font-size: .88rem; }
+  .activity-entry p { margin: 5px 0 0; color: var(--muted); font-size: .79rem; overflow-wrap: anywhere; }
+  .activity-list .empty-row { color: var(--muted); }
+  .incident-list { display: grid; gap: 9px; margin: 13px 0 0; padding: 0; list-style: none; }
+  .incident-item { min-width: 0; padding: 12px 13px; border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: 11px; background: var(--surface-soft); }
+  .incident-item[data-status="active"] { border-left-color: var(--warn); }
+  .incident-item[data-status="unknown"] { border-left-color: var(--bad); }
+  .incident-item[data-status="resolved"] { border-left-color: var(--good); }
+  .incident-item[data-status="observed"] { border-left-color: var(--accent); }
+  .incident-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .incident-heading h3 { margin: 0; font-size: .9rem; }
+  .incident-status { flex: none; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .72rem; font-weight: 700; }
+  .incident-item[data-status="active"] .incident-status, .incident-item[data-status="unknown"] .incident-status { border-color: color-mix(in srgb, var(--warn) 42%, var(--line)); background: var(--warn-soft); color: var(--warn); }
+  .incident-item[data-status="resolved"] .incident-status { border-color: color-mix(in srgb, var(--good) 35%, var(--line)); background: var(--good-soft); color: var(--good); }
+  .incident-item[data-status="observed"] .incident-status { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: var(--accent-soft); color: var(--accent); }
+  .incident-when, .incident-duration, .incident-details { margin: 5px 0 0; color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; }
   .list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
   .list li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; padding: 9px 0; border-top: 1px solid var(--line); font-size: .84rem; }
   .list li:first-child { border-top: 0; }
@@ -225,6 +255,7 @@
     .metric-number { margin-top: 10px; font-size: 1.75rem; }
     .metric-note { font-size: .72rem; }
     .detail-grid { grid-template-columns: minmax(0,1fr); }
+    .incident-filters { grid-template-columns: minmax(0,1fr); }
     .section-nav { flex-wrap: wrap; overflow: visible; }
     .section-nav-label { flex-basis: 100%; }
     section[id] { scroll-margin-top: 132px; }
@@ -265,6 +296,7 @@
         <span>Version <strong id="daemon-version">—</strong></span>
         <span>Uptime <strong id="daemon-uptime">—</strong></span>
         <span>Active agents <strong id="active-agents">—</strong></span>
+        <span>Active turns <strong id="active-turns">—</strong></span>
         <span>Poll timeout <strong id="poll-timeout">—</strong></span>
       </div>
     </section>
@@ -292,6 +324,8 @@
       <span class="section-nav-label">On this page</span>
       <a href="#overview" aria-current="location">Overview</a>
       <a href="#traffic">Traffic</a>
+      <a href="#activity">Activity &amp; efficiency</a>
+      <a href="#incidents">Incidents</a>
       <a href="#delivery">Delivery</a>
       <a href="#rate-limits">Rate limits</a>
       <a href="#network">Network</a>
@@ -357,6 +391,63 @@
           <div class="stat-item"><dt>Unresolved outcomes</dt><dd id="unknown-count">—</dd></div>
         </dl>
         <ul class="list" id="source-list" aria-label="Attempts by bounded source and method"></ul>
+      </section>
+
+      <section class="panel" id="activity" aria-labelledby="activity-title">
+        <div class="panel-heading"><div><h2 id="activity-title">Agent activity &amp; efficiency</h2><p>Committed turn diagnostics, not message counts. Active turns above are a current gauge; runtime totals do not attribute HTTP attempts.</p></div></div>
+        <p class="summary-copy" id="efficiency-copy">Ratios use only time covered by both traffic and runtime metrics at the same polling setting. Requests/turn = non-poll attempts ÷ completed turns; progress overhead = progress HTTP attempts ÷ all non-poll attempts. Values show both counts. These are aggregate workload ratios, not per-agent attribution. Missing coverage or a zero denominator is N/A. Poll-only time does not mean user inactivity; missing intervals are excluded.</p>
+        <dl class="stat-list efficiency-list">
+          <div class="stat-item"><dt>Non-poll attempts / completed turns</dt><dd id="efficiency-requests">Not available</dd></div>
+          <div class="stat-item"><dt>Progress HTTP attempts / non-poll attempts</dt><dd id="efficiency-progress">Not available</dd></div>
+          <div class="stat-item"><dt>Long polls / matched covered hour</dt><dd id="efficiency-polls">Not available</dd></div>
+          <div class="stat-item"><dt>Matched coverage</dt><dd id="efficiency-coverage">Not available</dd></div>
+          <div class="stat-item"><dt>Poll-only coverage</dt><dd id="efficiency-poll-only">Not available</dd></div>
+          <div class="stat-item"><dt>Active-traffic coverage</dt><dd id="efficiency-active">Not available</dd></div>
+          <div class="stat-item"><dt>Matched coverage with no requests</dt><dd id="efficiency-no-request">Not available</dd></div>
+          <div class="stat-item"><dt>Board edit HTTP attempts</dt><dd id="efficiency-board-edits">Not available</dd></div>
+        </dl>
+        <p class="status-note">Progress actions requested are separate from HTTP attempts. Board decisions show updated, unchanged, superseded, suppressed and failed outcomes. Suppressed work is not a measured API saving.</p>
+        <ul class="activity-list" id="activity-list" aria-label="Turn and tool activity by runtime"></ul>
+        <h3 class="subsection-title">Board decisions</h3>
+        <ul class="list" id="board-list" aria-label="Board decision counts"></ul>
+      </section>
+
+      <section class="panel" id="incidents" aria-labelledby="incidents-title">
+        <div class="panel-heading"><div><h2 id="incidents-title">Incident timeline</h2><p>Observed local conditions. Unknown ends remain unknown; no remote alerts are sent.</p></div><span class="panel-tag" id="incident-count">—</span></div>
+        <div class="incident-filters">
+          <ui-field class="incident-filter">
+            <ui-field-label>Incident category</ui-field-label>
+            <ui-select id="incident-category" default-value="all">
+              <ui-select-trigger><button type="button"><ui-select-value></ui-select-value><span aria-hidden="true">⌄</span></button></ui-select-trigger>
+              <ui-select-content>
+                <ui-select-item value="all">All categories</ui-select-item>
+                <ui-select-item value="network">Network outage</ui-select-item>
+                <ui-select-item value="telegram_429">Telegram 429</ui-select-item>
+                <ui-select-item value="method_cooldown">Method cooldown</ui-select-item>
+                <ui-select-item value="chat_hold">Chat-wide hold</ui-select-item>
+                <ui-select-item value="delivery_unknown">Unknown delivery</ui-select-item>
+                <ui-select-item value="telemetry_gap">Telemetry gap</ui-select-item>
+                <ui-select-item value="traffic_anomaly">Traffic anomaly</ui-select-item>
+              </ui-select-content>
+            </ui-select>
+          </ui-field>
+          <ui-field class="incident-filter">
+            <ui-field-label>Incident status</ui-field-label>
+            <ui-select id="incident-status-filter" default-value="all">
+              <ui-select-trigger><button type="button"><ui-select-value></ui-select-value><span aria-hidden="true">⌄</span></button></ui-select-trigger>
+              <ui-select-content>
+                <ui-select-item value="all">All statuses</ui-select-item>
+                <ui-select-item value="active">Active</ui-select-item>
+                <ui-select-item value="resolved">Resolved</ui-select-item>
+                <ui-select-item value="unknown">Unknown</ui-select-item>
+                <ui-select-item value="observed">Observed</ui-select-item>
+              </ui-select-content>
+            </ui-select>
+          </ui-field>
+        </div>
+        <p class="status-note" id="incident-filter-status" aria-live="polite">Showing all incident categories and statuses.</p>
+        <div class="status-note" id="anomaly-status">Local traffic anomaly detection is warming up.</div>
+        <ol class="incident-list" id="incident-list" aria-label="Incidents and coverage gaps in the selected interval"></ol>
       </section>
 
       <section class="panel" id="delivery" aria-labelledby="delivery-title">

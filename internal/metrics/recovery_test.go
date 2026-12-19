@@ -75,6 +75,31 @@ func TestOutageRestoredAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestOutageRestoredFromIncidentEventsBeforeDailyRollup(t *testing.T) {
+	db := openTestStorage(t, "UTC")
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-4 * time.Minute).UnixMilli()
+	opened := storageBatch("recent-outage-open", now.Add(-5*time.Minute), Counts{})
+	opened.IncidentEvents = []IncidentEvent{{AtMS: start, SinceMS: start, Category: "network", State: "opened", Count: 1}}
+	if err := db.Write(t.Context(), opened); err != nil {
+		t.Fatal(err)
+	}
+	var c Collector
+	if got, err := c.restoreOutage(db, now); err != nil || got != start {
+		t.Fatalf("restored outage = %d, %v; want %d", got, err, start)
+	}
+
+	resolvedAt := now.Add(time.Minute).UnixMilli()
+	resolved := storageBatch("recent-outage-resolved", now, Counts{})
+	resolved.IncidentEvents = []IncidentEvent{{AtMS: resolvedAt, SinceMS: start, UntilMS: resolvedAt, Category: "network", State: "resolved", Count: 1}}
+	if err := db.Write(t.Context(), resolved); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.restoreOutage(db, now.Add(2*time.Minute)); err != nil || got != 0 {
+		t.Fatalf("restored resolved outage = %d, %v", got, err)
+	}
+}
+
 func TestStoredAttachmentLabelsAndSyntheticPrivacy(t *testing.T) {
 	db := openTestStorage(t, "UTC")
 	b := storageBatch("safe-attachments", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Counts{

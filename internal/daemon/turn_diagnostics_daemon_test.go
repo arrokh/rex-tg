@@ -1,9 +1,61 @@
 package daemon_test
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+
+	"rex-tg/internal/metrics"
 )
+
+func TestCommittedTurnActivityIsCountedOnceWithoutContent(t *testing.T) {
+	e := newEnv(t)
+	e.seedOwner()
+	p := e.newPi("pi-dashboard-activity")
+	e.start()
+	e.hookPi(p, "startup")
+	thread := e.openTopic()
+
+	p.User("SYNTHETIC_PRIVATE_PROMPT")
+	p.ToolCall("SYNTHETIC_PRIVATE_CALL", "SYNTHETIC_PRIVATE_COMMAND")
+	e.waitFor("progress shown for activity fixture", func() bool { return e.hasText(thread, "⏳ Working…") })
+	p.ToolResult("SYNTHETIC_PRIVATE_CALL")
+	p.Final("SYNTHETIC_PRIVATE_FINAL")
+	e.waitText(thread, "SYNTHETIC_PRIVATE_FINAL")
+	e.stop()
+
+	st, err := metrics.OpenStorage(e.cfg.MetricsPath(), e.cfg.Dashboard.Timezone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	batches, err := st.Read(context.Background(), time.Now().Add(-time.Hour), time.Now().Add(time.Second), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counts metrics.Counts
+	for _, batch := range batches {
+		counts.Add(batch.Counts)
+	}
+	pi := counts.Activity["pi"]
+	if pi.Started != 1 || pi.Outcomes["final"] != 1 || pi.ToolCalls["shell"] != 1 || pi.ToolResults["ok"] != 1 {
+		t.Fatalf("unexpected committed activity: %+v", pi)
+	}
+	if pi.VisibleAnswers != 1 || pi.VisibleParts != 1 || pi.Progress["show"] == 0 || pi.Progress["finish"] == 0 {
+		t.Fatalf("unexpected answer/progress activity: %+v", pi)
+	}
+	encoded, err := json.Marshal(counts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{"SYNTHETIC_PRIVATE_PROMPT", "SYNTHETIC_PRIVATE_CALL", "SYNTHETIC_PRIVATE_COMMAND", "SYNTHETIC_PRIVATE_FINAL"} {
+		if strings.Contains(string(encoded), private) {
+			t.Errorf("metrics contain private fixture value %q", private)
+		}
+	}
+}
 
 func TestTurnDiagnosticsLogAggregateCountersWithoutContent(t *testing.T) {
 	e := newEnv(t)
