@@ -51,9 +51,12 @@
   ensure(document.querySelector("#efficiency-progress").textContent === "20% (2 / 10)", "progress overhead does not show its matched numerator and denominator");
   ensure(document.querySelector("#efficiency-board-edits").textContent === "1", "board edit attempts are missing");
   ensure(/Queued answers 1 across 2 visible parts; queued does not mean delivered/.test(document.querySelector("#activity-list").textContent), "turn activity confuses queued answers with delivery");
-  ensure(/Actual 28/.test(document.querySelector("#incident-list").textContent), "incident timeline omits anomaly observations");
+  var anomalyItem = Array.from(document.querySelectorAll(".incident-item")).find(function (item) { return /Actual 28/.test(item.textContent); });
+  ensure(anomalyItem && anomalyItem.dataset.status === "observed" && anomalyItem.querySelector(".incident-status").textContent === "Observation", "proposed anomaly was presented as an active alert");
   ensure(document.querySelector("#incident-count").textContent === "7 / 7", "incident timeline does not show the unfiltered count");
   ensure(/two consecutive comparable buckets|two consecutive/i.test(document.querySelector("#anomaly-status").textContent), "anomaly status does not explain its local threshold");
+  ensure(document.querySelector("#anomaly-status").dataset.tone === "neutral", "proposed anomaly criteria were styled as an alert");
+  ensure(!/anomaly/i.test(document.querySelector("#health-label").textContent), "anomaly criteria changed the health alert state");
   var button = document.querySelector("#refresh-button");
   button.focus();
   ensure(document.activeElement === button, "refresh keyboard focus");

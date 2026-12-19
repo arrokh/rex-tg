@@ -126,10 +126,12 @@ test("incident filters combine category and status without mutating the report",
   var incidents = [
     { category: "network", status: "active" },
     { category: "network", status: "resolved" },
-    { category: "chat_hold", status: "active" }
+    { category: "chat_hold", status: "active" },
+    { category: "traffic_anomaly", status: "active" }
   ];
   assert.deepEqual(dashboard.filterIncidents(incidents, "network", "active"), [{ category: "network", status: "active" }]);
-  assert.equal(incidents.length, 3);
+  assert.deepEqual(dashboard.filterIncidents(incidents, "all", "observed"), [{ category: "traffic_anomaly", status: "active" }]);
+  assert.equal(incidents.length, 4);
 });
 
 test("incident methods are reduced to a fixed display label", function () {
@@ -163,15 +165,26 @@ test("unknown incidents do not invent an end or duration", function () {
   assert.match(display.details, /2/);
 });
 
-test("local anomaly status is visible without changing delivery outcome totals", function () {
+test("proposed anomaly observations stay informational and do not change health or delivery totals", function () {
   var report = cloneFixture();
   report.covered_ms = report.to - report.from;
   report.last_flush = report.now - 60000;
   report.anomaly = { state: "active", poll_ms: 30000, valid_samples: 24, required_samples: 12 };
   report.incidents = [{ category: "traffic_anomaly", status: "active" }];
   var summary = dashboard.summarizeReport(report);
-  assert.equal(summary.status, "Traffic anomaly");
+  assert.equal(summary.status, "Healthy");
+  assert.equal(summary.anomalyState, "active");
   assert.equal(summary.outcomes.unresolved, 1);
+});
+
+test("traffic anomaly timeline cards state that proposed criteria do not alert", function () {
+  var display = dashboard.incidentDisplay({
+    category: "traffic_anomaly", status: "active", start: 1735689600000, end: 0,
+    duration_ms: 0, count: 2, actual: 24, baseline: 4, threshold: 20, sample_size: 12, poll_ms: 30000
+  }, "UTC");
+  assert.equal(display.category, "Traffic anomaly observation");
+  assert.equal(display.status, "Observation");
+  assert.match(display.details, /Informational only; proposed detector settings are not alerts/);
 });
 
 test("duration labels use compact units", function () {

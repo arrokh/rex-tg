@@ -505,7 +505,7 @@ func detectTrafficAnomalies(rows []Batch, currentPoll int64, w window, to int64)
 			active.Evidence = "coverage gap; no recovery sample"
 		} else {
 			active.Status = "active"
-			active.Evidence = "two consecutive covered 5-minute buckets met the approved threshold"
+			active.Evidence = "two consecutive covered 5-minute buckets met the proposed observation threshold"
 		}
 		out = append(out, active)
 	}

@@ -126,7 +126,7 @@
       chat_hold: "Chat-wide hold",
       delivery_unknown: "Unknown delivery",
       telemetry_gap: "Telemetry gap",
-      traffic_anomaly: "Traffic anomaly"
+      traffic_anomaly: "Traffic anomaly observation"
     };
     var statusLabels = { active: "Active", resolved: "Resolved", unknown: "Unknown", observed: "Observed" };
     var methodLabels = {
@@ -139,6 +139,7 @@
     };
     var category = categoryLabels[i.category] || "Other incident";
     var status = statusLabels[i.status] || "Unknown";
+    var displayStatus = i.category === "traffic_anomaly" && i.status === "active" ? "Observation" : status;
     var start = timestamp(i.start), end = timestamp(i.end);
     var dailyGapEnvelope = i.category === "telemetry_gap" && String(i.evidence || "").indexOf("exact gap boundaries unavailable") >= 0;
     var when = start ? (i.category === "telegram_429" ? "Observed " : "Started ") + formatStamp(start, zone, true) : "Start unavailable";
@@ -168,6 +169,7 @@
     if (i.method) { details.push("Method " + (methodLabels[i.method] || methodLabels.other)); }
     if (count(i.count) > 1) { details.push("Count " + formatCount(i.count)); }
     if (i.category === "traffic_anomaly") {
+      details.push("Informational only; proposed detector settings are not alerts.");
       details.push("Actual " + formatCount(i.actual) + " · median " + Number(i.baseline || 0).toLocaleString(undefined, { maximumFractionDigits: 1 }) +
         " · threshold " + Number(i.threshold || 0).toLocaleString(undefined, { maximumFractionDigits: 1 }) +
         " · " + formatCount(i.sample_size) + " baseline samples · " + formatDuration(i.poll_ms) + " polling setting");
@@ -184,13 +186,17 @@
     } else if (i.category === "telemetry_gap") {
       details.push(i.evidence || "Coverage is missing; absence is not zero.");
     }
-    return { category: category, status: status, when: when, duration: duration, details: details.join(" · ") || "No additional details." };
+    return { category: category, status: displayStatus, when: when, duration: duration, details: details.join(" · ") || "No additional details." };
+  }
+
+  function displayIncidentStatus(item) {
+    return item && item.category === "traffic_anomaly" && item.status === "active" ? "observed" : item && item.status;
   }
 
   function filterIncidents(incidents, category, status) {
     if (!Array.isArray(incidents)) { return []; }
     return incidents.filter(function (item) {
-      return item && (category === "all" || item.category === category) && (status === "all" || item.status === status);
+      return item && (category === "all" || item.category === category) && (status === "all" || displayIncidentStatus(item) === status);
     });
   }
 
@@ -252,9 +258,6 @@
     var activeHold = !!holdUntil && holdUntil > now;
     var activeOutage = !!outageSince && timestamp(totals.last_recovery) < outageSince;
     var anomaly = report.anomaly || {};
-    var activeAnomaly = anomaly.state === "active" || (Array.isArray(report.incidents) && report.incidents.some(function (item) {
-      return item && item.category === "traffic_anomaly" && item.status === "active";
-    }));
     var lastFlush = timestamp(report.last_flush);
     var stale = !lastFlush || (now > lastFlush && now - lastFlush > STALE_MS);
     var hasCoverage = coveredMS > 0;
@@ -278,15 +281,6 @@
       reason = count(gauges.unknown) > 0
         ? formatCount(gauges.unknown) + " current outbox item(s) have an unknown outcome. They are not shown as sent."
         : formatCount(gauges.failed) + " current outbox item(s) are failed and need attention.";
-    } else if (activeAnomaly) {
-      status = "Traffic anomaly"; tone = "warn";
-      reason = "A local traffic anomaly met the configured threshold in two comparable covered buckets. No remote alert was sent.";
-    } else if (anomaly.state === "recovering") {
-      status = "Anomaly recovering"; tone = "warn";
-      reason = "One covered normal bucket is recorded; a second is required to resolve the local anomaly.";
-    } else if (anomaly.state === "unknown") {
-      status = "Anomaly state unknown"; tone = "warn";
-      reason = "A coverage or configuration gap prevents a current anomaly comparison. Missing data is not recovery.";
     } else if (!gauges) {
       status = "Current state unavailable"; tone = "warn";
       reason = "Metrics are recorded, but current delivery gauges are unavailable.";
@@ -315,7 +309,6 @@
       holdUntil: holdUntil,
       activeOutage: activeOutage,
       outageSince: outageSince,
-      activeAnomaly: activeAnomaly,
       anomalyState: anomaly.state || "unavailable",
       outcomes: outcomeSummary(report)
     };
@@ -779,28 +772,25 @@
       var tone = "neutral";
       switch (anomaly.state) {
       case "cold_start":
-        message = "Warm-up: " + samples + " of " + required + " prior complete, comparable five-minute buckets for the " + polling + " polling setting. Gaps and configuration changes do not count as samples.";
+        message = "Informational only: proposed criteria are warming up with " + samples + " of " + required + " prior complete, comparable five-minute buckets for the " + polling + " polling setting. Gaps and configuration changes do not count as samples.";
         break;
       case "normal":
-        message = "Baseline ready: " + samples + " comparable buckets are available for the " + polling + " polling setting. No current anomaly is detected.";
+        message = "Informational only: no anomaly was observed under the proposed criteria in " + samples + " comparable buckets for the " + polling + " polling setting.";
         break;
       case "candidate":
-        message = "Candidate only: one complete bucket crossed the local threshold. A second consecutive covered breach is required before an anomaly is shown.";
+        message = "Proposed-rule candidate only: one complete bucket crossed the local threshold. A second consecutive covered breach is required before an observation is recorded.";
         break;
       case "active":
-        tone = "warn";
-        message = "Local anomaly: the threshold held for two consecutive comparable buckets. Values and baseline are shown below; no Telegram message or automated action was sent.";
+        message = "Informational observation under proposed criteria: two consecutive comparable buckets met the threshold. Values and baseline are shown; this is not an alert, and no Telegram message or automated action was sent.";
         break;
       case "recovering":
-        tone = "warn";
-        message = "Recovery is not confirmed: one covered normal bucket is recorded; a second is required. A gap is not recovery.";
+        message = "Informational status: one covered normal bucket is recorded; a second is needed to resolve the observation. A gap is not recovery.";
         break;
       case "unknown":
-        tone = "warn";
-        message = "Anomaly state unknown: a coverage gap or polling-configuration change prevents comparison. No recovery is inferred.";
+        message = "Comparison state is unknown: a coverage gap or polling-configuration change prevents comparison. This is not an alert, and no recovery is inferred.";
         break;
       case "unavailable":
-        message = "Anomaly detection is unavailable for this selection or retained detail. No anomaly state is inferred.";
+        message = "The informational detector is unavailable for this selection or retained detail. No alert is generated.";
         break;
       default:
         message = "Anomaly status is not available.";
@@ -827,7 +817,8 @@
           var display = incidentDisplay(incident, report.zone);
           var item = doc.createElement("li");
           item.className = "incident-item";
-          var statusToken = ["active", "resolved", "unknown", "observed"].indexOf(incident.status) >= 0 ? incident.status : "unknown";
+          var displayStatus = displayIncidentStatus(incident);
+          var statusToken = ["active", "resolved", "unknown", "observed"].indexOf(displayStatus) >= 0 ? displayStatus : "unknown";
           item.setAttribute("data-status", statusToken);
           var heading = doc.createElement("div");
           heading.className = "incident-heading";
