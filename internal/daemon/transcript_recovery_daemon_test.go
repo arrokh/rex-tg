@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"rex-tg/internal/metrics"
 	"rex-tg/internal/turn"
 )
 
@@ -209,5 +211,23 @@ func TestBatchFailureReplaysTrackerOnceAndRestoresSnapshot(t *testing.T) {
 	snapshot, ok = readSnapshot()
 	if !ok || len(snapshot.Calls) != 1 || snapshot.Calls[0].ID != "retry-call" {
 		t.Fatalf("restored tracker snapshot = %+v, found %v", snapshot, ok)
+	}
+	e.stop()
+	metricStore, err := metrics.OpenStorage(e.cfg.MetricsPath(), e.cfg.Dashboard.Timezone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer metricStore.Close()
+	batches, err := metricStore.Read(ctx, time.Now().Add(-time.Hour), time.Now().Add(time.Second), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counts metrics.Counts
+	for _, batch := range batches {
+		counts.Add(batch.Counts)
+	}
+	pi := counts.Activity["pi"]
+	if pi.Outcomes["final"] != 1 || pi.ToolCalls["shell"] != 1 || pi.ToolResults["ok"] != 1 || pi.VisibleAnswers != 1 {
+		t.Fatalf("failed-batch replay or saved-cursor restart duplicated activity: %+v", pi)
 	}
 }

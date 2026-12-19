@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 3,
   "version": "0.7.0-dev",
   "zone": "UTC",
   "from": 1765800000000,
@@ -15,6 +15,7 @@
   "active_agents": 3,
   "gauges": {
     "queued": 3,
+    "active_turns": 2,
     "typing": 1,
     "pending": 2,
     "sending": 1,
@@ -49,13 +50,12 @@
     "max_retry_ms": 60000,
     "sources": {
       "polling.getUpdates": 3,
-      "outbox.sendMessage": 10
+      "outbox.sendMessage": 9,
+      "agents_board.editMessageText": 1
     },
     "retry_sources": {"outbox.sendMessage": 2},
     "fallback_sources": {"outbox.sendMessage": 1},
-    "limit_sources": {
-      "outbox.sendMessage": 1
-    },
+    "limit_sources": {"outbox.sendMessage": 1},
     "delivery": {
       "sent": 7,
       "failed": 1,
@@ -68,15 +68,71 @@
     "recoveries": 1,
     "last_outage": 1765839600000,
     "last_recovery": 1765872000000,
-    "cooldown_until": 0
+    "cooldown_until": 0,
+    "board": {
+      "updated": 2,
+      "unchanged": 1,
+      "obsolete": 1,
+      "suppressed": 1,
+      "failed": 1
+    }
   },
+  "efficiency": {
+    "matched_covered_ms": 3600000,
+    "non_poll_attempts": 10,
+    "completed_turns": 2,
+    "requests_per_turn": 5,
+    "progress_attempts": 2,
+    "progress_overhead": 0.2,
+    "polls": 3,
+    "polls_per_covered_hour": 3,
+    "poll_only_covered_ms": 1800000,
+    "active_covered_ms": 1800000,
+    "board_edit_attempts": 1
+  },
+  "activity": {
+    "pi": {
+      "started": 2,
+      "completed": 2,
+      "outcomes": {"final": 1, "interrupted": 1},
+      "turn_duration": {"samples": 2, "p50_ms": 30000, "p95_ms": 60000, "p50_over_5m": false, "p95_over_5m": false},
+      "visible_answers": 1,
+      "visible_parts": 2,
+      "progress": {"show": 1, "normalize": 1},
+      "tool_calls": {"read": 4, "edit": 1, "other": 1},
+      "tool_results": {"ok": 5, "failed": 1},
+      "tool_duration": {"samples": 6, "p50_ms": 1000, "p95_ms": 30000, "p50_over_5m": false, "p95_over_5m": false}
+    },
+    "codex": {
+      "started": 1,
+      "completed": 0,
+      "outcomes": {},
+      "turn_duration": {"samples": 0, "p50_ms": null, "p95_ms": null, "p50_over_5m": false, "p95_over_5m": false},
+      "visible_answers": 0,
+      "visible_parts": 0,
+      "progress": {},
+      "tool_calls": {},
+      "tool_results": {},
+      "tool_duration": {"samples": 0, "p50_ms": null, "p95_ms": null, "p50_over_5m": false, "p95_over_5m": false}
+    }
+  },
+  "incidents": [
+    {"category": "network", "status": "resolved", "start": 1765839600000, "end": 1765872000000, "duration_ms": 32400000, "count": 1, "started_in_range": true, "evidence": "normal response confirmed"},
+    {"category": "telegram_429", "status": "observed", "start": 1765840000000, "end": 1765840000000, "duration_ms": 0, "count": 1, "started_in_range": true, "evidence": "Telegram returned HTTP 429"},
+    {"category": "method_cooldown", "status": "active", "method": "sendMessage", "start": 1765840000000, "end": 1765890000000, "duration_ms": 45600000, "count": 1, "started_in_range": true, "evidence": "429 retry_after deadline"},
+    {"category": "chat_hold", "status": "active", "method": "sendMessage", "start": 1765880000000, "end": 1765890000000, "duration_ms": 6400000, "count": 1, "started_in_range": true, "evidence": "Telegram chat hold deadline"},
+    {"category": "delivery_unknown", "status": "unknown", "start": 1765884000000, "end": 1765886400000, "duration_ms": 0, "count": 1, "started_in_range": true, "evidence": "delivery state may have changed during a telemetry gap"},
+    {"category": "telemetry_gap", "status": "unknown", "start": 1765879200000, "end": 1765886400000, "duration_ms": 0, "count": 1, "started_in_range": true, "evidence": "coverage missing; absence is not zero"},
+    {"category": "traffic_anomaly", "status": "active", "start": 1765860000000, "end": 1765886400000, "duration_ms": 26400000, "count": 2, "started_in_range": true, "actual": 28, "baseline": 4, "threshold": 20, "sample_size": 24, "poll_ms": 30000, "evidence": "non-poll attempts exceeded 3x the preceding covered-bucket median"}
+  ],
+  "anomaly": {"state": "active", "poll_ms": 30000, "valid_samples": 24, "required_samples": 12},
   "series": [
-    { "start": 1765800000000, "end": 1765814400000, "covered_ms": 14400000, "attempts": 2, "polls": 1, "limits": 0 },
-    { "start": 1765814400000, "end": 1765828800000, "covered_ms": 14400000, "attempts": 1, "polls": 0, "limits": 0 },
-    { "start": 1765828800000, "end": 1765843200000, "covered_ms": 14400000, "attempts": 2, "polls": 1, "limits": 1 },
-    { "start": 1765843200000, "end": 1765857600000, "covered_ms": 14400000, "attempts": 4, "polls": 0, "limits": 0 },
-    { "start": 1765857600000, "end": 1765872000000, "covered_ms": 10800000, "attempts": 1, "polls": 1, "limits": 0 },
-    { "start": 1765872000000, "end": 1765879200000, "covered_ms": 7200000, "attempts": 3, "polls": 0, "limits": 0 },
-    { "start": 1765879200000, "end": 1765886400000, "covered_ms": 0, "attempts": 0, "polls": 0, "limits": 0 }
+    {"start": 1765800000000, "end": 1765814400000, "covered_ms": 14400000, "attempts": 2, "polls": 1, "limits": 0},
+    {"start": 1765814400000, "end": 1765828800000, "covered_ms": 14400000, "attempts": 1, "polls": 0, "limits": 0},
+    {"start": 1765828800000, "end": 1765843200000, "covered_ms": 14400000, "attempts": 2, "polls": 1, "limits": 1},
+    {"start": 1765843200000, "end": 1765857600000, "covered_ms": 14400000, "attempts": 4, "polls": 0, "limits": 0},
+    {"start": 1765857600000, "end": 1765872000000, "covered_ms": 10800000, "attempts": 1, "polls": 1, "limits": 0},
+    {"start": 1765872000000, "end": 1765879200000, "covered_ms": 7200000, "attempts": 3, "polls": 0, "limits": 0},
+    {"start": 1765879200000, "end": 1765886400000, "covered_ms": 0, "attempts": 0, "polls": 0, "limits": 0}
   ]
 }

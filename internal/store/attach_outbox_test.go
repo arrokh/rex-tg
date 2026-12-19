@@ -42,7 +42,7 @@ func TestAttachToTopicDiscardsOldPendingOutput(t *testing.T) {
 	if row.State != OutboxFailed || len(row.Parts) != 1 || row.Parts[0].State != OutboxFailed {
 		t.Fatalf("old output was not discarded: %+v", row)
 	}
-	if len(events) != 1 || events[0] != (metrics.Event{Action: "delivery", State: OutboxFailed, LatencyMS: -1}) {
+	if len(events) != 1 || events[0] != (metrics.Event{Action: "delivery", State: OutboxFailed, PreviousState: OutboxPending, LatencyMS: -1}) {
 		t.Fatalf("delivery events = %+v", events)
 	}
 	parts := must(s.NextParts(ctx))
