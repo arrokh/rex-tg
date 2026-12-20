@@ -3,6 +3,7 @@
 /dist/
 
 # Local state and test artifacts
+/.pi/
 *.db
 *.db-shm
 *.db-wal
