@@ -155,14 +155,13 @@ func (c *Client) streamEvents(ctx context.Context, events chan<- Event, errs cha
 	}
 	waitErr := cmd.Wait()
 
-	if dropped > 0 {
-		select {
-		case errs <- &DroppedError{Count: dropped}:
-		default:
-		}
-	}
 	if ctx.Err() != nil {
 		return
+	}
+	if dropped > 0 {
+		// No more events can trigger flushDropped. Close events first so
+		// an events-first consumer can make room for the pending count.
+		final(&DroppedError{Count: dropped})
 	}
 	switch {
 	case scanErr != nil:

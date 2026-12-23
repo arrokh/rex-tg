@@ -163,6 +163,7 @@ func (c *Client) Events(ctx) (<-chan Event, <-chan error)           // `rex even
 - `Tab{Label, CWD string; Command []string}` and `Started{SessionID, WindowID, BlockID string}`. `NewSession` and `NewWindow` refuse a name that starts with `-` (rex would read it as an option), a relative folder, and an empty command, before running rex. They are never retried: after a failure the tab may exist anyway. `RenameWindow` and `RenameBlock` refuse a tab, a pane, or a name that starts with `-`, and an empty session.
 - `StatusRecord{ID, State, Kind, App, EffectiveApp, Title, Msg string; UpdatedAt time.Time; Owner *ProcOwner}`.
 - `Event{Type EventType; SessionID, BlockID string; Status *StatusRecord; Received time.Time; Raw json.RawMessage}` with types `SessionCreated`, `SessionRemoved`, `BlockCreated`, `BlockClosed`, `ProgramStatusChanged`, `ProcessChanged`, `PwdChanged`, `TitleChanged`, `OtherEvent`. `progress_report` and client join/leave events are dropped.
+- `Events` reads without waiting for a slow consumer. When the stream ends, it closes the event channel and reports any pending drop count before the exit error. Drain the error channel or cancel the context.
 - `rextest.New(t)` builds or provides a fake `rex` binary that answers commands from a scenario, logs every call (arguments and stdin), and can stream scripted events.
 
 ## internal/metrics
