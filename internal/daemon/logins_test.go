@@ -85,6 +85,7 @@ func TestAnnotWrongPlace(t *testing.T) {
 	d := storeDaemon(t)
 	ctx := context.Background()
 	const chat = int64(42)
+	d.ownerChat = chat
 	link := func(native string, topic int64) store.Thread {
 		c, err := d.st.UpsertConversation(ctx, store.Conversation{Runtime: agents.Pi, NativeID: native, Transcript: "/t/" + native, CWD: "/w"})
 		if err != nil {

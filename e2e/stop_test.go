@@ -133,31 +133,7 @@ func newStopEnv(t *testing.T, think time.Duration) *stopEnv {
 		t.Fatalf("rex new: %v\n%s", err, out)
 	}
 
-	var openBtn string
-	var listID int64
-	eventually(t, 40*time.Second, "/agents to list the pane with an Open button", func() bool {
-		before := len(e.tg.Messages(chatID))
-		e.tg.PushMessage(chatID, 0, ownerID, "/agents")
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			for _, m := range e.tg.Messages(chatID)[before:] {
-				if !m.FromBot || m.Markup == nil || strings.Contains(m.Text, "waiting for session") {
-					continue
-				}
-				for _, row := range m.Markup.InlineKeyboard {
-					for _, b := range row {
-						if strings.HasPrefix(b.Text, "Open") && strings.HasPrefix(b.CallbackData, "o:") {
-							openBtn, listID = b.CallbackData, m.ID
-							return true
-						}
-					}
-				}
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		return false
-	})
-	e.tg.PushCallback(chatID, 0, ownerID, listID, openBtn)
+	e.openReadyAgent()
 	eventually(t, 20*time.Second, "topic creation", func() bool {
 		for _, tp := range e.tg.Topics(chatID) {
 			if !tp.Deleted {
@@ -204,29 +180,40 @@ func (e *stopEnv) waitClosed(thread int64) {
 	})
 }
 
-func (e *stopEnv) openAgentAgain(oldThread int64) int64 {
+// /agents offers Open even before it has matched the pane to a session.
+// Wait for a ready listing on both startup and resume, then press Open once.
+func (e *stopEnv) openReadyAgent() {
 	e.t.Helper()
-	before := len(e.tg.Messages(chatID))
-	e.tg.PushMessage(chatID, 0, ownerID, "/agents")
 	var openBtn string
 	var listID int64
-	eventually(e.t, 20*time.Second, "the resumed agent's Open button", func() bool {
-		for _, m := range e.tg.Messages(chatID)[before:] {
-			if !m.FromBot || m.Markup == nil {
-				continue
-			}
-			for _, row := range m.Markup.InlineKeyboard {
-				for _, b := range row {
-					if strings.HasPrefix(b.CallbackData, "o:") {
-						openBtn, listID = b.CallbackData, m.ID
-						return true
+	eventually(e.t, 40*time.Second, "/agents to list the pane with an Open button", func() bool {
+		before := len(e.tg.Messages(chatID))
+		e.tg.PushMessage(chatID, 0, ownerID, "/agents")
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, m := range e.tg.Messages(chatID)[before:] {
+				if !m.FromBot || m.Markup == nil || strings.Contains(m.Text, "waiting for session") {
+					continue
+				}
+				for _, row := range m.Markup.InlineKeyboard {
+					for _, b := range row {
+						if strings.HasPrefix(b.Text, "Open") && strings.HasPrefix(b.CallbackData, "o:") {
+							openBtn, listID = b.CallbackData, m.ID
+							return true
+						}
 					}
 				}
 			}
+			time.Sleep(100 * time.Millisecond)
 		}
 		return false
 	})
 	e.tg.PushCallback(chatID, 0, ownerID, listID, openBtn)
+}
+
+func (e *stopEnv) openAgentAgain(oldThread int64) int64 {
+	e.t.Helper()
+	e.openReadyAgent()
 	eventually(e.t, 20*time.Second, "a replacement topic", func() bool {
 		for _, tp := range e.tg.Topics(chatID) {
 			if tp.ThreadID != oldThread && !tp.Closed && !tp.Deleted {
