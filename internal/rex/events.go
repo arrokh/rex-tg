@@ -63,11 +63,11 @@ const (
 
 // Events starts `rex events --all --json` and streams parsed events.
 //
-// Both channels are closed when the stream ends. The process is killed when
-// ctx is cancelled; that is not reported as an error. If the process exits by
-// itself, or the output cannot be read, one error is sent before the close.
-// A slow consumer never blocks the reader: when the event buffer is full the
-// event is dropped and a *DroppedError is reported.
+// A full event buffer drops events rather than blocking the reader.
+// When the stream ends, Events closes the event channel, reports any
+// pending drops as a *DroppedError, then sends the terminal error and
+// closes the error channel. Drain the error channel or cancel ctx.
+// Cancellation kills the process and may interrupt either final report.
 func (c *Client) Events(ctx context.Context) (<-chan Event, <-chan error) {
 	events := make(chan Event, eventBuffer)
 	errs := make(chan error, errBuffer)
