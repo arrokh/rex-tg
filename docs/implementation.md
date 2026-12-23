@@ -344,7 +344,7 @@ func DevIno(fi os.FileInfo) string
 ```
 
 - `Options{Poll time.Duration (default 1 s); MaxLine int (default 8 MiB)}`.
-- Waits for a missing file. Reads only complete lines and keeps a partial last line until its newline arrives. A replaced file (new `DevIno`) or a shorter file restarts at 0 and sets `Reset`. Lines over `MaxLine` are skipped and counted in `Skipped`. Uses fsnotify plus the poll.
+- Waits for a missing file. Reads only complete lines and keeps a partial last line until its newline arrives. A replaced file (new `DevIno`) or a shorter file restarts at 0 and sets `Reset`. If the file is empty or its first line is incomplete, the reset waits for the first complete line. Lines over `MaxLine` are skipped and counted in `Skipped`. Uses fsnotify plus the poll.
 
 ## internal/turn
 
