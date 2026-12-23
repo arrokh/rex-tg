@@ -2,7 +2,6 @@ package daemon_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -272,16 +271,8 @@ func TestTopicSetupFailureClosesTheUninitializedTopic(t *testing.T) {
 
 	// Fail only the intro insert. The rest of the database stays usable, so
 	// setup must close the linked topic instead of starting its tailer.
-	db, err := sql.Open("sqlite", e.cfg.DBPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.Exec(`CREATE TRIGGER reject_topic_intro BEFORE INSERT ON outbox
+	sqliteExec(t, e.cfg.DBPath(), `CREATE TRIGGER reject_topic_intro BEFORE INSERT ON outbox
 		WHEN NEW.event_key LIKE 'intro:%' BEGIN SELECT RAISE(ABORT, 'blocked intro'); END`)
-	_ = db.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	e.pressButton(list, open)
 	var thread int64

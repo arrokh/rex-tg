@@ -32,9 +32,9 @@ Go **1.27.3 or newer** is required for this project's checks; `.tool-versions` i
 
 ## Merging into main
 
-Only the repository maintainer can merge. Keep your PR up to date with `main`. The required **Go checks (macOS)** job runs `make check TEST_PARALLEL=1`, vets the end-to-end tests, and builds the binary. Run `make e2e` locally for the changes listed above. The hosted runner does not have Rex installed.
+Only the repository maintainer can merge. Keep your PR up to date with `main`. The required **Go unit tests (Linux)** job runs `go test -parallel=4 ./...`. Run `make e2e` locally for the changes listed above. Hosted runners do not have Rex installed.
 
-After a successful push to `main`, GitHub Actions keeps the macOS build for seven days. This is a CI artifact, not a signed release. Run `chmod +x rex-tg` after extracting it. Releases remain manual.
+After a merge into `main`, GitHub Actions reruns the Linux tests. If they pass, a macOS runner runs `make check TEST_PARALLEL=1`, vets the end-to-end tests, and builds the binary. GitHub keeps the macOS build for seven days. This is a CI artifact, not a signed release. Run `chmod +x rex-tg` after extracting it. Releases remain manual.
 
 ## Safety rules for code and examples
 

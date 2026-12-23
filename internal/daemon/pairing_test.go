@@ -113,9 +113,9 @@ func TestPairingNewCodeClearsCounts(t *testing.T) {
 func TestPairingSaveFailureKeepsCodeValid(t *testing.T) {
 	e := newEnv(t)
 	code := pairingCode(t, e)
-	e.start()
 	sqliteExec(t, e.cfg.DBPath(), `CREATE TRIGGER refuse_owner BEFORE INSERT ON kv
 		WHEN NEW.key = 'owner_user_id' BEGIN SELECT RAISE(ABORT, 'refuse owner'); END`)
+	e.start()
 	e.tg.PushMessage(chatID, 0, ownerID, "/start "+code)
 	e.waitText(0, "could not save the pairing")
 	st := e.peek()

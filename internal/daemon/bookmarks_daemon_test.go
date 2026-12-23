@@ -89,6 +89,23 @@ func TestBookmarkReplyKeepsMainChatSourceFromTopic(t *testing.T) {
 	}
 }
 
+// The fake Telegram server sees the message before the sender records its ID.
+func waitSentAnswer(t *testing.T, e *env, threadID, messageID int64) store.OutboxRow {
+	t.Helper()
+	st := e.peek()
+	var row store.OutboxRow
+	e.waitFor("sent answer in the outbox", func() bool {
+		var found bool
+		var err error
+		row, found, err = st.OutboxRowBySentMessage(context.Background(), threadID, messageID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	})
+	return row
+}
+
 func TestLegacyBookmarkCallbackSavesFullAnswerAndRemovesControls(t *testing.T) {
 	e, p, thread := piTopicCfg(t, "pi-bookmark-answer", func(*env) {})
 	answer := "# Plan\n\nThe complete **answer** remains available.\n\nLast detail."
@@ -100,10 +117,7 @@ func TestLegacyBookmarkCallbackSavesFullAnswerAndRemovesControls(t *testing.T) {
 		t.Fatalf("new answer still has a Bookmark button: %+v", message.Markup)
 	}
 	threadID := storeThreadID(t, e)
-	row, found, err := e.peek().OutboxRowBySentMessage(context.Background(), threadID, message.ID)
-	if err != nil || !found {
-		t.Fatalf("answer outbox row: found=%v err=%v", found, err)
-	}
+	row := waitSentAnswer(t, e, threadID, message.ID)
 	data := fmt.Sprintf("bm:%d", row.ID) // simulate a callback from a message sent by an older release
 	e.pressButton(message, data)
 	e.waitFor("saved answer callback", func() bool {
@@ -150,10 +164,7 @@ func TestLegacyBookmarkRemovalCanBeCancelledWithoutRestoringControls(t *testing.
 	p.Final("Keep this saved copy.")
 	message := e.waitText(thread, "Keep this saved copy")
 	threadID := storeThreadID(t, e)
-	row, found, err := e.peek().OutboxRowBySentMessage(context.Background(), threadID, message.ID)
-	if err != nil || !found {
-		t.Fatalf("answer outbox row: found=%v err=%v", found, err)
-	}
+	row := waitSentAnswer(t, e, threadID, message.ID)
 	data := fmt.Sprintf("bm:%d", row.ID)
 	e.pressButton(message, data)
 	e.waitFor("saved answer", func() bool {
