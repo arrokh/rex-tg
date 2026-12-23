@@ -240,17 +240,38 @@ func TestEventsSlowConsumerDrops(t *testing.T) {
 // A consumer that reads all events and then all errors must not hang, even
 // when the error buffer filled up with reports before the stream ended.
 func TestEventsEndWithFullErrorBuffer(t *testing.T) {
-	c, f := newClient(t)
-	lines := make([]string, 0, 40)
-	for range 40 {
+	const badLines, total = 40, 1000
+	lastLine := make(chan struct{})
+	scanned := 0
+	c, f := newClient(t, rex.WithClock(func() time.Time {
+		scanned++
+		if scanned == badLines+total {
+			close(lastLine)
+		}
+		return time.Now()
+	}))
+	lines := make([]string, 0, badLines+total)
+	for range badLines {
 		lines = append(lines, "garbage{")
 	}
-	f.SetEvents(append(lines, evSessionCreated)...)
+	for range total {
+		lines = append(lines, evSessionCreated)
+	}
+	f.SetEvents(lines...)
 	f.SetEventsExit(3, "server went away\n")
-	events, errs := c.Events(context.Background())
-	done := make(chan []error)
+	events, errs := c.Events(t.Context())
+	// Keep both buffers full until the last line. The exact number of
+	// drops depends on whether the consumer receives that last event.
+	select {
+	case <-lastLine:
+	case <-time.After(10 * time.Second):
+		t.Fatal("reader stalled with full buffers")
+	}
+	done := make(chan []error, 1)
+	received := 0
 	go func() {
 		for range events {
+			received++
 		}
 		var all []error
 		for err := range errs {
@@ -263,6 +284,16 @@ func TestEventsEndWithFullErrorBuffer(t *testing.T) {
 		var re *rex.Error
 		if len(all) == 0 || !errors.As(all[len(all)-1], &re) || re.Stderr != "server went away" {
 			t.Fatalf("errors = %v, want the exit last", all)
+		}
+		dropped := 0
+		for _, err := range all {
+			var de *rex.DroppedError
+			if errors.As(err, &de) {
+				dropped += de.Count
+			}
+		}
+		if dropped == 0 || received+dropped != total {
+			t.Fatalf("received %d + dropped %d, want %d with drops", received, dropped, total)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the consumer hung: the last error was never sent")
