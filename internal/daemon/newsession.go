@@ -29,6 +29,39 @@ const (
 	newSessionKey    = RexNewSessionKey
 )
 
+// CLITopicKey identifies only the block returned by a confirmed rex-tg new.
+func CLITopicKey(block string) string { return "cli_topic:" + block }
+
+// A hook can arrive before Rex returns the block ID to the CLI. Read and
+// consume the request under the same lock the CLI holds through publication.
+func (d *daemon) takeCLITopic(block string) bool {
+	if block == "" {
+		return false
+	}
+	// The CLI holds the lock across both session lookup and tab creation.
+	ctx, cancel := context.WithTimeout(d.ctx, 2*rex.DefaultTimeout+5*time.Second)
+	defer cancel()
+	var requested bool
+	err := WithNewSessionLock(ctx, d.cfg.State.Dir, func() error {
+		key := CLITopicKey(block)
+		value, ok, err := d.st.Get(ctx, key)
+		if err != nil || !ok {
+			return err
+		}
+		if err := d.st.Delete(ctx, key); err != nil {
+			return err
+		}
+		// Ignore stale requests from launches that never registered.
+		at, err := time.Parse(time.RFC3339Nano, value)
+		requested = err == nil && d.now().Before(at.Add(5*time.Minute))
+		return err
+	})
+	if err != nil {
+		d.log.Warn("read CLI topic request", "err", err)
+	}
+	return err == nil && requested
+}
+
 // NewAgentTabLabel is the tab label shared by the Telegram and CLI launchers.
 func NewAgentTabLabel(dir, agent string) string { return tabLabel(dir, agent) }
 

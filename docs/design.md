@@ -12,7 +12,7 @@ Related documents:
 
 rex-tg connects coding agents that run in Rex panes to Telegram.
 
-- **Main chat.** A terminal agent started after rex-tg starts gets a Telegram topic automatically when discovered. Sessions already running at daemon startup stay manual; use `/agents` to open one.
+- **Main chat.** Only a fresh `rex-tg new` launch requests a topic automatically from terminal discovery. Direct starts stay manual. Sessions already running at daemon startup stay manual; use `/agents` to open one.
 - **A topic follows the agent session.** When you start a new session in the same pane (`/clear`, `/new`), the new session takes over the topic. After a Rex restart, the topic follows the session to the pane that continues it. So in practice, one pane keeps one topic.
 - **Agent to Telegram.** When the agent writes new lines to its session JSONL file, the bot shows its answer in the topic. In progress mode, one static `⏳ Working…` message appears for a long turn, then becomes a short summary.
 - **Telegram to agent.** When you write in the topic, rex-tg types your text into the pane. While the agent works, the text joins the current run, as typing on the Mac does (`[input] while_busy`, D11).

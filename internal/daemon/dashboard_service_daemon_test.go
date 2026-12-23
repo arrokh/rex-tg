@@ -104,6 +104,8 @@ func TestLockedDashboardMetricsDoNotBlockFakeDeliveryOrRestart(t *testing.T) {
 	e.stop()
 	e.start()
 	e.waitFor("daemon restart with released metrics database", func() bool { return len(e.tg.Calls("getMe")) >= 2 })
+	// Telegram can connect before the restarted HTTP server is listening.
+	waitForDashboardShell(e, addr)
 	if got := e.countText(thread, "single reply while metrics are locked"); got != 1 {
 		t.Fatalf("restart changed fake delivery count to %d, want 1", got)
 	}
