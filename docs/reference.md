@@ -102,7 +102,7 @@ Doctor checks:
 
 ### Start from a terminal
 
-In a project folder, run `rex-tg new pi`, `rex-tg new claude`, `rex-tg new codex`, or `rex-tg new cux`. The command starts the agent in the current folder, in a tab under `[rex] new_session` (default `rex-tg`). `cux` must be installed. Arguments after the agent name are passed to it unchanged; for example, `rex-tg new cux --resume <session>` passes `--resume <session>` to cux. The daemon discovers the agent through its hook; use `/agents` in Telegram to open its topic. `rex-tg new --config FILE <agent> [agent args...]` uses another config file. If Rex does not confirm that it made the tab, check the session before running the command again; Rex may have started it anyway.
+In a project folder, run `rex-tg new pi`, `rex-tg new claude`, `rex-tg new codex`, or `rex-tg new cux`. The command starts the agent in the current folder, in a tab under `[rex] new_session` (default `rex-tg`). `cux` must be installed. Arguments after the agent name are passed to it unchanged; for example, `rex-tg new cux --resume <session>` passes `--resume <session>` to cux. When the daemon is running, a fresh `rex-tg new` session requests a topic by default. Use `/agents` to open one manually if needed. `rex-tg new --config FILE <agent> [agent args...]` uses another config file. If Rex does not confirm that it made the tab, check the session before running the command again; Rex may have started it anyway.
 
 ### Commands in a topic
 
@@ -211,7 +211,7 @@ Save any message by replying to it with `/bookmark` or `/b`, in the main chat or
 
 ### Agents and topics
 
-- A newly started terminal agent discovered after rex-tg starts gets a Telegram topic automatically. Sessions already running when rex-tg starts, and other existing unlinked sessions, keep the manual `Open` flow.
+- Starting an agent directly in Rex does not create a topic. Use `Open` in `/agents` or attach it in the Mini App. Only `rex-tg new` requests automatic opening for a fresh terminal session. Sessions already running when rex-tg starts, and other existing unlinked sessions, keep the manual `Open` flow.
 - `/agents` lists the agents: the ones that wait for you first, then working, then idle, each with how long it has been in that state, such as `waiting for you · 12m`. The Rex line in /agents and the Mini App shows the tab name and pane number. For unnamed tabs it uses the terminal title, then a useful pane label. The list shows cached names while Rex refreshes them in the background. A cold cache can show a pane label first. Tab metadata refreshes on demand after 20 seconds and titles after 30 seconds. Temporary failures retain known labels for at most 90 seconds. Routine working/idle changes settle for 12 seconds. Continuous changes can defer a redraw for at most 30 seconds. Telegram limits still apply. `💻 on the Mac` marks a session in use on the Mac.
 - Tap `👁 Peek` to read the latest conversation messages. Peek uses the agent's structured transcript, hides reasoning and tool output, and does not create a topic or change message delivery. `Open` keeps its existing behavior. The newest `/agents` list updates when an agent or its buttons change. Elapsed times are snapshots. Tap `↻ Refresh` to update them without waiting for a state change. If Telegram rejects an automatic edit, rex-tg stops retrying the same content after a permanent refusal or six failed attempts. You can still refresh manually. Pin it to see all agents at a glance. Older lists do not change.
 - Tap an agent's `Open` button: rex-tg checks an existing topic before giving you a link. Idle topics are not polled, so a deleted topic can stay listed until you open it or a send or rename reports it missing. If Telegram reports the topic deleted, rex-tg confirms that independently, detaches the local link, and does not make a replacement topic. The Rex pane stays open: Rex's `rex block close --help` has no atomic guard for the expected pane occupant, so closing it is a compatibility blocker. `TOPIC_CLOSED`, invalid IDs, and uncertain results do not authorize a pane close.
@@ -405,7 +405,7 @@ new_session = "rex-tg"                  # The Rex session where /new and `rex-tg
 new_folders = []                        # Folders that /new always offers first, such as ["~/work/app"].
 
 [agents]
-auto_open_topics = true                 # Automatically create topics for newly discovered terminal sessions.
+auto_open_topics = true                 # Open topics for fresh `rex-tg new` launches only.
 pi_argv0 = ["pi"]                       # Process names (argv0) that mean a pi pane.
 claude_argv0 = ["claude", "cux"]        # Process names that mean a Claude Code pane. cux runs claude as its child.
 claude_exec_glob = ["~/.local/share/claude/versions/*"]  # Claude Code program paths.

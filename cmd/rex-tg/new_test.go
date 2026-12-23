@@ -92,6 +92,9 @@ func TestNewCommandStartsEachAgentInTheCurrentFolder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if _, ok, err := st.Get(context.Background(), "cli_topic:B1"); err != nil || !ok {
+				t.Errorf("missing topic request for new session: %v", err)
+			}
 			id, ok, err := st.Get(context.Background(), "new_session_id")
 			_ = st.Close()
 			if err != nil || !ok || id != "S1" {
@@ -126,6 +129,14 @@ func TestNewCommandAddsTabToTheOwnedRexSession(t *testing.T) {
 
 	if code := te.run("new", "Pi"); code != 0 {
 		t.Fatalf("exit %d; stderr: %s", code, te.stderr.String())
+	}
+	st, err = store.Open(filepath.Join(te.stateDir(), "rex-tg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, ok, err := st.Get(context.Background(), "cli_topic:B2"); err != nil || !ok {
+		t.Errorf("missing topic request for new tab: %v", err)
 	}
 	if !strings.Contains(te.stdout.String(), `Rex session "rex-tg"`) {
 		t.Fatalf("stdout %q does not identify the configured session", te.stdout.String())

@@ -387,44 +387,69 @@ func TestAgentsListsPiPane(t *testing.T) {
 	}
 }
 
-func TestNewTerminalSessionsAutomaticallyOpenTopics(t *testing.T) {
-	t.Run("new conversation", func(t *testing.T) {
-		e := newEnv(t)
-		e.cfg.Agents.AutoOpenTopics = true
-		e.seedOwner()
-		p := e.newPi("pi-auto-topic")
-		p.User("start")
-		p.Final("ready")
-		opt := e.options()
-		runStartedAt := time.Now().Add(-time.Second)
-		processStartedAt := runStartedAt.Add(500 * time.Millisecond)
-		opt.Now = func() time.Time { return runStartedAt }
-		opt.ProcStart = func(int) (time.Time, error) { return processStartedAt, nil }
-		e.startWith(opt)
-		e.hookPi(p, "startup")
-
-		var thread int64
-		e.waitFor("automatically opened topic", func() bool {
-			for _, topic := range e.tg.Topics(chatID) {
-				if !topic.Closed && !topic.Deleted {
-					thread = topic.ThreadID
-					return true
-				}
+func TestNewTerminalSessionTopics(t *testing.T) {
+	request := func(t *testing.T, e *env, block string) {
+		t.Helper()
+		e.withStore(func(st *store.Store) {
+			if err := st.Set(context.Background(), daemon.CLITopicKey(block), time.Now().Add(-time.Second).Format(time.RFC3339Nano)); err != nil {
+				t.Fatal(err)
 			}
-			return false
 		})
-		e.waitText(thread, "Linked")
-		e.waitText(thread, "ready")
-		e.waitText(0, "Opened")
-		if got := len(e.tg.Topics(chatID)); got != 1 {
-			t.Fatalf("created %d topics, want 1", got)
-		}
-	})
+	}
+	for _, launch := range []string{"direct", "rex-tg new"} {
+		t.Run(launch, func(t *testing.T) {
+			e := newEnv(t)
+			e.cfg.Agents.AutoOpenTopics = true
+			e.seedOwner()
+			p := e.newPi("pi-auto-topic")
+			if launch == "rex-tg new" {
+				request(t, e, rexBlock)
+			} else {
+				request(t, e, "other-block")
+			}
+			p.User("start")
+			p.Final("ready")
+			opt := e.options()
+			runStartedAt := time.Now().Add(-time.Second)
+			processStartedAt := runStartedAt.Add(500 * time.Millisecond)
+			opt.Now = func() time.Time { return runStartedAt }
+			opt.ProcStart = func(int) (time.Time, error) { return processStartedAt, nil }
+			e.startWith(opt)
+			e.hookPi(p, "startup")
 
+			if launch == "direct" {
+				e.waitFor("direct agent discovery", func() bool {
+					pane, ok, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+					return err == nil && ok && pane.ConversationID != 0
+				})
+				e.never("automatic topic for direct launch", 500*time.Millisecond, func() bool {
+					return len(e.tg.Topics(chatID)) > 0
+				})
+				return
+			}
+			var thread int64
+			e.waitFor("automatically opened topic", func() bool {
+				for _, topic := range e.tg.Topics(chatID) {
+					if !topic.Closed && !topic.Deleted {
+						thread = topic.ThreadID
+						return true
+					}
+				}
+				return false
+			})
+			e.waitText(thread, "Linked")
+			e.waitText(thread, "ready")
+			e.waitText(0, "Opened")
+			if got := len(e.tg.Topics(chatID)); got != 1 {
+				t.Fatalf("created %d topics, want 1", got)
+			}
+		})
+	}
 	t.Run("known unlinked conversation stays manual", func(t *testing.T) {
 		e := newEnv(t)
 		e.cfg.Agents.AutoOpenTopics = true
 		e.seedOwner()
+		request(t, e, rexBlock)
 		p := e.newPi("pi-known-unlinked")
 		e.withStore(func(st *store.Store) {
 			_, err := st.UpsertConversation(context.Background(), store.Conversation{
@@ -454,6 +479,7 @@ func TestNewTerminalSessionsAutomaticallyOpenTopics(t *testing.T) {
 		e := newEnv(t)
 		e.cfg.Agents.AutoOpenTopics = true
 		e.seedOwner()
+		request(t, e, rexBlock)
 		p := e.newPi("pi-old-at-startup")
 		p.User("started earlier")
 		p.Final("ready")
