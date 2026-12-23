@@ -47,14 +47,9 @@ type call struct {
 }
 
 func main() {
-	// On macOS, os.Executable keeps the path of the symlink the fake was
-	// started by, so its folder is the test's folder.
-	exe, err := os.Executable()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "fakerex: find the executable:", err)
-		os.Exit(98)
-	}
-	dir := filepath.Dir(exe)
+	// rextest.New invokes the per-test symlink by path. On Linux
+	// os.Executable resolves it to the shared binary, outside the fixture.
+	dir := filepath.Dir(os.Args[0])
 	if _, err := os.Stat(filepath.Join(dir, "scenario.json")); err != nil {
 		fmt.Fprintln(os.Stderr, "fakerex: start it through the symlink that rextest.New makes:", err)
 		os.Exit(98)

@@ -256,6 +256,11 @@ func (r *reader) drain(ctx context.Context, out chan<- Batch) error {
 			break
 		}
 	}
+	// A replacement may be visible before its first newline. Do not
+	// consume the replay guard on an empty or incomplete first batch.
+	if r.reset && r.pos == 0 {
+		return nil
+	}
 	return flush(true)
 }
 

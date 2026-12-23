@@ -120,6 +120,24 @@ func TestFileCreatedLater(t *testing.T) {
 	}
 }
 
+func TestResetSurvivesEmptyReplacement(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "a.jsonl")
+	r := reader{path: p, devino: "old", opts: Options{MaxLine: 1024}}
+	out := make(chan Batch, 3)
+	for _, data := range []string{"", "hist", "ory\n"} {
+		appendTo(t, p, data)
+		if err := r.drain(t.Context(), out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(out) != 1 {
+		t.Fatalf("got %d batches, want one reset with the first complete line", len(out))
+	}
+	if b := <-out; !b.Reset || !eq(texts(b), []string{"history"}) {
+		t.Fatalf("replacement lost replay guard: %+v", b)
+	}
+}
+
 func TestTruncation(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "a.jsonl")
 	write(t, p, "aaaa\nbbbb\n")

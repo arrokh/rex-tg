@@ -2963,9 +2963,15 @@ func TestStartupClosesOfflineTopicAfterRestart(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("closed thread after restart: %+v, ok %v, err %v", closedThread, ok, err)
 	}
-	if _, exists, err := e.peek().Get(context.Background(), fmt.Sprintf("topic_close_pending:%d", closedThread.ID)); err != nil || exists {
-		t.Errorf("successful restart cleanup left a pending marker: exists %v, err %v", exists, err)
-	}
+	// The local close and removal of the pending marker are separate writes.
+	st := e.peek()
+	e.waitFor("restart cleanup to remove the pending marker", func() bool {
+		_, exists, err := st.Get(context.Background(), fmt.Sprintf("topic_close_pending:%d", closedThread.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return !exists
+	})
 	unknown, err := e.peek().UnknownParts(context.Background())
 	if err != nil || len(unknown) != 1 || unknown[0].OutboxID != unknownID {
 		t.Errorf("restart cleanup lost its uncertain-delivery record: %+v, err %v", unknown, err)

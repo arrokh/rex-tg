@@ -209,10 +209,7 @@ func TestAnnotateItemSavesFullAnswerToBookmarks(t *testing.T) {
 		t.Fatalf("new answer has a Bookmark button: %+v", message.Markup)
 	}
 	threadID := storeThreadID(t, e)
-	row, found, err := e.peek().OutboxRowBySentMessage(context.Background(), threadID, message.ID)
-	if err != nil || !found {
-		t.Fatalf("answer outbox row: found=%v err=%v", found, err)
-	}
+	row := waitSentAnswer(t, e, threadID, message.ID)
 	key, ok, err := e.peek().Get(context.Background(), "kb_key")
 	if err != nil || !ok {
 		t.Fatalf("keyboard key: %q %v", key, err)
