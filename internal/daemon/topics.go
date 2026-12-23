@@ -170,10 +170,10 @@ func (d *daemon) onChanges(chs []registry.Change) {
 		case registry.SessionStarted:
 			_, managedNew := d.newAgentBlocks.LoadAndDelete(c.Block)
 			_, linked := d.threadOf(c.ConversationID)
-			// A new conversation discovered during this run opens automatically.
-			// The process-start fence leaves already-running sessions manual after restart.
-			if d.cfg.Agents.AutoOpenTopics && d.ownerChat != 0 && c.NewConversation && c.Start.FromStart &&
-				processStartedDuringRun(c.ProcessStartedAt, d.startedAt) && !managedNew && !linked {
+			// Consume the request even if this first registration is a resume.
+			if !managedNew && d.cfg.Agents.AutoOpenTopics && d.takeCLITopic(c.Block) &&
+				d.ownerChat != 0 && c.NewConversation && c.Start.FromStart &&
+				processStartedDuringRun(c.ProcessStartedAt, d.startedAt) && !linked {
 				d.openTopic(c.PaneID, 0, "new_session", func(string, bool) {})
 			}
 		case registry.PaneGone:

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"rex-tg/internal/agents/claude"
 	"rex-tg/internal/agents/codex"
@@ -111,6 +112,13 @@ func newCmd(ctx context.Context, args []string, env Env) int {
 				}
 			}
 		}
+		requestTopic := func() {
+			if cfg.Agents.AutoOpenTopics {
+				if err := st.Set(ctx, daemon.CLITopicKey(started.BlockID), time.Now().Format(time.RFC3339Nano)); err != nil {
+					warning = "could not request a Telegram topic; open it in /agents"
+				}
+			}
+		}
 		if session != nil {
 			if err := st.Set(ctx, daemon.RexNewSessionKey, session.ID); err != nil {
 				warning = "could not save the Rex session ID; check `rex ls` before trying again"
@@ -118,6 +126,9 @@ func newCmd(ctx context.Context, args []string, env Env) int {
 			reused = true
 			startAttempted = true
 			started, err = client.NewWindow(ctx, session.ID, tab)
+			if err == nil {
+				requestTopic()
+			}
 			return err
 		}
 
@@ -127,6 +138,7 @@ func newCmd(ctx context.Context, args []string, env Env) int {
 			return err
 		}
 		newSession = true
+		requestTopic()
 		if err := st.Set(ctx, daemon.RexNewSessionKey, started.SessionID); err != nil {
 			warning = "could not save the Rex session ID; it was started, so check `rex ls` before trying again"
 		}

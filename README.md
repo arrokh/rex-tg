@@ -31,6 +31,8 @@ Use `rex-tg open` on your Mac to open the loopback-only Agent Board in your brow
 
 ![The rex-tg Mini App showing agent status, agent and folder selection, a terminal screen, a source file, a Git diff, and an annotated reply](docs/media/rex-tg-features.gif)
 
+Run `rex-tg dashboard` on the Mac, or send `/dashboard` in Telegram with the Mini App enabled, to see [local traffic and delivery metrics](docs/reference.md#dashboard). Opening the dashboard does not poll Telegram.
+
 ## Where to go next
 
 | I want to… | Go to |

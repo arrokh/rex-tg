@@ -19,6 +19,23 @@ func write(t *testing.T, body string) string {
 	return p
 }
 
+func TestDashboardConfig(t *testing.T) {
+	home := t.TempDir()
+	cfg := Default(home)
+	if cfg.Dashboard.Timezone != "" || cfg.MetricsPath() != filepath.Join(home, ".local/state/rex-tg/metrics.db") {
+		t.Fatal("unexpected dashboard defaults")
+	}
+	cfg, err := Load(write(t, "[state]\ndir='~/custom'\n[dashboard]\ntimezone='Asia/Jakarta'"), home)
+	if err != nil || cfg.Dashboard.Timezone != "Asia/Jakarta" || cfg.MetricsPath() != filepath.Join(home, "custom/metrics.db") {
+		t.Fatal("dashboard config", err)
+	}
+	for _, zone := range []string{"Local", "Not/AZone", "../unsupported"} {
+		if _, err := Load(write(t, "[dashboard]\ntimezone='"+zone+"'"), home); err == nil || !strings.Contains(err.Error(), "dashboard.timezone") {
+			t.Errorf("zone %q: %v", zone, err)
+		}
+	}
+}
+
 func TestDefaultRexCLIFindsCurrentAppSupportInstall(t *testing.T) {
 	home := t.TempDir()
 	cli := filepath.Join(home, "Library", "Application Support", "com.superlogical.rex", "RexServer", "Versions", "Current", "Rex Server.app", "Contents", "MacOS", "rex")

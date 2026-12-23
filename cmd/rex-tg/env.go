@@ -193,6 +193,7 @@ Usage: rex-tg <command> [flags]
 
 Commands:
   open                    open the local Board in the default browser
+  dashboard               open the local dashboard in the default browser
   login [--token-stdin]   store the bot token in the Keychain, check it, and pair
   pair                    print a new pairing code for /start
   unpair [--config F] [--yes]
@@ -224,6 +225,8 @@ func run(ctx context.Context, args []string, env Env) int {
 	switch cmd {
 	case "open":
 		return openCmd(ctx, rest, env)
+	case "dashboard":
+		return dashboardCmd(ctx, rest, env)
 	case "hook":
 		return hookCmd(ctx, rest, env)
 	case "login":

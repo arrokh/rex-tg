@@ -38,6 +38,8 @@ import (
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
+
+	"rex-tg/internal/metrics"
 )
 
 // Page is what the Mini App shows.
@@ -106,10 +108,11 @@ type Server struct {
 	config        Configurator         // topic/session settings (nil: off)
 	templates     TemplateRepository   // shared message templates (nil: off)
 	bookmarks     Bookmarks            // global saved messages (nil: off)
-	tailnet       bool                 // refuse a request that did not come from the tailnet
-	logins        Logins               // allowed Tailscale logins (nil: no identity checks)
-	reads         reads                // folder and file reads that may wait for macOS (slowread.go)
-	wait          time.Duration        // how long a request waits for such a read
+	dashboard     func(context.Context, string, string) (metrics.Report, error)
+	tailnet       bool          // refuse a request that did not come from the tailnet
+	logins        Logins        // allowed Tailscale logins (nil: no identity checks)
+	reads         reads         // folder and file reads that may wait for macOS (slowread.go)
+	wait          time.Duration // how long a request waits for such a read
 	now           func() time.Time
 	log           *slog.Logger
 	localMu       sync.Mutex
@@ -297,7 +300,7 @@ var (
 	uiSDKCSS []byte
 )
 
-// Handler serves /app (the page shell), /app.js, the terminal and diagram libraries,
+// Handler serves /app and /dashboard (page shells), their scripts, the terminal and diagram libraries,
 // /api/page?id=…, /api/screen?id=…, /api/files?id=…&path=…,
 // /external/bookmarks (owner-authenticated Bookmarks page),
 // /external/answer?id=… (owner-authenticated Whole answer page),
@@ -308,7 +311,8 @@ var (
 // /api/control/peek?id=…&pane=…|thread=…&conv=…, /api/control/folders?id=…&path=…[&hidden=1],
 // POST /api/control/do?id=…,
 // /api/templates?id=…, /api/templates/send?id=…, and
-// POST /api/annotate/bookmark?id=…
+// POST /api/annotate/bookmark?id=…, /dashboard, and the authenticated
+// /api/dashboard/summary endpoint.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
@@ -340,6 +344,15 @@ func (s *Server) Handler() http.Handler {
 		s.headers(w, "text/javascript; charset=utf-8")
 		_, _ = w.Write(appJS)
 	})
+	mux.HandleFunc("GET /dashboard", s.dashboardShell)
+	mux.HandleFunc("GET /dashboard.js", func(w http.ResponseWriter, r *http.Request) {
+		s.headers(w, "text/javascript; charset=utf-8")
+		_, _ = w.Write(dashboardJS)
+	})
+	mux.HandleFunc("GET /dashboard-auth.js", func(w http.ResponseWriter, r *http.Request) {
+		s.headers(w, "text/javascript; charset=utf-8")
+		_, _ = w.Write(dashboardAuthJS)
+	})
 	mux.HandleFunc("GET /ui-sdk-0.1.0-beta.24.js", func(w http.ResponseWriter, r *http.Request) {
 		s.headers(w, "text/javascript; charset=utf-8")
 		w.Header().Set("Content-Encoding", "gzip")
@@ -369,7 +382,9 @@ func (s *Server) Handler() http.Handler {
 		_, _ = w.Write(mermaidJS)
 	})
 	mux.HandleFunc("POST /api/local/open", s.localOpen)
+	mux.HandleFunc("POST /api/local/dashboard/open", s.dashboardLocalOpen)
 	mux.HandleFunc("POST /api/local/redeem", s.localRedeem)
+	mux.HandleFunc("GET /api/dashboard/summary", s.dashboardSummary)
 	mux.HandleFunc("GET /api/page", s.page)
 	mux.HandleFunc("GET /api/screen", s.liveScreen)
 	mux.HandleFunc("GET /api/files", s.fileView)

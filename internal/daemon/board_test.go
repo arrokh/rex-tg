@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"rex-tg/internal/metrics"
 	"rex-tg/internal/registry"
 	"rex-tg/internal/sender"
 	"rex-tg/internal/store"
@@ -152,6 +154,56 @@ func TestBoardDebounceHasDeadline(t *testing.T) {
 	d.boardDirty()
 	if !d.board.dirtyAfter.IsZero() || !d.board.dirtyBy.IsZero() {
 		t.Fatal("urgent change waited for debounce")
+	}
+}
+
+type boardMetricsSink struct {
+	mu      sync.Mutex
+	batches []metrics.Batch
+}
+
+func (*boardMetricsSink) Zone() *time.Location { return time.UTC }
+func (s *boardMetricsSink) Write(_ context.Context, b metrics.Batch) error {
+	s.mu.Lock()
+	s.batches = append(s.batches, b)
+	s.mu.Unlock()
+	return nil
+}
+func (*boardMetricsSink) Read(context.Context, time.Time, time.Time, bool) ([]metrics.Batch, error) {
+	return nil, nil
+}
+func (*boardMetricsSink) ReadIncidentEvents(context.Context, time.Time, time.Time) ([]metrics.IncidentEvent, error) {
+	return nil, nil
+}
+func (*boardMetricsSink) Maintenance(context.Context, time.Time) error { return nil }
+func (*boardMetricsSink) Close() error                                 { return nil }
+
+func TestFlushBoardStatsReportsBoundedDecisions(t *testing.T) {
+	sink := &boardMetricsSink{}
+	collector := metrics.Start("test", time.Minute, func() (metrics.Sink, error) { return sink, nil })
+	d := &daemon{
+		log:        slog.Default(),
+		dashboard:  &dashboardService{Collector: collector},
+		boardStats: boardStats{updated: 2, unchanged: 3, obsolete: 4, suppressed: 5, failed: 6},
+	}
+	d.flushBoardStats()
+	time.Sleep(5 * time.Millisecond) // ensure the collector's millisecond watermark advances before its final flush
+	collector.Close()
+
+	sink.mu.Lock()
+	batches := append([]metrics.Batch(nil), sink.batches...)
+	sink.mu.Unlock()
+	if len(batches) == 0 {
+		t.Fatal("metrics collector did not flush a batch")
+	}
+	var counts metrics.Counts
+	for _, batch := range batches {
+		counts.Add(batch.Counts)
+	}
+	for decision, want := range map[string]int64{"updated": 2, "unchanged": 3, "obsolete": 4, "suppressed": 5, "failed": 6} {
+		if counts.Board[decision] != want {
+			t.Errorf("board %s count = %d, want %d", decision, counts.Board[decision], want)
+		}
 	}
 }
 

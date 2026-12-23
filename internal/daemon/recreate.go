@@ -839,18 +839,17 @@ func (d *daemon) requireRecreateResume(op recreateOperation) {
 
 func (d *daemon) waitExactRecreateResume(ctx context.Context, op recreateOperation) bool {
 	deadline := time.Now().Add(d.timing.NewAgentWait)
+	statusProbeAttempted := false
 	for ctx.Err() == nil {
 		if d.recreateResumeConfirmed(ctx, op) {
 			return true
 		}
-		if op.Runtime == agents.Codex {
+		if op.Runtime == agents.Codex && !statusProbeAttempted {
 			started, adopted := d.tryCodexStatusRecreateResume(ctx, op)
 			if adopted {
 				return true
 			}
-			if started {
-				return false // an uncertain /status result is never retried or recovered by input
-			}
+			statusProbeAttempted = started
 		}
 		if !time.Now().Before(deadline) || !sleepCtx(ctx, d.timing.NewAgentPoll) {
 			return false

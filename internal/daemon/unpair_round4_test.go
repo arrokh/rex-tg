@@ -50,7 +50,7 @@ func TestUnpairWhileWaitingForPaneLockDispatchesNothing(t *testing.T) {
 	started, done := make(chan struct{}), make(chan error, 1)
 	go func() {
 		close(started)
-		done <- f.d.typeInto(f.d.ctx, f.th.ID, 200, f.pane, "do the thing", 0, "enter", false, false, false)
+		done <- f.d.typeInto(f.d.ctx, f.th.ID, 200, f.pane, "do the thing", 0, "enter", false, false, false, false)
 	}()
 	<-started // the lock was held before the worker spawned, so it is now blocked in beginPaneInput (or about to be) and cannot dispatch before the unlock below
 	if _, err := Unpair(f.d.ctx, f.d.st); err != nil {
@@ -75,7 +75,7 @@ func TestUnpairWhileWaitingForPaneLockDispatchesNothing(t *testing.T) {
 // Negative control: a row still typing pastes and submits as before.
 func TestTypingRowStillDispatches(t *testing.T) {
 	f, r := round4Fixture(t)
-	if err := f.d.typeInto(f.d.ctx, f.th.ID, 200, f.pane, "do the thing", 0, "enter", false, false, false); err != nil {
+	if err := f.d.typeInto(f.d.ctx, f.th.ID, 200, f.pane, "do the thing", 0, "enter", false, false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if r.pastes != 1 || r.keys != 1 {
@@ -92,7 +92,7 @@ func TestUnpairAfterPasteStopsSubmit(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if err := f.d.typeInto(f.d.ctx, f.th.ID, 200, f.pane, "do the thing", 0, "enter", false, false, false); !errors.Is(err, errRevokedAfter) {
+	if err := f.d.typeInto(f.d.ctx, f.th.ID, 200, f.pane, "do the thing", 0, "enter", false, false, false, false); !errors.Is(err, errRevokedAfter) {
 		t.Fatalf("typeInto = %v, want errRevokedAfter", err)
 	}
 	if r.pastes != 1 || r.keys != 0 {
@@ -251,7 +251,7 @@ func TestUnpairDuringVimSettlePressesNoKey(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if err := f.d.typeInto(f.d.ctx, f.th.ID, 200, f.pane, "do the thing", 0, "enter", true, false, false); !errors.Is(err, errRevokedBefore) {
+	if err := f.d.typeInto(f.d.ctx, f.th.ID, 200, f.pane, "do the thing", 0, "enter", true, false, false, false); !errors.Is(err, errRevokedBefore) {
 		t.Fatalf("typeInto = %v, want errRevokedBefore", err)
 	}
 	if r.pastes != 0 || r.keys != 0 {
@@ -268,7 +268,7 @@ func TestUnpairDuringGuardCheckDispatchesNothing(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if err := f.d.typeInto(f.d.ctx, f.th.ID, 200, f.pane, "do the thing", 0, "enter", false, false, true); !errors.Is(err, errRevokedBefore) {
+	if err := f.d.typeInto(f.d.ctx, f.th.ID, 200, f.pane, "do the thing", 0, "enter", false, false, true, false); !errors.Is(err, errRevokedBefore) {
 		t.Fatalf("typeInto = %v, want errRevokedBefore", err)
 	}
 	if r.pastes != 0 || r.keys != 0 {

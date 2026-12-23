@@ -3,6 +3,7 @@
 /dist/
 
 # Local state and test artifacts
+/.pi/
 *.db
 *.db-shm
 *.db-wal
@@ -16,3 +17,4 @@
 
 # Binary built at the root by `go build` without -o
 /rex-tg
+.piwt/

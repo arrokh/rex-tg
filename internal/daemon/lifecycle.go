@@ -34,6 +34,7 @@ var botCommands = []telegram.BotCommand{
 	{Command: "bookmark", Description: "Save the message you are replying to"},
 	{Command: "b", Description: "Shortcut: save the message you are replying to"},
 	{Command: "bookmarks", Description: "Open saved messages"},
+	{Command: "dashboard", Description: "Open the read-only dashboard"},
 	{Command: "approve", Description: "Topic: answer the open prompt with yes"},
 	{Command: "deny", Description: "Topic: answer the open prompt with no"},
 	{Command: "esc", Description: "Topic: press Escape"},

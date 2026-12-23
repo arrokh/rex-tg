@@ -387,3 +387,26 @@ func TestRecreateCodexRejectsFalseStatusCardWithoutHook(t *testing.T) {
 		t.Fatalf("false status card caused replay: pastes=%q keys=%q launches=%d", e.pastes(), e.keys(), e.countRex("window", "new"))
 	}
 }
+
+func TestRecreateCodexHookCanConfirmAfterOneStatusProbe(t *testing.T) {
+	e, topic, conv, launch := managedCodexRecreateTopic(t)
+	startRecreateCodexReplacement(t, e, topic, conv, launch)
+	setRecreateCodexStatus(e, "B2", 6161, "idle")
+	e.waitFor("the one literal /status paste", func() bool {
+		return slices.Equal(e.pastes(), []string{"/quit", "/status"})
+	})
+
+	spoolRecreateCodex(e, "B2", "resume", conv)
+	e.waitText(topic, "Codex resumed the same session")
+	thread, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, topic)
+	if err != nil || !ok || thread.Status != store.ThreadLive || thread.CurrentConversationID != conv.ID {
+		t.Fatalf("hook after one status probe did not resume the original topic: thread=%+v found=%v err=%v", thread, ok, err)
+	}
+	pane, ok, err := e.peek().PaneByBlock(context.Background(), "local", "B2")
+	if err != nil || !ok || pane.ConversationID != conv.ID || pane.Source != store.SourceHook {
+		t.Fatalf("hook after one status probe did not verify the replacement: pane=%+v found=%v err=%v", pane, ok, err)
+	}
+	if !slices.Equal(e.pastes(), []string{"/quit", "/status"}) || !slices.Equal(e.keys(), []string{"enter"}) || e.countRex("window", "new") != 1 {
+		t.Fatalf("hook after status probe caused repeated input or launch: pastes=%q keys=%q launches=%d", e.pastes(), e.keys(), e.countRex("window", "new"))
+	}
+}

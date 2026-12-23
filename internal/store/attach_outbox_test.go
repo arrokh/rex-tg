@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"rex-tg/internal/metrics"
 )
 
 func TestAttachToTopicDiscardsOldPendingOutput(t *testing.T) {
@@ -17,6 +19,18 @@ func TestAttachToTopicDiscardsOldPendingOutput(t *testing.T) {
 	if !inserted {
 		t.Fatal("outbox row not inserted")
 	}
+	var events []metrics.Event
+	s.SetDeliveryMetrics(func(event metrics.Event) {
+		row, err := s.OutboxRow(ctx, rowID)
+		if err != nil {
+			t.Errorf("read row from callback: %v", err)
+			return
+		}
+		if row.State != OutboxFailed {
+			t.Errorf("callback ran before failed state committed: %q", row.State)
+		}
+		events = append(events, event)
+	})
 	noErr(t, s.SetThreadStatus(ctx, oldThread.ID, ThreadClosed))
 	newConv := conv(t, s, "attach-new")
 	pane := must(s.UpsertPane(ctx, "local", "block:attach-new", "session:attach-new", "pane", t0))
@@ -27,6 +41,9 @@ func TestAttachToTopicDiscardsOldPendingOutput(t *testing.T) {
 	row := must(s.OutboxRow(ctx, rowID))
 	if row.State != OutboxFailed || len(row.Parts) != 1 || row.Parts[0].State != OutboxFailed {
 		t.Fatalf("old output was not discarded: %+v", row)
+	}
+	if len(events) != 1 || events[0] != (metrics.Event{Action: "delivery", State: OutboxFailed, PreviousState: OutboxPending, LatencyMS: -1}) {
+		t.Fatalf("delivery events = %+v", events)
 	}
 	parts := must(s.NextParts(ctx))
 	if len(parts) != 0 {

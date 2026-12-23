@@ -1,6 +1,7 @@
 STATICCHECK := go run honnef.co/go/tools/cmd/staticcheck@v0.8.2
 BIN := bin/rex-tg
 INSTALL_DIR ?= $(HOME)/.local/bin
+TEST_PARALLEL ?= 4
 
 .PHONY: build test core check fmt install e2e clean formula-release
 
@@ -36,7 +37,7 @@ check:
 	go vet ./...
 	$(STATICCHECK) ./...
 	# Bound test parallelism so race-instrumented subprocess fixtures keep their deadlines.
-	go test -race -parallel=4 ./...
+	go test -race -parallel=$(TEST_PARALLEL) ./...
 
 fmt:
 	gofmt -w .

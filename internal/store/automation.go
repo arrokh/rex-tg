@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"rex-tg/internal/automation"
+	"rex-tg/internal/metrics"
 )
 
 const schemaV9 = `
@@ -265,6 +266,7 @@ func (s *Store) CompleteAutomationRunForOrigin(ctx context.Context, owner int64,
 	if (state != automation.Succeeded && state != automation.Failed && state != automation.Unknown) || len(result) > 16000 {
 		return false, false, errors.New("invalid automation run result")
 	}
+	var events []metrics.Event
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE automation_run SET state=?,result=? WHERE id=? AND state='running'`, state, result, id)
 		if err != nil {
@@ -289,9 +291,12 @@ WHERE r.id=? AND a.owner=? AND r.origin=t.current_conversation_id)`, notice.Thre
 		if !current {
 			return nil
 		}
-		_, queued, err = insertItem(ctx, tx, *notice, s.now(), s.schemaVersion >= 7)
+		_, queued, err = insertItem(ctx, tx, *notice, s.now(), s.schemaVersion >= 7, &events)
 		return err
 	})
+	if err == nil {
+		s.emitDeliveryMetrics(events)
+	}
 	return completed && err == nil, queued && err == nil, err
 }
 

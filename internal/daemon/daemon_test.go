@@ -21,6 +21,7 @@ import (
 	"rex-tg/internal/automation"
 	"rex-tg/internal/config"
 	"rex-tg/internal/daemon"
+	"rex-tg/internal/rex"
 	"rex-tg/internal/store"
 	"rex-tg/internal/telegram"
 	"rex-tg/internal/telegram/tgtest"
@@ -386,44 +387,69 @@ func TestAgentsListsPiPane(t *testing.T) {
 	}
 }
 
-func TestNewTerminalSessionsAutomaticallyOpenTopics(t *testing.T) {
-	t.Run("new conversation", func(t *testing.T) {
-		e := newEnv(t)
-		e.cfg.Agents.AutoOpenTopics = true
-		e.seedOwner()
-		p := e.newPi("pi-auto-topic")
-		p.User("start")
-		p.Final("ready")
-		opt := e.options()
-		runStartedAt := time.Now().Add(-time.Second)
-		processStartedAt := runStartedAt.Add(500 * time.Millisecond)
-		opt.Now = func() time.Time { return runStartedAt }
-		opt.ProcStart = func(int) (time.Time, error) { return processStartedAt, nil }
-		e.startWith(opt)
-		e.hookPi(p, "startup")
-
-		var thread int64
-		e.waitFor("automatically opened topic", func() bool {
-			for _, topic := range e.tg.Topics(chatID) {
-				if !topic.Closed && !topic.Deleted {
-					thread = topic.ThreadID
-					return true
-				}
+func TestNewTerminalSessionTopics(t *testing.T) {
+	request := func(t *testing.T, e *env, block string) {
+		t.Helper()
+		e.withStore(func(st *store.Store) {
+			if err := st.Set(context.Background(), daemon.CLITopicKey(block), time.Now().Add(-time.Second).Format(time.RFC3339Nano)); err != nil {
+				t.Fatal(err)
 			}
-			return false
 		})
-		e.waitText(thread, "Linked")
-		e.waitText(thread, "ready")
-		e.waitText(0, "Opened")
-		if got := len(e.tg.Topics(chatID)); got != 1 {
-			t.Fatalf("created %d topics, want 1", got)
-		}
-	})
+	}
+	for _, launch := range []string{"direct", "rex-tg new"} {
+		t.Run(launch, func(t *testing.T) {
+			e := newEnv(t)
+			e.cfg.Agents.AutoOpenTopics = true
+			e.seedOwner()
+			p := e.newPi("pi-auto-topic")
+			if launch == "rex-tg new" {
+				request(t, e, rexBlock)
+			} else {
+				request(t, e, "other-block")
+			}
+			p.User("start")
+			p.Final("ready")
+			opt := e.options()
+			runStartedAt := time.Now().Add(-time.Second)
+			processStartedAt := runStartedAt.Add(500 * time.Millisecond)
+			opt.Now = func() time.Time { return runStartedAt }
+			opt.ProcStart = func(int) (time.Time, error) { return processStartedAt, nil }
+			e.startWith(opt)
+			e.hookPi(p, "startup")
 
+			if launch == "direct" {
+				e.waitFor("direct agent discovery", func() bool {
+					pane, ok, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+					return err == nil && ok && pane.ConversationID != 0
+				})
+				e.never("automatic topic for direct launch", 500*time.Millisecond, func() bool {
+					return len(e.tg.Topics(chatID)) > 0
+				})
+				return
+			}
+			var thread int64
+			e.waitFor("automatically opened topic", func() bool {
+				for _, topic := range e.tg.Topics(chatID) {
+					if !topic.Closed && !topic.Deleted {
+						thread = topic.ThreadID
+						return true
+					}
+				}
+				return false
+			})
+			e.waitText(thread, "Linked")
+			e.waitText(thread, "ready")
+			e.waitText(0, "Opened")
+			if got := len(e.tg.Topics(chatID)); got != 1 {
+				t.Fatalf("created %d topics, want 1", got)
+			}
+		})
+	}
 	t.Run("known unlinked conversation stays manual", func(t *testing.T) {
 		e := newEnv(t)
 		e.cfg.Agents.AutoOpenTopics = true
 		e.seedOwner()
+		request(t, e, rexBlock)
 		p := e.newPi("pi-known-unlinked")
 		e.withStore(func(st *store.Store) {
 			_, err := st.UpsertConversation(context.Background(), store.Conversation{
@@ -453,6 +479,7 @@ func TestNewTerminalSessionsAutomaticallyOpenTopics(t *testing.T) {
 		e := newEnv(t)
 		e.cfg.Agents.AutoOpenTopics = true
 		e.seedOwner()
+		request(t, e, rexBlock)
 		p := e.newPi("pi-old-at-startup")
 		p.User("started earlier")
 		p.Final("ready")
@@ -1671,18 +1698,208 @@ func TestAnsweredPromptIsSeenWithoutATranscriptLine(t *testing.T) {
 	e.waitFor("the waiting message typed", func() bool { return len(e.pastes()) == 1 })
 }
 
-func TestPiSettledResumesQueueAfterError(t *testing.T) {
-	e, p, thread := piTopic(t, "pi-settled")
+func TestPiUsageLimitErrorAllowsTelegramInput(t *testing.T) {
+	for _, tc := range []struct {
+		name, telegramText, wantPaste string
+	}{
+		{name: "plain text", telegramText: "Continue", wantPaste: "Continue"},
+		{name: "agent command", telegramText: "//cap session alvan", wantPaste: "/cap session alvan"},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			e, p, thread := piTopic(t, "pi-usage-limit")
+			working(e, p, thread)
+			errText := "You have hit your ChatGPT usage limit (plus plan). Try again in ~225 min."
+			p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":%q}}`, p.nextID(), now(), errText))
+			e.waitText(thread, errText)
+			e.setPiStatus("error", "")
+
+			e.say(thread, tc.telegramText)
+			e.waitFor("Telegram input sent after usage-limit error", func() bool { return len(e.pastes()) == 1 })
+			if got := e.pastes()[0]; got != tc.wantPaste {
+				t.Fatalf("pasted %q, want %q", got, tc.wantPaste)
+			}
+		})
+	}
+}
+
+func TestPiUsageLimitRetryStartsBeforePaste(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-usage-limit-retry")
 	working(e, p, thread)
-	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"synthetic quota exhausted"}}`, p.nextID(), now()))
-	e.waitText(thread, "synthetic quota exhausted")
-	e.setStatus("error", "")
-	e.say(thread, "resume plain text")
-	e.waitText(thread, "recover from an error")
+	errText := "You have hit your ChatGPT usage limit (plus plan). Try again in ~225 min."
+	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":%q}}`, p.nextID(), now(), errText))
+	e.waitText(thread, errText)
+	e.setPiStatus("error", "")
+
+	// Pause typing at its screen check after prepare approved the error status.
+	releaseCapture := e.fake.OnHold([]string{"capture"}, "")
+	defer releaseCapture()
+	e.say(thread, "Continue")
+	e.waitFor("the pre-paste screen check", func() bool {
+		for _, call := range e.fake.Calls() {
+			for _, arg := range call.Args {
+				if arg == "capture" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	e.setStatus("working", "") // a retry starts between prepare and paste
+	releaseCapture()
+
+	e.waitText(thread, "Waiting until the agent is idle")
+	e.never("typing while Pi retries", 300*time.Millisecond, func() bool { return len(e.pastes()) > 0 })
+}
+
+// An error does not release messages while Pi is still retrying. Its
+// settled hook releases the queue after the retry/compaction run is finished.
+func TestPiUsageLimitRequiresMatchingStatusOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		owner *rex.ProcOwner
+	}{
+		{name: "missing owner"},
+		{name: "different PID", owner: &rex.ProcOwner{PID: piPID + 1, Name: "node"}},
+		{name: "different process", owner: &rex.ProcOwner{PID: piPID, Name: "other"}},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			e, p, thread := piTopic(t, "pi-usage-limit-owner")
+			working(e, p, thread)
+			errText := "You have hit your ChatGPT usage limit (plus plan). Try again in ~225 min."
+			p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":%q}}`, p.nextID(), now(), errText))
+			e.waitText(thread, errText)
+			e.setStatusWithOwner("error", "", tc.owner)
+			e.waitFor("the pane error state", func() bool {
+				pane, ok, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+				return err == nil && ok && pane.State == "error"
+			})
+			e.say(thread, "Continue")
+			e.waitText(thread, "Waiting until the agent is idle")
+			e.never("recovery input without a matching status owner", 300*time.Millisecond, func() bool {
+				return len(e.pastes()) > 0
+			})
+		})
+	}
+}
+
+func TestPiUsageLimitDoesNotUseOlderOwnedStatus(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-usage-limit-stale-owner")
+	working(e, p, thread)
+	errText := "You have hit your ChatGPT usage limit (plus plan). Try again in ~225 min."
+	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":%q}}`, p.nextID(), now(), errText))
+	e.waitText(thread, errText)
+	e.setProgramStatuses(
+		rex.StatusRecord{State: "error", App: "pi", UpdatedAt: time.Now().Add(-time.Minute), Owner: &rex.ProcOwner{PID: piPID, Name: "node"}},
+		rex.StatusRecord{State: "error", App: "pi", UpdatedAt: time.Now(), Owner: nil},
+	)
+	e.waitFor("the pane error state", func() bool {
+		pane, ok, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+		return err == nil && ok && pane.State == "error"
+	})
+	e.say(thread, "Continue")
+	e.waitText(thread, "Waiting until the agent is idle")
+	e.never("using an older status owned by the pane", 300*time.Millisecond, func() bool {
+		return len(e.pastes()) > 0
+	})
+}
+
+func TestPiUsageLimitWaitsForNewWorkingHookAtPasteBoundary(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-usage-limit-hook-race")
+	working(e, p, thread)
+	errText := "You have hit your ChatGPT usage limit (plus plan). Try again in ~225 min."
+	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":%q}}`, p.nextID(), now(), errText))
+	e.waitText(thread, errText)
+	e.setPiStatus("error", "")
+
+	// Keep Rex's status at error while a newer Pi hook reports a retry.
+	releaseCapture := e.fake.OnHold([]string{"capture"}, "")
+	defer releaseCapture()
+	e.say(thread, "Continue")
+	e.waitFor("the pre-paste screen check", func() bool {
+		for _, call := range e.fake.Calls() {
+			for _, arg := range call.Args {
+				if arg == "capture" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	e.spool("pi", "agent_start", map[string]any{
+		"hook_event_name": "agent_start", "emitted_ms": time.Now().UnixMilli(), "session_file": p.Path, "cwd": paneCWD, "session_id": p.ID,
+	})
+	e.waitFor("the retry hook to update the pane", func() bool {
+		pane, ok, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+		return err == nil && ok && pane.State == "working"
+	})
+	releaseCapture()
+
+	e.waitText(thread, "Waiting until the agent is idle")
+	e.never("typing while Pi retries", 300*time.Millisecond, func() bool { return len(e.pastes()) > 0 })
+}
+
+func TestPiUsageLimitDoesNotPressEnterAfterRetryStartsPostPaste(t *testing.T) {
+	e, p, thread := piTopicCfg(t, "pi-usage-limit-post-paste", func(e *env) {
+		e.cfg.Agents.Pi.PasteEnterDelay = config.Duration{Duration: 700 * time.Millisecond}
+	})
+	working(e, p, thread)
+	errText := "You have hit your ChatGPT usage limit (plus plan). Try again in ~225 min."
+	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":%q}}`, p.nextID(), now(), errText))
+	e.waitText(thread, errText)
+	e.setPiStatus("error", "")
+	update := e.tg.PushMessage(chatID, thread, ownerID, "Continue")
+	e.waitFor("the recovery paste", func() bool { return len(e.pastes()) == 1 })
+
+	// Pause the post-paste screen check until a newer Pi hook reports that a
+	// retry started. The paste is already in the terminal, so Enter is withheld.
+	releaseCapture := e.fake.OnHold([]string{"capture"}, "")
+	defer releaseCapture()
+	e.waitFor("the post-paste screen check", func() bool {
+		for _, call := range e.fake.Calls() {
+			for _, arg := range call.Args {
+				if arg == "capture" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	e.spool("pi", "agent_start", map[string]any{
+		"hook_event_name": "agent_start", "emitted_ms": time.Now().UnixMilli(), "session_file": p.Path, "cwd": paneCWD, "session_id": p.ID,
+	})
+	e.waitFor("the retry hook to update the pane", func() bool {
+		pane, ok, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+		return err == nil && ok && pane.State == "working"
+	})
+	releaseCapture()
+	e.waitText(thread, "Your message may be in the input box without Enter")
+	if got := e.pastes(); len(got) != 1 || got[0] != "Continue" {
+		t.Fatalf("pastes = %q, want one recovery paste", got)
+	}
+	if got := e.keys(); len(got) != 0 {
+		t.Fatalf("keys = %v, Enter must be withheld after Pi retries", got)
+	}
+	row, ok, err := e.peek().InboundByID(context.Background(), update.UpdateID)
+	if err != nil || !ok || row.State != store.InboundUnknown {
+		t.Fatalf("inbound state = %+v, found %v, err %v; want unknown after the single paste", row, ok, err)
+	}
+	e.never("retrying the pasted message", 300*time.Millisecond, func() bool { return len(e.pastes()) > 1 })
+}
+
+func TestPiSettledResumesQueueAfterRetryableError(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-retry-settled")
+	working(e, p, thread)
+	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"temporary provider failure"}}`, p.nextID(), now()))
+	e.waitText(thread, "temporary provider failure")
+	e.setStatus("working", "")
+	e.say(thread, "resume after retry")
+	e.waitText(thread, "Waiting until the agent is idle")
 	e.say(thread, "//compact")
 	e.waitText(thread, "2 messages wait")
 	if len(e.pastes()) != 0 {
-		t.Fatal("error alone released queued input")
+		t.Fatal("input was sent while Pi was still working")
 	}
 	settled := func() {
 		e.spool("pi", "agent_settled", map[string]any{
@@ -1690,12 +1907,12 @@ func TestPiSettledResumesQueueAfterError(t *testing.T) {
 		})
 	}
 	settled()
-	e.waitFor("plain text after settlement", func() bool { return len(e.pastes()) == 1 })
-	p.User("resume plain text")
+	e.waitFor("plain text after Pi settles", func() bool { return len(e.pastes()) == 1 })
+	p.User("resume after retry")
 	e.waitText(thread, "Waiting until the agent is idle")
 	settled()
-	e.waitFor("command after next settlement", func() bool { return len(e.pastes()) >= 2 })
-	if got := e.pastes(); !slices.Equal(got, []string{"resume plain text", "/compact"}) {
+	e.waitFor("command after the next settlement", func() bool { return len(e.pastes()) >= 2 })
+	if got := e.pastes(); !slices.Equal(got, []string{"resume after retry", "/compact"}) {
 		t.Fatalf("unexpected input order: %q", got)
 	}
 }
@@ -2578,6 +2795,12 @@ func TestReplacedTranscriptDoesNotRepostOldAnswers(t *testing.T) {
 	thread := e.openTopic()
 	e.waitText(thread, "answer beta")
 
+	// Keep the original inode allocated so replacement cannot reuse it.
+	original, err := os.Open(p.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer original.Close()
 	// The file is rewritten (new inode) with the same history and one new answer.
 	old, err := os.ReadFile(p.Path)
 	if err != nil {

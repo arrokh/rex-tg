@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"rex-tg/internal/metrics"
 	"rex-tg/internal/registry"
 	"rex-tg/internal/telegram"
 )
@@ -49,6 +50,16 @@ func (d *daemon) flushBoardStats() {
 		return
 	}
 	d.boardStats = boardStats{}
+	if d.dashboard != nil {
+		for _, decision := range []struct {
+			name  string
+			count int
+		}{{"updated", s.updated}, {"unchanged", s.unchanged}, {"obsolete", s.obsolete}, {"suppressed", s.suppressed}, {"failed", s.failed}} {
+			if decision.count > 0 {
+				d.dashboard.Observe(metrics.Event{Action: "board", State: decision.name, Count: int64(decision.count)})
+			}
+		}
+	}
 	d.log.Info("Agents board redraws", "updated", s.updated, "unchanged", s.unchanged, "obsolete", s.obsolete, "suppressed", s.suppressed, "failed", s.failed)
 }
 

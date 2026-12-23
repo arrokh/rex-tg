@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+
+	"rex-tg/internal/metrics"
 )
 
 // CommitTranscriptBatch stores transcript output and its cursor together. When
@@ -16,10 +18,11 @@ func (s *Store) CommitTranscriptBatch(ctx context.Context, c Cursor, items []Out
 	}
 
 	inserted := 0
+	var events []metrics.Event
 	now := s.now()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		for _, it := range items {
-			_, ok, err := insertItem(ctx, tx, it, now, s.schemaVersion >= 7)
+			_, ok, err := insertItem(ctx, tx, it, now, s.schemaVersion >= 7, &events)
 			if err != nil {
 				return err
 			}
@@ -41,5 +44,6 @@ func (s *Store) CommitTranscriptBatch(ctx context.Context, c Cursor, items []Out
 	if err != nil {
 		return 0, err
 	}
+	s.emitDeliveryMetrics(events)
 	return inserted, nil
 }
