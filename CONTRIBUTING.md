@@ -30,6 +30,12 @@ Go **1.27.3 or newer** is required for this project's checks; `.tool-versions` i
 
 `make check` runs gofmt verification, vet, staticcheck, and race tests. On a busy Mac, use `GOMAXPROCS=4 GOFLAGS=-p=1 mise exec -- make check TEST_PARALLEL=1` to run packages and tests serially without reducing coverage. End-to-end tests create isolated Rex services and scratch sessions. Never point tests at your active Rex server, bot, config, or state folder. Check the actual exit code; a pipe to `tail` can hide failure. Repeat tests only when investigating a flaky test, not as a routine substitute for diagnosis.
 
+## Merging into main
+
+Only the repository maintainer can merge. Keep your PR up to date with `main`. The required **Go checks (macOS)** job runs `make check TEST_PARALLEL=1`, vets the end-to-end tests, and builds the binary. Run `make e2e` locally for the changes listed above. The hosted runner does not have Rex installed.
+
+After a successful push to `main`, GitHub Actions keeps the macOS build for seven days. This is a CI artifact, not a signed release. Run `chmod +x rex-tg` after extracting it. Releases remain manual.
+
 ## Safety rules for code and examples
 
 - Never resend an uncertain Telegram message on a guess. Never type an input twice after an uncertain paste or Enter.
