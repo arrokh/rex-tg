@@ -112,4 +112,14 @@ func TestLockedDashboardMetricsDoNotBlockFakeDeliveryOrRestart(t *testing.T) {
 	if code, body := miniGet(t, e, addr, "/api/dashboard/summary?range=24h", ownerID); code != 200 || body["schema"] != float64(3) {
 		t.Fatalf("dashboard did not recover after metrics lock: status=%d body=%v", code, body)
 	}
+	sent := len(e.tg.Calls("sendMessage"))
+	if code, body := miniGet(t, e, addr, "/api/dashboard/analysis?range=24h&dimension=runtime", ownerID); code != 200 || body["schema"] != float64(1) || body["zone"] != "UTC" {
+		t.Fatalf("comparison: status=%d body=%v", code, body)
+	}
+	if code, body := miniGet(t, e, addr, "/api/dashboard/export?format=json", ownerID); code != 200 || body["snapshot"] == "" {
+		t.Fatalf("export: status=%d body=%v", code, body)
+	}
+	if got := len(e.tg.Calls("sendMessage")); got != sent {
+		t.Fatalf("an analysis sent %d Telegram messages", got-sent)
+	}
 }

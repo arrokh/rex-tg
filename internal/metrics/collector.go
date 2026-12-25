@@ -17,6 +17,7 @@ type Sink interface {
 	Write(context.Context, Batch) error
 	Read(context.Context, time.Time, time.Time, bool) ([]Batch, error)
 	ReadIncidentEvents(context.Context, time.Time, time.Time) ([]IncidentEvent, error)
+	Analyze(context.Context, AnalysisQuery, time.Time) (Analysis, error)
 	Maintenance(context.Context, time.Time) error
 	Close() error
 }
@@ -36,7 +37,7 @@ type Collector struct {
 	preview                    atomic.Pointer[Batch]
 	dropped, lastFlush, outage atomic.Int64
 	failed                     atomic.Bool
-	queries                    chan struct{}
+	queries, analyses          chan struct{}
 }
 
 type backend struct{ Sink }
@@ -46,7 +47,7 @@ func Start(version string, poll time.Duration, open func() (Sink, error)) *Colle
 	if version == "" {
 		version = "unknown"
 	}
-	c := &Collector{version: version, pollMS: poll.Milliseconds(), start: time.Now(), events: make(chan observation, 1024), stop: make(chan struct{}), done: make(chan struct{}), queries: make(chan struct{}, 2)}
+	c := &Collector{version: version, pollMS: poll.Milliseconds(), start: time.Now(), events: make(chan observation, 1024), stop: make(chan struct{}), done: make(chan struct{}), queries: make(chan struct{}, 2), analyses: make(chan struct{}, 2)}
 	go c.run(open)
 	return c
 }

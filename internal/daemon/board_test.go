@@ -172,6 +172,9 @@ func (s *boardMetricsSink) Write(_ context.Context, b metrics.Batch) error {
 func (*boardMetricsSink) Read(context.Context, time.Time, time.Time, bool) ([]metrics.Batch, error) {
 	return nil, nil
 }
+func (*boardMetricsSink) Analyze(context.Context, metrics.AnalysisQuery, time.Time) (metrics.Analysis, error) {
+	return metrics.Analysis{}, nil
+}
 func (*boardMetricsSink) ReadIncidentEvents(context.Context, time.Time, time.Time) ([]metrics.IncidentEvent, error) {
 	return nil, nil
 }

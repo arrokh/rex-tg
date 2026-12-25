@@ -516,6 +516,23 @@ The incident timeline can be filtered by the selected reporting range, category,
 
 Local anomaly detection uses proposed observation rules; it is not alerting. It compares complete UTC five-minute buckets only with earlier covered buckets at the same polling setting. It needs 12 samples from the preceding 24 buckets. A bucket breaches when non-poll attempts are at least 20 and at least three times the median; the absolute floor applies when the median is zero. Two consecutive breaches create a neutral informational observation. Two consecutive covered normal buckets resolve it. A gap breaks the streak and cannot resolve an open observation; a polling-setting change starts a new baseline and leaves the old state unresolved or unknown. Daily summaries do not have the fine-grained history needed for detection. These proposed rules have synthetic-fixture coverage; measured real-traffic accuracy is not claimed. Anomaly observations do not change dashboard health status, send alerts, or take action. User approval is required before adding alerting based on a comparable series, zero-baseline rule, outage start criterion, grouping boundary or threshold calibration.
 
+**Compare & export** puts two periods or two versions side by side. Choose Today vs yesterday, the last 24 hours, 7 days or 30 days, or custom dates. Compare with the preceding period or with another recorded version in the same range. The page shows the exact bounds, the timezone, the resolution, covered time, the versions and the poll timeouts of both sides.
+
+- Rates use covered time only. 120 requests in two covered hours are 60 per hour; 90 in one covered hour are 90 per hour. Nothing is extrapolated over a gap.
+- Percentages change in percentage points (pp). A change from zero is "New". A missing value is "Not available", never zero.
+- Today is compared with the same elapsed part of yesterday. A range with daily totals leaves out today, because a partial day cannot be compared with complete days.
+- Both sides use the same resolution. Five-minute detail serves about the last 30 days. If either side is older, both use complete reporting days. Two 30-day periods always use daily totals.
+- The page warns when coverage, poll timeout, traffic mix or the number of turns differs. A difference does not show its cause.
+- Unlike the Efficiency panel, a comparison includes all poll timeouts of a period and says when they differ.
+- After a change of the reporting timezone, old daily totals keep their old day bounds. An exact comparison with them is not available. Recent detail is regrouped.
+- p50 and p95 are upper edges of histogram buckets. They are not shown when samples with different bucket edges are mixed.
+
+The heatmap shows the rate per covered hour for each weekday and hour of the current side. It needs five-minute detail, so older days are left out and never guessed. Hatched cells have no data; `0` means covered and quiet. A repeated hour at a clock change adds up both passes; a skipped hour does not exist.
+
+**Download CSV** and **Download JSON** save the comparison shown on the page. Each download is a new authorized read. If the stored data was revised in the meantime, the page refreshes first. Files hold only the aggregates of the page: no messages, names, identifiers or raw records. The daemon keeps no copy and never sends the file through Telegram. The Telegram apps for iPhone and Android show a note instead of a download: run `rex-tg dashboard` on the Mac and download there. This block is an assumption about those apps; it was not tested on a phone. Telegram Desktop may try the download.
+
+Limits: 365 reporting days, 50,000 breakdown values, 16 MiB for each file and 3 seconds of database time. A larger request is refused; you never get a partial file. See [the file formats](implementation.md#dashboard-exports).
+
 New Phase 2 fields start at deployment and are not backfilled from conversations or logs. The authenticated summary API returns schema 3; it remains read-only and private. History is local to `<state.dir>/metrics.db`. Detail covers up to 30 days and daily totals up to 365 days. Select a calendar date for a daily summary. Rolling 24 hours differs from Today. The reporting zone defaults to the Mac's named timezone captured at initialization. Override it in the config and restart the daemon:
 
 ```toml
