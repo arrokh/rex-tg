@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -80,4 +81,73 @@ func BenchmarkStorageWrite(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// BenchmarkDashboardYearAnalysis measures a year of daily totals (two builds
+// a day) with 30 days of detail for the heatmap, up to the encoded CSV.
+func BenchmarkDashboardYearAnalysis(b *testing.B) {
+	s := newAnalysisStore(b, "UTC")
+	now := time.Date(2026, 6, 17, 12, 0, 0, 0, time.UTC)
+	today := now.Truncate(24 * time.Hour)
+	counts := func(b *Batch) {
+		b.Counts.Attempts, b.Counts.Initial, b.Counts.Polls = 40, 40, 5
+		b.Counts.Outcomes = map[string]int64{"success": 39, "timeout": 1}
+		b.Counts.Sources = map[string]int64{}
+		for _, source := range []string{"polling", "outbox", "progress", "agents_board"} {
+			for _, method := range []string{"getUpdates", "sendMessage", "editMessageText", "deleteMessage"} {
+				b.Counts.Sources[source+"."+method] = 2
+			}
+		}
+		b.Counts.Activity = map[string]RuntimeActivity{}
+		for _, runtime := range []string{"pi", "claude", "codex"} {
+			b.Counts.Activity[runtime] = RuntimeActivity{Started: 1, Outcomes: map[string]int64{"final": 1}, ToolCalls: map[string]int64{"read": 3, "shell": 2}}
+		}
+	}
+	for day := 30; day <= 364; day++ {
+		s.add("v1", today.AddDate(0, 0, -day), counts)
+		s.add("v2", today.AddDate(0, 0, -day).Add(12*time.Hour), counts)
+	}
+	for at := today.AddDate(0, 0, -29); at.Before(now); at = at.Add(interval) {
+		s.add("v2", at, counts)
+	}
+	query := AnalysisQuery{
+		Range: "custom", From: today.AddDate(0, 0, -364).Format(time.DateOnly), To: today.Format(time.DateOnly),
+		Base: "version", Version: "v2", BaseVersion: "v1", Dimension: "source", Granularity: "day",
+	}
+	var before, sample runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	stop, done := make(chan struct{}), make(chan struct{})
+	var peak uint64
+	go func() {
+		defer close(done)
+		for {
+			runtime.ReadMemStats(&sample)
+			peak = max(peak, sample.HeapInuse)
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+	size := 0
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		a, err := s.Analyze(b.Context(), query, now)
+		if err != nil {
+			b.Fatal(err)
+		}
+		raw, err := Export(a, "csv")
+		if err != nil {
+			b.Fatal(err)
+		}
+		size = len(raw)
+	}
+	b.StopTimer()
+	close(stop)
+	<-done
+	b.ReportMetric(float64(size), "csv-bytes")
+	b.ReportMetric(float64(peak-min(peak, before.HeapInuse)), "peak-heap-bytes")
 }

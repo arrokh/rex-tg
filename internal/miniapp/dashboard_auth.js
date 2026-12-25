@@ -46,9 +46,9 @@
 
   var localSession = redeemLocalTicket();
 
-  window.dashboardFetch = function (query, signal) {
+  function authorizedGet(path, query, signal) {
     var suffix = queryString(query);
-    var url = "/api/dashboard/summary" + (suffix ? "?" + suffix : "");
+    var url = path + (suffix ? "?" + suffix : "");
     return localSession.then(function () {
       var headers = {};
       var initData = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
@@ -58,7 +58,30 @@
         credentials: "same-origin",
         headers: headers,
         signal: signal
-      }).then(responseJSON);
+      });
+    });
+  }
+
+  window.dashboardFetch = function (query, signal) {
+    return authorizedGet("/api/dashboard/summary", query, signal).then(responseJSON);
+  };
+
+  window.dashboardAnalysisFetch = function (query, signal) {
+    return authorizedGet("/api/dashboard/analysis", query, signal).then(responseJSON);
+  };
+
+  // A login page or an error must never be saved as a report.
+  window.dashboardExport = function (query, signal) {
+    return authorizedGet("/api/dashboard/export", query, signal).then(function (response) {
+      if (!response.ok) return responseJSON(response);
+      var name = /^attachment; filename="?(rex-tg-dashboard-\d{8}T\d{6}Z\.(csv|json))"?$/.exec(response.headers.get("Content-Disposition") || "");
+      var type = (response.headers.get("Content-Type") || "").split(";")[0];
+      if (!name || type !== (name[2] === "csv" ? "text/csv" : "application/json")) {
+        throw dashboardError("The response is not a dashboard export.", 0);
+      }
+      return response.blob().then(function (blob) {
+        return { blob: blob, filename: name[1], snapshot: response.headers.get("X-Dashboard-Snapshot") || "" };
+      });
     });
   };
 })();

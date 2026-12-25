@@ -99,8 +99,9 @@ CREATE INDEX metrics_incident_time ON metrics_incident_event(at_ms, category, st
 // dashboard aggregates. Detail is retained for 30 days and local-day rollups
 // for 365 days; delivery state is never stored here.
 type Storage struct {
-	db   *sql.DB
-	zone *time.Location
+	db     *sql.DB
+	reader *sql.DB // read-only, for analysis
+	zone   *time.Location
 }
 
 // OpenStorage opens the absolute SQLite filename, applying an optional IANA
@@ -159,14 +160,26 @@ func openStorage(path, zone string, detect func() (string, error)) (*Storage, er
 	if override != nil {
 		defaultZone = override
 	}
-	return &Storage{db: db, zone: defaultZone}, nil
+	q = url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", metricsBusyTimeoutMS))
+	q.Add("_pragma", "query_only(1)")
+	u.RawQuery = q.Encode()
+	reader, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("metrics: open storage reader: %w", err)
+	}
+	reader.SetMaxOpenConns(1)
+	reader.SetMaxIdleConns(1)
+	return &Storage{db: db, reader: reader, zone: defaultZone}, nil
 }
 
 // Zone returns the effective reporting timezone for this open handle.
 func (s *Storage) Zone() *time.Location { return s.zone }
 
 // Close closes the independent metrics database.
-func (s *Storage) Close() error { return s.db.Close() }
+func (s *Storage) Close() error { return errors.Join(s.reader.Close(), s.db.Close()) }
 
 // Write atomically stores an immutable batch and updates its local-day rollup.
 // Replaying a committed key is a no-op; reusing it for changed data or writing
@@ -370,6 +383,8 @@ func (c *Counts) Add(other Counts) {
 	if c == nil {
 		return
 	}
+	c.mergeHistogramSchema(other)
+	c.Uncovered.add(other.Uncovered)
 	c.Attempts = addCounter(c.Attempts, other.Attempts)
 	c.Polls = addCounter(c.Polls, other.Polls)
 	c.Responses = addCounter(c.Responses, other.Responses)
@@ -416,6 +431,29 @@ func (c *Counts) Add(other Counts) {
 	addCountMap(&c.Delivery, other.Delivery)
 	addRuntimeActivity(&c.Activity, other.Activity)
 	addCountMap(&c.Board, other.Board)
+}
+
+// mergeHistogramSchema marks a sum of samples with different bucket edges.
+func (c *Counts) mergeHistogramSchema(other Counts) {
+	switch {
+	case c.HistogramSchema == other.HistogramSchema || !other.hasDurationSamples():
+	case !c.hasDurationSamples():
+		c.HistogramSchema = other.HistogramSchema
+	default:
+		c.HistogramSchema = mixedHistograms
+	}
+}
+
+func (c Counts) hasDurationSamples() bool {
+	if c.Latency != [8]int64{} {
+		return true
+	}
+	for _, runtime := range c.Activity {
+		if runtime.TurnDurationSamples > 0 || runtime.ToolDurationSamples > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func addRuntimeActivity(dst *map[string]RuntimeActivity, src map[string]RuntimeActivity) {
@@ -497,6 +535,10 @@ func (s *Storage) normalizeBatch(b Batch) (Batch, string, *time.Location, error)
 		return Batch{}, "", nil, err
 	}
 	b.Counts.Matched = matchedCounts(b.Counts, b.CoveredMS, b.End-b.Start)
+	b.Counts.Uncovered = TrafficCounts{}
+	if b.CoveredMS == 0 {
+		b.Counts.Uncovered = trafficCounts(b.Counts)
+	}
 	b.IncidentEvents, err = normalizeIncidentEvents(b.IncidentEvents, b.Start, b.End)
 	if err != nil {
 		return Batch{}, "", nil, err

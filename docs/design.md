@@ -867,6 +867,12 @@ Schema 3 adds runtime activity, matched-coverage efficiency, board decision tota
 
 The proposed local anomaly detector compares complete UTC five-minute buckets for one polling configuration. It uses earlier covered samples only, requires 12 of the prior 24, and observes a breach when non-poll attempts are at least `max(20, 3 × median)`; the 20-attempt floor handles a zero median. Two consecutive breaches create an informational observation; two covered normal buckets resolve it. A gap or configuration change cannot resolve an active observation. These defaults are not calibrated alert rules: the dashboard uses neutral styling and sends no alert or Telegram message and takes no action. User approval is required before adding alerting based on any comparable series, zero-baseline rule, outage start criterion, grouping boundary or threshold calibration. Synthetic fixtures test the proposed policy; real-traffic accuracy is not measured.
 
+Phase 3 adds comparisons, a heatmap and exports. One query plan serves all three. It picks one resolution for both sides before it reads: five-minute detail if detail covers both, else complete reporting days. It never rebuilds hours from daily totals and never mixes two resolutions in one comparison. The heatmap reads detail only.
+
+The page and both file formats encode the same analysis model, so a number has one definition. The model has a snapshot ID, a hash of the filters, bounds and data. The page sends the as-of time of its comparison with an export. If a late write changed the data, the IDs differ, and the page refreshes the comparison before it saves the file. Analysis reads only committed buckets, in one read transaction on a separate read-only connection. It holds no transaction while it encodes or sends.
+
+Exports use the dashboard's own authorization on every request. There is no share link, no stored export and no transfer through the bot. The page never puts a Telegram credential in a URL; a client that cannot save files is sent to the local dashboard, which has its own login.
+
 ## 10. SQLite schema
 
 The database lives at `~/.local/state/rex-tg/rex-tg.db` and uses WAL mode. Only the daemon writes to it. `Open` sets WAL mode, foreign keys, and a 5-second busy timeout (`internal/store/store.go`). The schema is in `internal/store/schema.sql`, which the binary embeds. The SQL below is a copy of that file.

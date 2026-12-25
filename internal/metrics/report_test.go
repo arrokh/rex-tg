@@ -18,6 +18,9 @@ func (s *recorded) Maintenance(context.Context, time.Time) error { return nil }
 func (s *recorded) Read(context.Context, time.Time, time.Time, bool) ([]Batch, error) {
 	return s.rows, nil
 }
+func (s *recorded) Analyze(context.Context, AnalysisQuery, time.Time) (Analysis, error) {
+	return Analysis{}, errUnavailable
+}
 func (s *recorded) ReadIncidentEvents(_ context.Context, from, to time.Time) ([]IncidentEvent, error) {
 	var out []IncidentEvent
 	for _, batch := range s.rows {

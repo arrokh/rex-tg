@@ -109,6 +109,7 @@ type Server struct {
 	templates     TemplateRepository   // shared message templates (nil: off)
 	bookmarks     Bookmarks            // global saved messages (nil: off)
 	dashboard     func(context.Context, string, string) (metrics.Report, error)
+	analysis      func(context.Context, metrics.AnalysisQuery) (metrics.Analysis, error)
 	tailnet       bool          // refuse a request that did not come from the tailnet
 	logins        Logins        // allowed Tailscale logins (nil: no identity checks)
 	reads         reads         // folder and file reads that may wait for macOS (slowread.go)
@@ -312,7 +313,7 @@ var (
 // POST /api/control/do?id=…,
 // /api/templates?id=…, /api/templates/send?id=…, and
 // POST /api/annotate/bookmark?id=…, /dashboard, and the authenticated
-// /api/dashboard/summary endpoint.
+// /api/dashboard/summary, /analysis and /export endpoints.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
@@ -348,6 +349,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /dashboard.js", func(w http.ResponseWriter, r *http.Request) {
 		s.headers(w, "text/javascript; charset=utf-8")
 		_, _ = w.Write(dashboardJS)
+	})
+	mux.HandleFunc("GET /dashboard-analysis.js", func(w http.ResponseWriter, r *http.Request) {
+		s.headers(w, "text/javascript; charset=utf-8")
+		_, _ = w.Write(dashboardAnalysisJS)
 	})
 	mux.HandleFunc("GET /dashboard-auth.js", func(w http.ResponseWriter, r *http.Request) {
 		s.headers(w, "text/javascript; charset=utf-8")
@@ -385,6 +390,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/local/dashboard/open", s.dashboardLocalOpen)
 	mux.HandleFunc("POST /api/local/redeem", s.localRedeem)
 	mux.HandleFunc("GET /api/dashboard/summary", s.dashboardSummary)
+	mux.HandleFunc("GET /api/dashboard/analysis", s.dashboardAnalysis)
+	mux.HandleFunc("GET /api/dashboard/export", s.dashboardExport)
 	mux.HandleFunc("GET /api/page", s.page)
 	mux.HandleFunc("GET /api/screen", s.liveScreen)
 	mux.HandleFunc("GET /api/files", s.fileView)

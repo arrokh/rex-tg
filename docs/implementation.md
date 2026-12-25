@@ -172,6 +172,58 @@ func (c *Client) Events(ctx) (<-chan Event, <-chan error)           // `rex even
 
 `GET /api/dashboard/summary` returns schema 3 JSON for totals, activity, efficiency, incidents, anomaly state and the chart. Select `range=today|24h|7d|30d` (default 24h) or `day=YYYY-MM-DD`, not both. Ranges are half-open. All instants are Unix milliseconds, durations milliseconds. The server returns effective bounds, zone, resolution, covered time, running version, configured polling wait and last successful flush. Missing event timestamps are zero. An unavailable queue sample is null; unavailable active-agent count is -1. Empty counter maps mean no observations of that category, not evidence of coverage. A point with zero coverage is a gap. A cut bucket at the beginning of a rolling query is excluded rather than apportioned; the effective coverage shows this precision loss. Starts and completions are attributed independently by observation time. The preview is refreshed once per second and is not durable; `last_flush` is the end of the last successful committed batch. Current snapshots are not added to historical counts.
 
+`GET /api/dashboard/analysis` returns one comparison (analysis schema 1). All parameters are optional, and each may appear once:
+
+| Parameter | Values |
+|---|---|
+| `range` | `today`, `24h` (default), `7d`, `30d`, `custom` |
+| `from`, `to` | first and last reporting day, `YYYY-MM-DD`, only with `custom` |
+| `base` | `previous` (default) or `version` |
+| `version`, `base_version` | build labels; `base=version` needs two different ones |
+| `dimension` | `total` (default), `source`, `runtime`, `version` |
+| `granularity` | `total` (default), `day`, `hour` |
+| `as_of` | end of a displayed comparison in Unix milliseconds, at most one hour old |
+
+`Storage.Analyze` plans, reads and aggregates. Ranges are half-open, and `as_of` is rounded down to five minutes. A batch belongs to a side only if it lies completely inside. Detail is used if both sides start within 30 days less 70 minutes; this margin outlives `as_of` replays and hourly pruning. Rows of a day stored under another zone make that side unavailable. Counts of buckets without coverage stay in the totals, but `Counts.uncovered` removes them from hourly rates, also after the daily rollup. Daily totals written before this field existed can still include such counts. `Counts.histogram_schema` is 0 for the current bucket edges; mixed sums get -1 and no percentiles.
+
+Errors: 400 for invalid filters, 403 without authorization, 409 for an old `as_of`, 413 above a limit, 422 for hourly rows without detail, 503 if metrics are unavailable or two analyses already run. A disconnect cancels the read.
+
+#### Dashboard exports
+
+`GET /api/dashboard/export` takes the same parameters and `format=csv` or `format=json`. The complete file is encoded before the first byte is sent. `X-Dashboard-Snapshot` repeats the snapshot ID.
+
+The JSON file is the response of the analysis endpoint without the list of selectable versions. Instants are Unix milliseconds; `*_utc` fields repeat them as text. `null` means not available. The values of a row or heatmap cell follow the order of `row_metrics` or `heatmap.metrics`. Synthetic example, shortened:
+
+```json
+{"schema":1,"snapshot":"0f3a…","generated_utc":"2026-06-17T12:02:00Z","zone":"UTC","resolution":"five_minutes",
+ "filters":{"range":"24h","base":"version","version":"v2","base_version":"v1","dimension":"total","granularity":"total","as_of":1781697600000},
+ "current":{"from_utc":"2026-06-16T12:00:00Z","to_utc":"2026-06-17T12:00:00Z","covered_ms":3600000,"available":true},
+ "metrics":[{"key":"attempts_per_hour","unit":"per_hour","current":{"value":90,"numerator":90,"denominator":3600000},
+   "baseline":{"value":60,"numerator":120,"denominator":7200000},"change":30,"change_unit":"per_hour","relative":0.5,"relative_state":"ok"}]}
+```
+
+The CSV file has one value per line. `record` tells what a line is: `meta`, `notice`, `clock_change`, `period`, `gap`, `metric`, `change`, `relative_change`, `breakdown` or `heatmap`.
+
+| Column | Meaning |
+|---|---|
+| `period` | `current` or `baseline` |
+| `start_utc`, `end_utc` | half-open bounds, RFC 3339 |
+| `timezone`, `utc_offset_seconds` | reporting zone; the offset separates a repeated hour |
+| `item` | label, source, runtime, version or weekday and hour |
+| `metric`, `unit` | stable key; `count`, `per_hour`, `per_turn`, `ratio` (0 to 1), `ms` or `percentage_points` |
+| `value`, `status` | unrounded number; empty with `not_available` or `new`. `over_limit` means above five minutes |
+| `numerator`, `denominator`, `samples` | parts of the value; an hourly rate divides by covered milliseconds |
+| `covered_ms`, `matched_covered_ms` | covered time, and time covered by both traffic and turns |
+| `text` | value of a `meta` line, or the text of a notice |
+
+```csv
+record,period,start_utc,end_utc,timezone,utc_offset_seconds,item,metric,unit,value,status,numerator,denominator,samples,covered_ms,matched_covered_ms,text
+metric,current,2026-06-16T12:00:00Z,2026-06-17T12:00:00Z,UTC,,Outbound attempts per covered hour,attempts_per_hour,per_hour,90,ok,90,3600000,,3600000,3600000,
+relative_change,,,,UTC,,Outbound attempts per covered hour,attempts_per_hour,ratio,0.5,ok,,,,,,
+```
+
+A text cell that a spreadsheet could read as a formula starts with an apostrophe. Numbers are never changed.
+
 Attempts are grouped by source and method. Each belongs to exactly one of initial, retry or fallback. Outcome and rate-limit counters can describe the same response. Transport cause counts live in `network`, separate from `outcomes`: a send can remain unknown while recording a timeout. A received HTTP response proves connectivity even if a 5xx leaves delivery unknown. Startup restores the last durable outage/recovery evidence without counting it again. Latency is the sum of valid confirmation delays plus disjoint buckets ending at 1, 2, 5, 10, 30, 60, 300 seconds and infinity. Sum the bucket counts for sample size. Read only one resolution per interval. Dashboard reads are limited to two concurrent queries with three-second contexts. Invalid ranges are rejected; an unavailable store does not initiate recovery from the main DB.
 
 Schema 3 adds bounded activity and incident aggregates to the same metrics store. A non-blocking observer records committed turn starts, terminal outcomes, queued visible answers, tool/progress categories, and board decisions. It does not copy transcript keys, raw tool names, arguments or message content. Terminal outcomes (`final`, `error`, `interrupted`) are disjoint members of the completed-turn total. Starts are counted separately. Active turns come from the current gauge, not subtraction of interval totals. Answer counts describe outbox-queued work, not confirmed delivery. Histogram buckets are merged before deriving p50/p95; the open-ended top bucket is reported as `5m+` with its sample count.
