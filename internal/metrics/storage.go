@@ -433,6 +433,16 @@ func (c *Counts) Add(other Counts) {
 	addCountMap(&c.Board, other.Board)
 }
 
+// alignCoverage derives the components that hourly rates and ratios need
+// from one batch. Only a single batch has them; a rollup adds them up.
+func (c *Counts) alignCoverage(coveredMS, spanMS int64) {
+	c.Matched = matchedCounts(*c, coveredMS, spanMS)
+	c.Uncovered = TrafficCounts{}
+	if coveredMS == 0 {
+		c.Uncovered = trafficCounts(*c)
+	}
+}
+
 // mergeHistogramSchema marks a sum of samples with different bucket edges.
 func (c *Counts) mergeHistogramSchema(other Counts) {
 	switch {
@@ -534,11 +544,7 @@ func (s *Storage) normalizeBatch(b Batch) (Batch, string, *time.Location, error)
 	if err != nil {
 		return Batch{}, "", nil, err
 	}
-	b.Counts.Matched = matchedCounts(b.Counts, b.CoveredMS, b.End-b.Start)
-	b.Counts.Uncovered = TrafficCounts{}
-	if b.CoveredMS == 0 {
-		b.Counts.Uncovered = trafficCounts(b.Counts)
-	}
+	b.Counts.alignCoverage(b.CoveredMS, b.End-b.Start)
 	b.IncidentEvents, err = normalizeIncidentEvents(b.IncidentEvents, b.Start, b.End)
 	if err != nil {
 		return Batch{}, "", nil, err
@@ -818,11 +824,28 @@ func loadReportingZone(name string) (*time.Location, error) {
 }
 
 func reportingDay(startMS int64, loc *time.Location) (int64, int64) {
-	date := time.UnixMilli(startMS).In(loc)
-	year, month, day := date.Date()
-	start := time.Date(year, month, day, 0, 0, 0, 0, loc)
-	end := time.Date(year, month, day+1, 0, 0, 0, 0, loc)
-	return start.UnixMilli(), end.UnixMilli()
+	at := time.UnixMilli(startMS).In(loc)
+	return localDay(at, 0).UnixMilli(), localDay(at, 1).UnixMilli()
+}
+
+// localDay returns the first instant of the local date of at, moved by days.
+// A clock change can skip or repeat midnight, and time.Date then does not
+// promise which side it returns.
+func localDay(at time.Time, days int) time.Time {
+	year, month, day := at.Date()
+	t := time.Date(year, month, day+days, 0, 0, 0, 0, at.Location())
+	if t.Hour() > 12 {
+		_, change := t.ZoneBounds()
+		return change.In(at.Location())
+	}
+	if change, _ := t.ZoneBounds(); !change.IsZero() {
+		_, now := t.Zone()
+		_, before := change.Add(-time.Second).In(at.Location()).Zone()
+		if first := t.Add(time.Duration(now-before) * time.Second); before > now && first.Before(change) {
+			return first
+		}
+	}
+	return t
 }
 
 func batchHash(b Batch, countsJSON string) ([32]byte, error) {

@@ -70,6 +70,7 @@ function exportDeps(changes) {
     displayed: { snapshot: "one", filters: { range: "24h", as_of: 5 } },
     format: "csv",
     support: "yes",
+    current: function () { return true; },
     fetchExport: function (query) { log.query = query; return Promise.resolve({ blob: "file", filename: "x.csv", snapshot: "one" }); },
     fetchAnalysis: function () { return Promise.resolve({ snapshot: "two", filters: {} }); },
     show: function (analysis) { log.shown.push(analysis.snapshot); },
@@ -93,6 +94,17 @@ test("a revised snapshot refreshes the comparison before the file is saved", asy
   t = exportDeps({ fetchExport: function () { return Promise.resolve({ snapshot: "three" }); } });
   assert.equal(await compare.exportFile(t.deps), "changed");
   assert.deepEqual(t.log.saved, []);
+});
+
+test("an export of filters that are no longer chosen is dropped", async function () {
+  var late = function () { return false; };
+  var t = exportDeps({ current: late });
+  assert.equal(await compare.exportFile(t.deps), "superseded");
+  assert.deepEqual([t.log.saved, t.log.shown], [[], []]);
+  var checks = 0;
+  t = exportDeps({ current: function () { return ++checks === 1; }, fetchExport: function () { return Promise.resolve({ snapshot: "two" }); } });
+  assert.equal(await compare.exportFile(t.deps), "superseded");
+  assert.deepEqual([t.log.saved, t.log.shown], [[], []]);
 });
 
 test("unsupported clients and failed requests save nothing", async function () {

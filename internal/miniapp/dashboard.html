@@ -620,13 +620,13 @@
           <div class="compare-controls">
         <ui-field class="incident-filter">
           <ui-field-label>Heatmap metric</ui-field-label>
-          <ui-select id="heatmap-metric" default-value="0">
+          <ui-select id="heatmap-metric" default-value="attempts_per_hour">
             <ui-select-trigger><button type="button"><ui-select-value></ui-select-value><span aria-hidden="true">⌄</span></button></ui-select-trigger>
             <ui-select-content>
-                <ui-select-item value="0">Outbound attempts per hour</ui-select-item>
-                <ui-select-item value="1">Non-poll requests per hour</ui-select-item>
-                <ui-select-item value="2">Completed turns per hour</ui-select-item>
-                <ui-select-item value="3">Failures per hour</ui-select-item>
+                <ui-select-item value="attempts_per_hour">Outbound attempts per hour</ui-select-item>
+                <ui-select-item value="non_poll_per_hour">Non-poll requests per hour</ui-select-item>
+                <ui-select-item value="turns_per_hour">Completed turns per hour</ui-select-item>
+                <ui-select-item value="failures_per_hour">Failures per hour</ui-select-item>
             </ui-select-content>
           </ui-select>
         </ui-field>

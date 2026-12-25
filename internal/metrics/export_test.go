@@ -122,6 +122,9 @@ func TestExportsAgreeWithTheAnalysis(t *testing.T) {
 	}
 	findRow(t, rows, csvRow{"record": "heatmap", "metric": "attempts_per_hour", "item": "Wed 16:00"})
 	findRow(t, rows, csvRow{"record": "notice", "metric": "no_data"})
+	findRow(t, rows, csvRow{"record": "period", "period": "current", "metric": "gap_count", "value": strconv.Itoa(a.Current.GapCount)})
+	findRow(t, rows, csvRow{"record": "heatmap", "item": "Mon 10:00", "status": "outside_range"})
+	findRow(t, rows, csvRow{"record": "heatmap", "item": "Wed 17:00", "status": "not_available"})
 }
 
 func TestExportStatesAnUnavailableHeatmap(t *testing.T) {

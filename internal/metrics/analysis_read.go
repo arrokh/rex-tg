@@ -32,8 +32,10 @@ func (r snapshotReader) history(ctx context.Context) (storedHistory, error) {
 	if err := r.tx.QueryRowContext(ctx, `SELECT coalesce(min(start_ms),0) FROM metrics_batch_key`).Scan(&h.start); err != nil {
 		return h, fmt.Errorf("metrics: read collection start: %w", err)
 	}
+	// Detail orders the versions that ran last on the same day.
 	rows, err := r.tx.QueryContext(ctx, `SELECT version,min(day_start_ms),max(day_end_ms),sum(covered_ms)
-		FROM metrics_daily GROUP BY version ORDER BY max(day_end_ms) DESC,version DESC LIMIT ?`, maxVersionHistory)
+		FROM metrics_daily LEFT JOIN (SELECT version,max(end_ms) AS seen FROM metrics_detail GROUP BY version) USING (version)
+		GROUP BY version ORDER BY max(day_end_ms) DESC,max(seen) DESC,version DESC LIMIT ?`, maxVersionHistory)
 	if err != nil {
 		return h, fmt.Errorf("metrics: read versions: %w", err)
 	}

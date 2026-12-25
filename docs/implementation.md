@@ -182,9 +182,9 @@ func (c *Client) Events(ctx) (<-chan Event, <-chan error)           // `rex even
 | `version`, `base_version` | build labels; `base=version` needs two different ones |
 | `dimension` | `total` (default), `source`, `runtime`, `version` |
 | `granularity` | `total` (default), `day`, `hour` |
-| `as_of` | end of a displayed comparison in Unix milliseconds, at most one hour old |
+| `as_of` | end of a displayed comparison in Unix milliseconds: a multiple of five minutes, at most one hour old |
 
-`Storage.Analyze` plans, reads and aggregates. Ranges are half-open, and `as_of` is rounded down to five minutes. A batch belongs to a side only if it lies completely inside. Detail is used if both sides start within 30 days less 70 minutes; this margin outlives `as_of` replays and hourly pruning. Rows of a day stored under another zone make that side unavailable. Counts of buckets without coverage stay in the totals, but `Counts.uncovered` removes them from hourly rates, also after the daily rollup. Daily totals written before this field existed can still include such counts. `Counts.histogram_schema` is 0 for the current bucket edges; mixed sums get -1 and no percentiles.
+`Storage.Analyze` plans, reads and aggregates. Ranges are half-open, and an omitted `as_of` is the current time, rounded down to five minutes. A reporting day starts at the first instant of its local date, also where a clock change skips or repeats midnight. A batch belongs to a side only if it lies completely inside. Detail is used if both sides start within 30 days less 70 minutes; this margin outlives `as_of` replays and hourly pruning. Days stored under another zone make that side unavailable; `stored_days` lists them with their original dates. Counts of buckets without coverage stay in the totals, but `Counts.uncovered` removes them from hourly rates, also after the daily rollup. Daily totals written before this field existed can still include such counts. `Counts.histogram_schema` is 0 for the current bucket edges; mixed sums get -1 and no percentiles.
 
 Errors: 400 for invalid filters, 403 without authorization, 409 for an old `as_of`, 413 above a limit, 422 for hourly rows without detail, 503 if metrics are unavailable or two analyses already run. A disconnect cancels the read.
 
@@ -202,16 +202,16 @@ The JSON file is the response of the analysis endpoint without the list of selec
    "baseline":{"value":60,"numerator":120,"denominator":7200000},"change":30,"change_unit":"per_hour","relative":0.5,"relative_state":"ok"}]}
 ```
 
-The CSV file has one value per line. `record` tells what a line is: `meta`, `notice`, `clock_change`, `period`, `gap`, `metric`, `change`, `relative_change`, `breakdown` or `heatmap`.
+The CSV file has one value per line. `record` tells what a line is: `meta`, `notice`, `clock_change`, `period`, `stored_day`, `gap`, `metric`, `change`, `relative_change`, `breakdown` or `heatmap`.
 
 | Column | Meaning |
 |---|---|
-| `period` | `current` or `baseline` |
+| `period` | `current` or `baseline`. A `period` line gives the full `gap_count`; at most 100 `gap` lines follow |
 | `start_utc`, `end_utc` | half-open bounds, RFC 3339 |
 | `timezone`, `utc_offset_seconds` | reporting zone; the offset separates a repeated hour |
 | `item` | label, source, runtime, version or weekday and hour |
 | `metric`, `unit` | stable key; `count`, `per_hour`, `per_turn`, `ratio` (0 to 1), `ms` or `percentage_points` |
-| `value`, `status` | unrounded number; empty with `not_available` or `new`. `over_limit` means above five minutes |
+| `value`, `status` | unrounded number; empty with `not_available` or `new`. `over_limit` means above five minutes, and `outside_range` marks heatmap hours that the range does not contain |
 | `numerator`, `denominator`, `samples` | parts of the value; an hourly rate divides by covered milliseconds |
 | `covered_ms`, `matched_covered_ms` | covered time, and time covered by both traffic and turns |
 | `text` | value of a `meta` line, or the text of a notice |

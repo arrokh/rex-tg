@@ -26,7 +26,7 @@
   ensure(/covered/.test(text("compare-notices")), "partial coverage is not explained");
   ensure(document.querySelectorAll("#heatmap-body td").length === 168, "heatmap cells");
   ensure(document.querySelectorAll("#heatmap-table-body tr").length > 0, "heatmap table alternative");
-  await set("Heatmap metric", "2");
+  await set("Heatmap metric", "turns_per_hour");
   await until(function () { return /Completed turns/.test(text("heatmap-caption")); }, "heatmap metric");
 
   await set("Period", "7d"); await ready();
@@ -52,6 +52,14 @@
   ensure(attempts.current.value.toLocaleString() === value("Outbound attempts", 1) && attempts.baseline.value.toLocaleString() === value("Outbound attempts", 2), "file and page differ");
   await window.__advance(30000);
   ensure(revoked === 1, "object URL was not released");
+
+  await ready();
+  window.dashboardExport = function (query, signal) { return new Promise(function (resolve, reject) { signal.addEventListener("abort", function () { reject(new Error("aborted")); }); }); };
+  document.getElementById("export-csv").click();
+  await set("Rows", "total");
+  await until(function () { return /comparison changed during the export/.test(text("export-status")); }, "superseded export");
+  await ready();
+  ensure(saved.length === 1, "an export of old filters was saved");
 
   window.dashboardExport = function () { return Promise.reject(Object.assign(new Error("Synthetic failure."), { status: 503 })); };
   await ready();

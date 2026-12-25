@@ -9,6 +9,7 @@
   var MAX_TABLE_ROWS = 200;
   var MINUS = "\u2212";
   var EXPIRED = "Dashboard session expired. Run rex-tg dashboard again on your Mac, or reopen the dashboard from Telegram.";
+  var SUPERSEDED = "The comparison changed during the export. No file was saved; choose the download again.";
   var FALLBACK = "This Telegram client cannot save files. On your Mac, run rex-tg dashboard and download the file from that browser.";
 
   function has(value) { return value !== null && value !== undefined && Number.isFinite(Number(value)); }
@@ -112,8 +113,10 @@
     if (deps.support === "no") { return Promise.resolve("unsupported"); }
     var filters = filterQuery(deps.displayed.filters);
     return deps.fetchExport(filters + "&format=" + deps.format).then(function (file) {
+      if (!deps.current()) { return "superseded"; }
       if (file.snapshot === deps.displayed.snapshot) { deps.save(file); return "saved"; }
       return deps.fetchAnalysis(filters).then(function (analysis) {
+        if (!deps.current()) { return "superseded"; }
         deps.show(analysis);
         if (analysis.snapshot !== file.snapshot) { return "changed"; }
         deps.save(file);
@@ -126,7 +129,7 @@
     var section = doc.getElementById("compare");
     if (!section || typeof win.dashboardAnalysisFetch !== "function") { return; }
     var state = { range: "24h", base: "previous", version: "", baseVersion: "", from: "", to: "", dimension: "total", granularity: "total" };
-    var shown = null, controller = null, exporting = false, objectURL = "", heatMetric = 0, stopped = false;
+    var shown = null, controller = null, exporting = null, objectURL = "", heatMetric = "attempts_per_hour", stopped = false;
 
     function byId(id) { return doc.getElementById(id); }
     function el(tag, text, className) {
@@ -183,6 +186,15 @@
         : "Not available. Missing data is not zero activity."));
       card.appendChild(el("p", "Versions: " + (period.versions.join(", ") || "none recorded") + " · Poll timeout: " +
         (period.poll_ms.map(formatDuration).join(", ") || "not recorded")));
+      if (period.stored_days.length) {
+        var other = el("details"), days = el("ul");
+        other.appendChild(el("summary", "Daily totals in another timezone (" + period.stored_days.length + ")"));
+        period.stored_days.forEach(function (day) {
+          days.appendChild(el("li", day.day + " in " + day.zone + " · " + formatDuration(day.covered_ms) + " covered"));
+        });
+        other.appendChild(days);
+        card.appendChild(other);
+      }
       if (period.gap_count) {
         var details = el("details");
         details.appendChild(el("summary", decimal(period.gap_count, 0) + " gap" + (period.gap_count === 1 ? "" : "s") + " in the records · " + formatDuration(period.missing_ms) + " missing"));
@@ -245,11 +257,11 @@
         byId("heatmap-note").textContent = "The hourly heatmap is not available. It needs five-minute detail, which is kept for 30 days. Daily totals cannot show hours.";
         return;
       }
-      var spec = heat.metrics[heatMetric];
+      var at = Math.max(0, heat.metrics.findIndex(function (m) { return m.key === heatMetric; })), spec = heat.metrics[at];
       byId("heatmap-note").textContent = "Current period" + (a.current.version ? ", version " + a.current.version : "") + ": " + stamp(heat.from, a.zone) + " – " + stamp(heat.to, a.zone) +
         ", timezone " + a.zone + "." + (heat.clipped ? " Earlier days have daily totals only and are left out." : "") +
         (a.clock_changes.length ? " A clock change is in the compared ranges: a repeated hour adds up both passes, and a skipped hour does not exist." : "");
-      var max = heat.cells.reduce(function (top, cell) { return Math.max(top, Number(cell.values[heatMetric].value) || 0); }, 0);
+      var max = heat.cells.reduce(function (top, cell) { return Math.max(top, Number(cell.values[at].value) || 0); }, 0);
       byId("heatmap-legend-max").textContent = max ? formatNumber(max, spec.unit) : "0";
       byId("heatmap-caption").textContent = spec.label + " by weekday and hour, " + a.zone;
       var grid = byId("heatmap-body"), table = byId("heatmap-table-body");
@@ -261,7 +273,7 @@
         name.setAttribute("aria-label", day);
         row.appendChild(name);
         heat.cells.slice(n * 24, n * 24 + 24).forEach(function (cell) {
-          var kind = heatState(cell, heatMetric), value = cell.values[heatMetric];
+          var kind = heatState(cell, at), value = cell.values[at];
           var texts = { outside: "Not in range", missing: "No data", zero: "0" };
           var td = el("td");
           td.setAttribute("data-state", kind);
@@ -321,6 +333,7 @@
     function load() {
       if (stopped) { return Promise.resolve(); }
       if (controller) { controller.abort(); controller = null; }
+      if (exporting) { exporting.abort(); }
       setExports(false);
       var problem = stateProblem(state);
       if (problem) { status("compare-status", problem, "warn"); return Promise.resolve(); }
@@ -359,14 +372,15 @@
     function download(format) {
       if (!shown || exporting || controller || stopped) { return; }
       var support = downloadSupport(win);
-      exporting = true;
+      var mine = exporting = new win.AbortController();
       setExports(false);
       status("export-status", "Preparing the " + format.toUpperCase() + " file…");
       var target = shown;
       exportFile({
         displayed: target, format: format, support: support,
-        fetchExport: function (q) { return win.dashboardExport(q); },
-        fetchAnalysis: function (q) { return win.dashboardAnalysisFetch(q); },
+        current: function () { return !mine.signal.aborted; },
+        fetchExport: function (q) { return win.dashboardExport(q, mine.signal); },
+        fetchAnalysis: function (q) { return win.dashboardAnalysisFetch(q, mine.signal); },
         show: function (a) { render(a); status("compare-status", "The stored data was revised. " + captured(a), "warn"); },
         save: save
       }).then(function (result) {
@@ -375,10 +389,12 @@
           saved: "The download has started. It has the same snapshot as this page." + hint,
           revised: "The stored data changed since the page was loaded. The comparison was refreshed, and the file matches it." + hint,
           changed: "The stored data changed during the export. The comparison was refreshed. No file was saved; try again.",
+          superseded: SUPERSEDED,
           unsupported: FALLBACK
         };
         status("export-status", messages[result], result === "saved" ? "neutral" : "warn");
       }).catch(function (error) {
+        if (mine.signal.aborted) { status("export-status", SUPERSEDED, "warn"); return; }
         if (error && error.status === 409) {
           status("export-status", "The displayed snapshot was too old. The comparison is refreshed; choose the download again.", "warn");
           return load();
@@ -386,7 +402,7 @@
         if (expired(error)) { stopped = true; }
         status("export-status", problemText(error, "The export failed. Check the connection and try again.") + " No file was saved.", "bad");
       }).then(function () {
-        exporting = false;
+        exporting = null;
         setExports(!stopped && !controller && !!shown && !byId("compare-results").hidden);
       });
     }
@@ -419,7 +435,7 @@
     bind("compare-dimension", "dimension");
     bind("compare-granularity", "granularity");
     onSelect("heatmap-metric", function (value) {
-      heatMetric = Number(value) || 0;
+      heatMetric = value;
       if (shown) { renderHeatmap(shown); }
     });
     byId("compare-refresh").addEventListener("action", load);
@@ -428,6 +444,7 @@
     win.addEventListener("pagehide", function () {
       stopped = true;
       if (controller) { controller.abort(); }
+      if (exporting) { exporting.abort(); }
       release();
     });
     if (downloadSupport(win) === "no") { status("export-status", FALLBACK, "warn"); }

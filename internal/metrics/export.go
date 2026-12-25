@@ -52,9 +52,9 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 }
 
 type exportRow struct {
-	record, period, startUTC, endUTC, item, metric, unit, status, text string
-	offset, covered, matched                                           *int64
-	value                                                              MetricValue
+	record, period, startUTC, endUTC, zone, item, metric, unit, status, text string
+	offset, covered, matched                                                 *int64
+	value                                                                    MetricValue
 }
 
 type csvExport struct {
@@ -67,12 +67,15 @@ func (e *csvExport) row(r exportRow) {
 	if e.err != nil {
 		return
 	}
+	if r.zone == "" {
+		r.zone = e.zone
+	}
 	value := ""
 	if r.value.Value != nil {
 		value = strconv.FormatFloat(*r.value.Value, 'f', -1, 64)
 	}
 	e.err = e.w.Write([]string{
-		r.record, r.period, r.startUTC, r.endUTC, safeCell(e.zone), integer(r.offset), safeCell(r.item), r.metric, r.unit, value, r.status,
+		r.record, r.period, r.startUTC, r.endUTC, safeCell(r.zone), integer(r.offset), safeCell(r.item), r.metric, r.unit, value, r.status,
 		integer(r.value.Numerator), integer(r.value.Denominator), integer(r.value.Samples), integer(r.covered), integer(r.matched), safeCell(r.text),
 	})
 }
@@ -153,6 +156,11 @@ func writeCSV(out *limitedBuffer, a Analysis) error {
 		e.row(row)
 		row.metric, row.unit, row.text = "missing_time", "ms", ""
 		e.metric(row, MetricValue{Value: number(p.MissingMS)})
+		row.metric, row.unit = "gap_count", "count"
+		e.metric(row, MetricValue{Value: number(int64(p.GapCount))})
+		for _, day := range p.StoredDays {
+			e.row(exportRow{record: "stored_day", period: p.name, startUTC: stampUTC(day.Start), endUTC: stampUTC(day.End), zone: day.Zone, item: day.Day, covered: &day.CoveredMS})
+		}
 		for _, gap := range p.Gaps {
 			e.row(exportRow{record: "gap", period: p.name, startUTC: stampUTC(gap.Start), endUTC: stampUTC(gap.End), covered: &gap.CoveredMS})
 		}
@@ -191,6 +199,11 @@ func writeCSV(out *limitedBuffer, a Analysis) error {
 			row := heat
 			row.item = fmt.Sprintf("%s %02d:00", [...]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}[cell.Day], cell.Hour)
 			row.metric, row.unit, row.covered = a.Heatmap.Metrics[i].Key, a.Heatmap.Metrics[i].Unit, &cell.CoveredMS
+			if cell.SpanMS == 0 {
+				row.status = "outside_range"
+				e.row(row)
+				continue
+			}
 			e.metric(row, v)
 		}
 	}

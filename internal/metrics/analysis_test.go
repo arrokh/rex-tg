@@ -358,6 +358,11 @@ func TestReportingZoneChange(t *testing.T) {
 	if old.Comparable || old.Current.Available || !hasNotice(old, "zone_changed") || len(old.Current.Zones) != 1 || old.Current.Zones[0] != "UTC" {
 		t.Fatalf("an old day must keep its zone: %+v", old.Current)
 	}
+	if days := old.Current.StoredDays; len(days) != 1 || days[0].Day != "2026-04-15" || days[0].Zone != "UTC" || days[0].CoveredMS != interval.Milliseconds() {
+		t.Fatalf("the original day label is missing: %+v", days)
+	}
+	_, rows := exportBoth(t, old)
+	findRow(t, rows, csvRow{"record": "stored_day", "period": "current", "timezone": "UTC", "item": "2026-04-15"})
 	if v := metric(t, old, "attempts"); v.Current.Value != nil || v.Change != nil {
 		t.Fatalf("an old daily total was shifted: %+v", v)
 	}
@@ -498,5 +503,57 @@ func TestAnalysisReconcilesWithSummary(t *testing.T) {
 	wantNumber(t, "requests per turn", metric(t, a, "requests_per_turn").Current.Value, *r.Efficiency.RequestsPerTurn)
 	if a.Current.CoveredMS != r.CoveredMS {
 		t.Fatalf("covered %d, want %d", a.Current.CoveredMS, r.CoveredMS)
+	}
+}
+
+// In these zones a clock change skips or repeats local midnight.
+func TestDaysWithoutOneLocalMidnight(t *testing.T) {
+	for _, tc := range []struct{ zone, day, start, end string }{
+		{"America/Santiago", "2026-09-05", "2026-09-05T04:00:00Z", "2026-09-06T04:00:00Z"},
+		{"America/Santiago", "2026-09-06", "2026-09-06T04:00:00Z", "2026-09-07T03:00:00Z"},
+		{"America/Havana", "2026-03-08", "2026-03-08T05:00:00Z", "2026-03-09T04:00:00Z"},
+		{"America/Havana", "2025-11-02", "2025-11-02T04:00:00Z", "2025-11-03T05:00:00Z"},
+	} {
+		zone, err := time.LoadLocation(tc.zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start, _ := time.Parse(time.RFC3339, tc.start)
+		end, _ := time.Parse(time.RFC3339, tc.end)
+		for _, at := range []time.Time{start, start.Add(90 * time.Minute), end.Add(-time.Minute)} {
+			if from, to := reportingDay(at.UnixMilli(), zone); from != start.UnixMilli() || to != end.UnixMilli() {
+				t.Errorf("%s %s at %s: %s to %s", tc.zone, tc.day, at.Format(time.RFC3339), stampUTC(from), stampUTC(to))
+			}
+		}
+		now := end.Add(100 * time.Hour)
+		if w, err := dashboardRange(now, zone, "", tc.day); err != nil || !w.start.Equal(start) || !w.end.Equal(end) {
+			t.Errorf("%s summary of %s: %s to %s (%v)", tc.zone, tc.day, w.start.UTC(), w.end.UTC(), err)
+		}
+		if t.Failed() {
+			continue // the ranges below would not end
+		}
+		s := newAnalysisStore(t, tc.zone)
+		s.fill("v1", start, end, 24)
+		for _, now := range []time.Time{now, end.Add(60 * 24 * time.Hour)} {
+			a, err := s.Analyze(t.Context(), AnalysisQuery{Range: "custom", From: tc.day, To: tc.day, Granularity: "day"}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a.Current.SpanMS != end.Sub(start).Milliseconds() || a.Current.CoveredMS != a.Current.SpanMS || a.Current.GapCount != 0 {
+				t.Errorf("%s %s (%s): %+v", tc.zone, tc.day, a.Resolution, a.Current)
+			}
+		}
+	}
+}
+
+// The page compares the first listed version with the next one.
+func TestVersionsOfOneDayAreListedNewestFirst(t *testing.T) {
+	s := newAnalysisStore(t, "UTC")
+	day := time.Date(analysisNow.Year(), analysisNow.Month(), analysisNow.Day()-1, 0, 0, 0, 0, time.UTC)
+	s.fill("0.9.0", day, day.Add(time.Hour), 1)
+	s.fill("0.10.0", day.Add(time.Hour), day.Add(2*time.Hour), 1)
+	a := s.analyze(AnalysisQuery{})
+	if len(a.Versions) != 2 || a.Versions[0].Version != "0.10.0" || a.Versions[1].Version != "0.9.0" {
+		t.Fatalf("versions = %+v", a.Versions)
 	}
 }

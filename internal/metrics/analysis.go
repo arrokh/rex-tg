@@ -75,22 +75,33 @@ type Analysis struct {
 
 // Period describes one side. Counts outside its covered time are unknown.
 type Period struct {
-	From              int64    `json:"from"`
-	To                int64    `json:"to"`
-	FromUTC           string   `json:"from_utc"`
-	ToUTC             string   `json:"to_utc"`
-	Version           string   `json:"version,omitempty"`
-	Available         bool     `json:"available"`
-	SpanMS            int64    `json:"span_ms"`
-	CoveredMS         int64    `json:"covered_ms"`
-	ActivityCoveredMS int64    `json:"activity_covered_ms"`
-	MatchedCoveredMS  int64    `json:"matched_covered_ms"`
-	Versions          []string `json:"versions"`
-	PollMS            []int64  `json:"poll_ms"`
-	Zones             []string `json:"zones"` // zones of the stored days, if they differ
-	MissingMS         int64    `json:"missing_ms"`
-	GapCount          int      `json:"gap_count"`
-	Gaps              []Gap    `json:"gaps"` // first maxAnalysisGaps
+	From              int64       `json:"from"`
+	To                int64       `json:"to"`
+	FromUTC           string      `json:"from_utc"`
+	ToUTC             string      `json:"to_utc"`
+	Version           string      `json:"version,omitempty"`
+	Available         bool        `json:"available"`
+	SpanMS            int64       `json:"span_ms"`
+	CoveredMS         int64       `json:"covered_ms"`
+	ActivityCoveredMS int64       `json:"activity_covered_ms"`
+	MatchedCoveredMS  int64       `json:"matched_covered_ms"`
+	Versions          []string    `json:"versions"`
+	PollMS            []int64     `json:"poll_ms"`
+	Zones             []string    `json:"zones"`       // zones of the stored days, if they differ
+	StoredDays        []StoredDay `json:"stored_days"` // those days with their original labels
+	MissingMS         int64       `json:"missing_ms"`
+	GapCount          int         `json:"gap_count"`
+	Gaps              []Gap       `json:"gaps"` // first maxAnalysisGaps
+}
+
+// StoredDay is a daily total under another reporting timezone. It keeps its
+// own date and bounds and takes no part in the comparison.
+type StoredDay struct {
+	Day       string `json:"day"`
+	Zone      string `json:"zone"`
+	Start     int64  `json:"start"`
+	End       int64  `json:"end"`
+	CoveredMS int64  `json:"covered_ms"`
 }
 
 // Gap has exact bounds in detail. In daily data, a partly covered day only
@@ -164,11 +175,13 @@ type analysisPlan struct {
 	heat              span
 	heatClipped       bool
 	daily             bool
-	notices           []Notice
+	notices           notices
 }
 
-func (p *analysisPlan) note(level, code, format string, args ...any) {
-	p.notices = append(p.notices, Notice{Code: code, Level: level, Message: fmt.Sprintf(format, args...)})
+type notices []Notice
+
+func (n *notices) note(level, code, format string, args ...any) {
+	*n = append(*n, Notice{Code: code, Level: level, Message: fmt.Sprintf(format, args...)})
 }
 
 func oneOf(value *string, fallback string, allowed ...string) bool {
@@ -205,7 +218,7 @@ func planAnalysis(q AnalysisQuery, now time.Time, zone *time.Location) (analysis
 		return analysisPlan{}, ErrStale
 	}
 	asOf := time.UnixMilli(q.AsOf).In(zone)
-	today := time.Date(asOf.Year(), asOf.Month(), asOf.Day(), 0, 0, 0, 0, zone)
+	today := localDay(asOf, 0)
 	detailFrom := asOf.Add(-analysisDetail)
 
 	p := analysisPlan{query: q, zone: zone}
@@ -223,25 +236,25 @@ func planAnalysis(q AnalysisQuery, now time.Time, zone *time.Location) (analysis
 	case "30d":
 		if q.Base == "version" {
 			from = detailFrom
-			p.note("info", "range_rounded", "The range starts at the oldest retained five-minute detail, slightly less than 30 days ago.")
+			p.notices.note("info", "range_rounded", "The range starts at the oldest retained five-minute detail, slightly less than 30 days ago.")
 			break
 		}
 		days, whole, rolling = 30, true, false
-		from, to = today.AddDate(0, 0, -30), today
-		p.note("info", "range_rounded", "Two 30-day periods need daily totals. The range is the 30 complete reporting days before today.")
+		from, to = localDay(today, -30), today
+		p.notices.note("info", "range_rounded", "Two 30-day periods need daily totals. The range is the 30 complete reporting days before today.")
 	case "custom":
-		first, err1 := time.ParseInLocation(time.DateOnly, q.From, zone)
-		last, err2 := time.ParseInLocation(time.DateOnly, q.To, zone)
-		if err1 != nil || err2 != nil || last.Before(first) || last.After(today) || first.Before(today.AddDate(0, 0, -364)) {
+		first, err1 := parseDay(q.From, zone)
+		last, err2 := parseDay(q.To, zone)
+		if err1 != nil || err2 != nil || last.Before(first) || last.After(today) || first.Before(localDay(today, -364)) {
 			return analysisPlan{}, ErrRange
 		}
 		rolling = false
-		from, to = first, last.AddDate(0, 0, 1)
+		from, to = first, localDay(last, 1)
 		whole = !last.Equal(today)
 		if !whole {
 			to = asOf
 		}
-		for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
+		for day := first; !day.After(last); day = localDay(day, 1) {
 			days++
 		}
 	}
@@ -253,7 +266,7 @@ func planAnalysis(q AnalysisQuery, now time.Time, zone *time.Location) (analysis
 		if rolling {
 			return from.Add(-to.Sub(from)), from
 		}
-		start := from.AddDate(0, 0, -days)
+		start := localDay(from, -days)
 		if whole {
 			return start, from
 		}
@@ -271,7 +284,7 @@ func planAnalysis(q AnalysisQuery, now time.Time, zone *time.Location) (analysis
 	if p.daily && !whole {
 		// Daily totals cannot be cut at the current time of day.
 		days, whole, to = days-1, true, today
-		p.note("warn", "today_excluded", "This range needs daily totals, so today is excluded: a partial day cannot be compared with complete days.")
+		p.notices.note("warn", "today_excluded", "This range needs daily totals, so today is excluded: a partial day cannot be compared with complete days.")
 		baseFrom, baseTo = from, to
 		if q.Base == "previous" {
 			baseFrom, baseTo = previous()
@@ -285,12 +298,12 @@ func planAnalysis(q AnalysisQuery, now time.Time, zone *time.Location) (analysis
 	p.heat = span{max(p.current.start, detailFrom.UnixMilli()), p.current.end}
 	p.heatClipped = p.heat.start > p.current.start
 	if !rolling && !whole {
-		p.note("info", "partial_day", "Today is not complete. The baseline is cut to the same elapsed time.")
+		p.notices.note("info", "partial_day", "Today is not complete. The baseline is cut to the same elapsed time.")
 	} else if rolling {
-		p.note("info", "bounds_rounded", "The end of the range is rounded down to a five-minute boundary.")
+		p.notices.note("info", "bounds_rounded", "The end of the range is rounded down to a five-minute boundary.")
 	}
 	if a, b := p.current.end-p.current.start, p.baseline.end-p.baseline.start; a != b {
-		p.note("info", "unequal_duration", "The periods differ in length because of a clock change. Rates use covered time.")
+		p.notices.note("info", "unequal_duration", "The periods differ in length because of a clock change. Rates use covered time.")
 	}
 	return p, nil
 }
@@ -307,11 +320,7 @@ func (g *aggregate) add(b Batch, daily bool) {
 	counts := b.Counts
 	if !daily {
 		// The daily rollup already stores these aligned components.
-		counts.Matched = matchedCounts(counts, b.CoveredMS, b.End-b.Start)
-		counts.Uncovered = TrafficCounts{}
-		if b.CoveredMS == 0 {
-			counts.Uncovered = trafficCounts(counts)
-		}
+		counts.alignCoverage(b.CoveredMS, b.End-b.Start)
 		if counts.ActivityCoveredMS <= 0 {
 			counts.Activity, counts.Board = nil, nil
 		}
@@ -335,6 +344,7 @@ type side struct {
 	parts map[partKey]*aggregate
 	zones map[string]bool
 
+	stored  []StoredDay
 	cursor  int64           // end of continuous detail coverage
 	covered map[int64]int64 // covered time per stored day
 	gaps    []Gap
@@ -356,7 +366,7 @@ func bucketAt(buckets []span, at int64) int {
 func (s *side) add(b Batch, p analysisPlan) {
 	if p.daily && b.Zone != p.zone.String() {
 		if b.Start < s.bounds.end && b.End > s.bounds.start && (s.version == "" || s.version == b.Version) {
-			s.zones[b.Zone] = true
+			s.storedDay(b)
 		}
 		return
 	}
@@ -387,6 +397,21 @@ func (s *side) add(b Batch, p analysisPlan) {
 		s.parts[key] = part
 	}
 	part.add(b, p.daily)
+}
+
+func (s *side) storedDay(b Batch) {
+	s.zones[b.Zone] = true
+	for i := range s.stored {
+		if day := &s.stored[i]; day.Start == b.Start && day.Zone == b.Zone {
+			day.CoveredMS = addCounter(day.CoveredMS, b.CoveredMS)
+			return
+		}
+	}
+	label := stampUTC(b.Start)
+	if zone, err := loadReportingZone(b.Zone); err == nil {
+		label = time.UnixMilli(b.Start).In(zone).Format(time.DateOnly)
+	}
+	s.stored = append(s.stored, StoredDay{Day: label, Zone: b.Zone, Start: b.Start, End: b.End, CoveredMS: b.CoveredMS})
 }
 
 func (s *side) gap(start, end int64) {
@@ -422,7 +447,7 @@ func (s *side) period() Period {
 		From: s.bounds.start, To: s.bounds.end, FromUTC: stampUTC(s.bounds.start), ToUTC: stampUTC(s.bounds.end),
 		Version: s.version, SpanMS: s.bounds.end - s.bounds.start, CoveredMS: s.total.coveredMS,
 		ActivityCoveredMS: s.total.counts.ActivityCoveredMS, MatchedCoveredMS: s.total.counts.Matched.CoveredMS,
-		Versions: sortedKeys(s.total.versions), PollMS: sortedKeys(s.total.polls), Zones: sortedKeys(s.zones),
+		Versions: sortedKeys(s.total.versions), PollMS: sortedKeys(s.total.polls), Zones: sortedKeys(s.zones), StoredDays: s.stored,
 		GapCount: len(s.gaps), Gaps: s.gaps[:min(len(s.gaps), maxAnalysisGaps)],
 	}
 	if p.Gaps == nil {
@@ -468,6 +493,9 @@ func localBuckets(within span, zone *time.Location, granularity string) []span {
 			if _, change := time.UnixMilli(at).In(zone).ZoneBounds(); !change.IsZero() {
 				end = min(end, change.UnixMilli())
 			}
+		}
+		if end <= at {
+			end = within.end // never loop on a zone rule that is not expected
 		}
 		end = min(end, within.end)
 		out = append(out, span{at, end})
@@ -588,7 +616,7 @@ func newSide(name, version string, bounds span, p analysisPlan) *side {
 	return &side{
 		name: name, version: version, bounds: bounds, cursor: bounds.start,
 		buckets: localBuckets(bounds, p.zone, p.query.Granularity),
-		parts:   make(map[partKey]*aggregate), zones: make(map[string]bool), covered: make(map[int64]int64),
+		parts:   make(map[partKey]*aggregate), zones: make(map[string]bool), stored: []StoredDay{}, covered: make(map[int64]int64),
 	}
 }
 
@@ -701,7 +729,7 @@ func breakdownItems(dimension string, total aggregate) []string {
 
 // comparisonNotices names what makes the two sides differ besides behavior.
 func comparisonNotices(a Analysis) []Notice {
-	var p analysisPlan
+	var list notices
 	for _, s := range []struct {
 		name   string
 		period Period
@@ -714,47 +742,47 @@ func comparisonNotices(a Analysis) []Notice {
 		}
 		switch {
 		case len(s.period.Zones) > 0:
-			p.note("warn", "zone_changed", "%s: stored days use another reporting timezone (%s). They cannot be shifted to %s without detail, so exact comparison is not available.", label, strings.Join(s.period.Zones, ", "), a.Zone)
+			list.note("warn", "zone_changed", "%s: stored days use another reporting timezone (%s). They cannot be shifted to %s without detail, so exact comparison is not available.", label, strings.Join(s.period.Zones, ", "), a.Zone)
 		case s.period.To <= s.period.From:
-			p.note("warn", "empty_period", "%s: no complete five-minute interval has passed yet.", label)
+			list.note("warn", "empty_period", "%s: no complete five-minute interval has passed yet.", label)
 		case !s.period.Available:
-			p.note("warn", "no_data", "%s: not available. No covered time was recorded; this is not zero activity.", label)
+			list.note("warn", "no_data", "%s: not available. No covered time was recorded; this is not zero activity.", label)
 		default:
 			if float64(s.period.CoveredMS) < 0.999*float64(s.period.SpanMS) {
-				p.note("warn", "partial_coverage", "%s: %.1f%% of the range is covered. Rates use covered time only; nothing is extrapolated.", label, 100*float64(s.period.CoveredMS)/float64(s.period.SpanMS))
+				list.note("warn", "partial_coverage", "%s: %.1f%% of the range is covered. Rates use covered time only; nothing is extrapolated.", label, 100*float64(s.period.CoveredMS)/float64(s.period.SpanMS))
 			}
 			if s.period.MatchedCoveredMS == 0 {
-				p.note("info", "no_activity", "%s: turn activity was not recorded together with traffic. Activity metrics are not available.", label)
+				list.note("info", "no_activity", "%s: turn activity was not recorded together with traffic. Activity metrics are not available.", label)
 			}
 		}
 		if len(s.period.Versions) > 1 {
-			p.note("info", "mixed_versions", "%s: contains several versions (%s).", label, strings.Join(s.period.Versions, ", "))
+			list.note("info", "mixed_versions", "%s: contains several versions (%s).", label, strings.Join(s.period.Versions, ", "))
 		}
 	}
 	if len(a.ClockChanges) > 0 {
-		p.note("info", "clock_change", "The range contains a clock change. A repeated hour appears twice with different UTC offsets; a skipped hour has no data.")
+		list.note("info", "clock_change", "The range contains a clock change. A repeated hour appears twice with different UTC offsets; a skipped hour has no data.")
 	}
 	if !a.Comparable {
-		return p.notices
+		return list
 	}
 	if !slices.Equal(a.Current.PollMS, a.Baseline.PollMS) {
-		p.note("warn", "poll_timeout", "The long-poll timeout differs: %s in the current side, %s in the baseline. This changes the number of polls.", pollList(a.Current.PollMS), pollList(a.Baseline.PollMS))
+		list.note("warn", "poll_timeout", "The long-poll timeout differs: %s in the current side, %s in the baseline. This changes the number of polls.", pollList(a.Current.PollMS), pollList(a.Baseline.PollMS))
 	}
 	if ratio := float64(a.Current.CoveredMS) / float64(a.Baseline.CoveredMS); ratio < 0.99 || ratio > 1.01 {
-		p.note("warn", "unequal_coverage", "Covered time differs. Compare rates, not raw counts.")
+		list.note("warn", "unequal_coverage", "Covered time differs. Compare rates, not raw counts.")
 	}
 	if p95 := findMetric(a.Metrics, "latency_p95"); p95.Current.Samples != nil && *p95.Current.Samples > 0 && p95.Current.Value == nil ||
 		p95.Baseline.Samples != nil && *p95.Baseline.Samples > 0 && p95.Baseline.Value == nil {
-		p.note("warn", "histogram_schema", "Some latency samples use other histogram buckets. Percentiles cannot be combined and are not available.")
+		list.note("warn", "histogram_schema", "Some latency samples use other histogram buckets. Percentiles cannot be combined and are not available.")
 	}
 	mix, turns := findMetric(a.Metrics, "poll_share"), findMetric(a.Metrics, "turns_per_hour")
 	if mix.Change != nil && (*mix.Change >= 10 || *mix.Change <= -10) {
-		p.note("warn", "traffic_mix", "The share of long polls in the traffic differs by 10 percentage points or more.")
+		list.note("warn", "traffic_mix", "The share of long polls in the traffic differs by 10 percentage points or more.")
 	}
 	if turns.RelativeState == "new" || turns.Relative != nil && (*turns.Relative >= 0.5 || *turns.Relative <= -1.0/3) {
-		p.note("warn", "workload", "Completed turns per covered hour differ by a factor of 1.5 or more. The workloads are not alike.")
+		list.note("warn", "workload", "Completed turns per covered hour differ by a factor of 1.5 or more. The workloads are not alike.")
 	}
-	return p.notices
+	return list
 }
 
 func pollList(values []int64) string {
