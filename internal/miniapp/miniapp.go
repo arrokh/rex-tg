@@ -102,6 +102,7 @@ type Server struct {
 	redact        func(string) string  // cleans a file's text before it is shown
 	control       Control              // the control panel (nil: off)
 	home          string               // where the control panel's folder explorer starts
+	attach        Attacher             // rex-tg attach (nil: off)
 	launch        Launcher             // the keyboard buttons' pages (nil: off)
 	keyOK         func(string) bool    // checks the keyboard's key (nil: no key works)
 	annot         Annotations          // the Annotate page (nil: off)
@@ -307,7 +308,7 @@ var (
 // /external/file?id=…&path=… (owner-authenticated HTML, video, or PDF),
 // /api/changes?id=…&base=…[&path=…][&new=1], /api/bookmarks?id=…&topic=…&before=…,
 // GET and POST /api/bookmark?id=…&bookmark=…, local browser bootstrap at
-// /api/local/open and /api/local/redeem, and the control panel's /api/control?id=…,
+// /api/local/open and /api/local/redeem, /api/local/attach (rex-tg attach), and the control panel's /api/control?id=…,
 // /api/control/peek?id=…&pane=…|thread=…&conv=…, /api/control/folders?id=…&path=…[&hidden=1],
 // POST /api/control/do?id=…,
 // /api/templates?id=…, /api/templates/send?id=…, and
@@ -382,6 +383,7 @@ func (s *Server) Handler() http.Handler {
 		_, _ = w.Write(mermaidJS)
 	})
 	mux.HandleFunc("POST /api/local/open", s.localOpen)
+	mux.HandleFunc("POST /api/local/attach", s.localAttach)
 	mux.HandleFunc("POST /api/local/dashboard/open", s.dashboardLocalOpen)
 	mux.HandleFunc("POST /api/local/redeem", s.localRedeem)
 	mux.HandleFunc("GET /api/dashboard/summary", s.dashboardSummary)
@@ -561,7 +563,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		body = RenderDiff(p.Text)
 	case KindScreen, KindFiles, KindChanges, KindProject, KindControl, KindConfig, KindAnnotate, KindTemplates, KindBookmarks: // the page asks for its content itself
 	default:
-		body = RenderAnswer(p.Text)
+		body = RenderAnswer(separateListPoints(p.Text)) // each point can get its own note
 	}
 	at := ""
 	if !p.At.IsZero() {

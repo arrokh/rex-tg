@@ -305,8 +305,9 @@ func (d *daemon) tracker(th store.Thread) *turn.Tracker {
 }
 
 func (d *daemon) settings(th store.Thread) turn.Settings {
+	follow := d.followsMac(th)
 	return turn.Settings{Mode: th.Mode, Verbose: th.Verbose, Reasoning: th.Reasoning,
-		ShowMacPrompts: d.cfg.Display.ShowMacPrompts, MacNotice: d.cfg.Display.MacNotice}
+		ShowMacPrompts: d.cfg.Display.ShowMacPrompts || follow, MacNotice: d.cfg.Display.MacNotice && !follow}
 }
 
 // saveSnapshot stores the tracker's state when it changed.
@@ -570,6 +571,7 @@ func (d *daemon) onBatch(ev evBatch) {
 	now := d.now()
 	base := d.tracker(th)
 	tr := base.Clone()
+	tr.SetSettings(d.settings(th)) // another session ends the focus of /last
 	// Keep the candidate isolated from every other tracker update until its
 	// cursor, outbox rows, and snapshot commit. Only then publish diagnostics.
 	d.trackers[th.ID] = tr
@@ -657,6 +659,7 @@ func (d *daemon) onBatch(ev evBatch) {
 			case agents.TurnEnd:
 				d.signal(conv.ID, registry.Signal{State: "idle", At: at})
 			case agents.Title:
+				d.autoNameTitle(conv.ID, e.Text)
 				if e.Text != "" && e.Text != conv.Title {
 					if err := d.st.SetConversationTitle(ctx, conv.ID, e.Text); err == nil {
 						conv.Title = e.Text

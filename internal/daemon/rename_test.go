@@ -26,6 +26,7 @@ type renameRex struct {
 	blocks    []rex.Block
 	windows   []rex.Window
 	failBlock bool
+	screen    string   // CaptureVT
 	panes     []string // "block=label"
 	tabs      []string // "window=label"
 }

@@ -428,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({
                 "title": "Synthetic history for session " + conv,
                 "bot": "fixturebot",
-                "items": [{"id": 1, "at": "Jan 2 10:00", "html": "<p>Synthetic answer for session " + conv + "</p>", "bookmarkable": False, "bookmarked": False}],
+                "items": [{"id": 1, "at": "Jan 2 10:00", "html": "<p>Synthetic answer for session " + conv + "</p><ol><li>Synthetic point one</li><li>Synthetic point two</li><li>Synthetic point three</li></ol>", "bookmarkable": False, "bookmarked": False}],
                 "more": False
             })
             return

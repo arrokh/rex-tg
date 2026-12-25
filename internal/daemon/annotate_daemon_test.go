@@ -209,7 +209,7 @@ func TestAnnotateItemSavesFullAnswerToBookmarks(t *testing.T) {
 		t.Fatalf("new answer has a Bookmark button: %+v", message.Markup)
 	}
 	threadID := storeThreadID(t, e)
-	row := waitSentAnswer(t, e, threadID, message.ID)
+	waitSentAnswer(t, e, threadID, message.ID)
 	key, ok, err := e.peek().Get(context.Background(), "kb_key")
 	if err != nil || !ok {
 		t.Fatalf("keyboard key: %q %v", key, err)
@@ -230,7 +230,8 @@ func TestAnnotateItemSavesFullAnswerToBookmarks(t *testing.T) {
 	}
 	items := listed["items"].([]any)
 	first := items[0].(map[string]any)
-	if first["id"] != float64(row.ID) || first["bookmarkable"] != true || first["bookmarked"] != false {
+	answerID, _ := first["id"].(float64)
+	if answerID == 0 || first["bookmarkable"] != true || first["bookmarked"] != false {
 		t.Fatalf("answer bookmark state = %v", first)
 	}
 
@@ -238,7 +239,7 @@ func TestAnnotateItemSavesFullAnswerToBookmarks(t *testing.T) {
 	if code, result := miniKeyCall(t, addr, http.MethodPost, path, key, `{"answer":999999}`); code != http.StatusNotFound {
 		t.Fatalf("missing answer was saved: %d %v", code, result)
 	}
-	body := fmt.Sprintf(`{"answer":%d}`, row.ID)
+	body := fmt.Sprintf(`{"answer":%d}`, int64(answerID))
 	code, result := miniKeyCall(t, addr, http.MethodPost, path, key, body)
 	if code != http.StatusOK || result["bookmarked"] != true || result["created"] != true {
 		t.Fatalf("save answer bookmark: %d %v", code, result)
@@ -251,7 +252,7 @@ func TestAnnotateItemSavesFullAnswerToBookmarks(t *testing.T) {
 	savedState := false
 	for _, value := range listed["items"].([]any) {
 		item := value.(map[string]any)
-		if item["id"] == float64(row.ID) {
+		if item["id"] == answerID {
 			savedState = item["bookmarked"] == true
 		}
 	}
@@ -379,4 +380,63 @@ func TestWholeAnswerNotesGoToTheAgent(t *testing.T) {
 	if n, m := len(e.pastes()), e.countText(thread, "Notes sent to the agent"); n != 1 || m != 1 {
 		t.Errorf("pastes %d, notes %d; want 1 and 1", n, m)
 	}
+}
+
+// Annotate reads the transcript: an answer held for the Mac never went to
+// Telegram, and it still shows and can be saved.
+func TestAnnotateShowsAnswersThatWereNotSent(t *testing.T) {
+	addr := freeAddr(t)
+	e, p, thread := piTopicCfg(t, "pi-annotate-held", func(e *env) {
+		e.cfg.MiniApp.URL = "https://mac.example.ts.net:8443"
+		e.cfg.MiniApp.Listen = addr
+		e.cfg.Display.MacNotice = true
+	})
+	p.User("typed on the mac")
+	e.waitText(thread, "In use on the Mac")
+	p.Final("an answer that stays on the mac")
+	key, _, err := e.peek().Get(context.Background(), "kb_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pageID string
+	e.waitFor("the Annotate page", func() bool {
+		code, body := miniKeyCall(t, addr, http.MethodGet, fmt.Sprintf("/api/launch?go=annotate&t=%d", storeThreadID(t, e)), key, "")
+		pageID, _ = body["page"].(string)
+		return code == http.StatusOK && pageID != ""
+	})
+	list := func() map[string]any {
+		code, body := miniKeyCall(t, addr, http.MethodGet, "/api/annotate?id="+pageID, key, "")
+		if code != http.StatusOK || len(body["items"].([]any)) == 0 {
+			t.Fatalf("Annotate list: %d %v", code, body)
+		}
+		return body["items"].([]any)[0].(map[string]any)
+	}
+	first := list()
+	if !strings.Contains(first["html"].(string), "stays on the mac") || first["bookmarkable"] != true || first["bookmarked"] != false {
+		t.Fatalf("newest answer = %v", first)
+	}
+	save := fmt.Sprintf(`{"answer":%d}`, int64(first["id"].(float64)))
+	for i, created := range []bool{true, false} {
+		code, result := miniKeyCall(t, addr, http.MethodPost, "/api/annotate/bookmark?id="+pageID, key, save)
+		if code != http.StatusOK || result["bookmarked"] != true || result["created"] != created {
+			t.Fatalf("save %d: %d %v", i, code, result)
+		}
+	}
+	if list()["bookmarked"] != true {
+		t.Fatal("the saved state does not show")
+	}
+	saved, err := e.peek().ListBookmarks(context.Background(), chatID, nil, 0, 10)
+	if err != nil || len(saved) != 1 || saved[0].FullText != "an answer that stays on the mac" || saved[0].MessageThreadID != thread {
+		t.Fatalf("bookmarks = %+v, err=%v", saved, err)
+	}
+	if e.hasText(thread, "an answer that stays on the mac") {
+		t.Fatal("Annotate sent the held answer to Telegram")
+	}
+
+	// Sent later, the message counts as the answer that is saved already.
+	e.say(thread, "/last")
+	sent := e.waitText(thread, "an answer that stays on the mac")
+	waitSentAnswer(t, e, storeThreadID(t, e), sent.ID)
+	e.tg.PushReply(chatID, thread, ownerID, sent.ID, "", "/bookmark")
+	e.waitText(thread, "already in Bookmarks")
 }

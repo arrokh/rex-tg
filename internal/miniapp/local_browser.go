@@ -108,7 +108,7 @@ func (s *Server) localShellRequest(r *http.Request) bool {
 }
 
 func isLocalBootstrapPath(path string) bool {
-	return path == "/api/local/open" || path == "/api/local/dashboard/open" || path == "/api/local/redeem"
+	return path == "/api/local/open" || path == "/api/local/attach" || path == "/api/local/dashboard/open" || path == "/api/local/redeem"
 }
 
 func localOpenRequestOK(r *http.Request) bool {

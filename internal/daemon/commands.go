@@ -38,11 +38,11 @@ const (
 		"/esc - press Escape\n" +
 		"/force &lt;text&gt; - type text now, even at a prompt\n" +
 		"/mute, /unmute - answers without or with sound\n" +
-		"/rename &lt;name&gt; - rename this topic, its Rex pane and its tab; /rename auto names them after the session again\n" +
+		"/rename &lt;name&gt; - rename this topic, the agent's session, its Rex pane and its tab; /rename makes a short name from the conversation; /rename auto names the topic after the session again\n" +
 		"/unlink - stop mirroring this session\n" +
 		"/destroy confirm - delete this Telegram topic and its messages; leave the Rex pane open\n" +
 		"/queue - see waiting messages and send the eligible FIFO prefix now\n" +
-		"/last - post the newest answer held from the Mac, once\n" +
+		"/last - post the newest answer held from the Mac, once, and show later Mac chats of this session here; /last off stops that\n" +
 		"/recreate - gracefully restart an idle, managed Pi, Claude Code, cux, or Codex session in a new tab, keeping its topic and history\n" +
 		"/bookmark or /b - save the message you are replying to\n" +
 		"/bookmarks - open saved messages\n" +
@@ -422,11 +422,7 @@ func (d *daemon) topicCommand(u telegram.Update, m *telegram.Message, th store.T
 	case "destroy":
 		d.destroyCommand(th, upd, r.Args)
 	case "last":
-		if r.Args != "" {
-			reply("last", "Usage: /last")
-			return
-		}
-		d.lastCommand(th, upd)
+		d.lastCommand(th, upd, strings.ToLower(strings.TrimSpace(r.Args)))
 	case "unlink":
 		d.unlink(th)
 	case "attach":
@@ -434,7 +430,7 @@ func (d *daemon) topicCommand(u telegram.Update, m *telegram.Message, th store.T
 	case "at":
 		d.atCommand(th, r.Args, func(html string) { reply("at", html) })
 	case "rename":
-		d.renameCommand(th, r.Args, func(html string) { reply("rename", html) })
+		d.renameCommand(th, upd, r.Args, func(html string) { reply("rename", html) })
 	case "mute", "unmute":
 		d.setMuted(th, r.Command == "mute")
 		if r.Command == "mute" {

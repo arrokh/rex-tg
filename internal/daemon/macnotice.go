@@ -31,6 +31,7 @@ import (
 const (
 	macAnswerData       = "ma"
 	noHeldMacAnswerText = "There is no held Mac answer to post."
+	macFollowText       = "Chats typed on the Mac in this session now come here too. /last off stops that."
 )
 
 var errMacNoticeObsolete = errors.New("obsolete Mac notice update")
@@ -349,25 +350,109 @@ func macMarkup(button bool) *telegram.InlineKeyboardMarkup {
 	}}
 }
 
-// lastCommand posts the newest answer held for a Mac turn in this topic.
-func (d *daemon) lastCommand(th store.Thread, updateID int64) {
-	a, ok := d.heldAnswer(th.ID)
-	if !ok {
-		d.replyTopic(th, fmt.Sprintf("%d:last", updateID), noHeldMacAnswerText)
+func macFollowKey(thread int64) string { return fmt.Sprintf("mac_follow:%d", thread) }
+
+// followsMac reports whether /last moved the focus of this topic's session to
+// Telegram: its Mac turns are then shown, not held. The stored value names the
+// conversation, so the focus ends when the agent starts another session. It is
+// then forgotten, so a return to the old session does not bring it back (core).
+func (d *daemon) followsMac(th store.Thread) bool {
+	v, ok, err := d.st.Get(d.ctx, macFollowKey(th.ID))
+	if err != nil || !ok || th.CurrentConversationID <= 0 {
+		return false
+	}
+	if v == fmt.Sprint(th.CurrentConversationID) {
+		return true
+	}
+	if err := d.forgetMacFollow(th.ID); err != nil {
+		d.log.Warn("mac follow: forget", "err", err)
+	}
+	return false
+}
+
+func (d *daemon) forgetMacFollow(thread int64) error {
+	return d.st.Delete(d.ctx, macFollowKey(thread))
+}
+
+// lastCommand posts the newest answer held for a Mac turn in this topic, and
+// moves the session's focus to Telegram until /last off or another session
+// (core).
+func (d *daemon) lastCommand(th store.Thread, updateID int64, args string) {
+	reply := func(text string) { d.replyTopic(th, fmt.Sprintf("%d:last", updateID), text) }
+	switch args {
+	case "":
+	case "off":
+		if !d.followsMac(th) {
+			reply("Nothing to stop: /last is not on for this session.")
+			return
+		}
+		if err := d.forgetMacFollow(th.ID); err != nil {
+			d.log.Warn("mac follow: forget", "err", err)
+			reply("Could not save the setting. Try again.")
+			return
+		}
+		d.applySettings(th)
+		reply("Chats typed on the Mac no longer move here.")
+		return
+	default:
+		reply("Usage: /last or /last off")
 		return
 	}
-	if !d.queueHeldAnswer(th, a) {
-		d.replyTopic(th, fmt.Sprintf("%d:last", updateID), "That answer is posted already.")
+
+	text := noHeldMacAnswerText
+	if a, ok := d.heldAnswer(th.ID); ok {
+		text = ""
+		queued, err := d.queueHeldAnswer(th, a)
+		if err != nil {
+			reply("Could not post the held answer now. It is kept. Send /last again.")
+			return
+		}
+		if !queued {
+			text = "That answer is posted already."
+		}
 	}
+	follow := macFollowText
+	switch {
+	case th.CurrentConversationID <= 0:
+		follow = "This topic has no agent session to follow yet."
+	case d.followsMac(th):
+		follow = "Chats typed on the Mac already come here. /last off stops that."
+	default:
+		if err := d.st.Set(d.ctx, macFollowKey(th.ID), fmt.Sprint(th.CurrentConversationID)); err != nil {
+			d.log.Warn("mac follow: save", "err", err)
+			follow = "Could not save the new focus, so chats typed on the Mac stay there. Send /last again."
+			break
+		}
+		// The tracker drops its hold, so a held turn that still runs shows
+		// its answer. The notice then has nothing more to say.
+		d.applySettings(th)
+		d.endMacNotice(th)
+		d.boardDirty()
+	}
+	if text != "" {
+		text += " "
+	}
+	reply(text + follow)
+}
+
+// applySettings gives a topic's tracker its display settings now, and keeps
+// the result for a restart (core).
+func (d *daemon) applySettings(th store.Thread) {
+	t := d.tracker(th)
+	t.SetSettings(d.settings(th))
+	d.saveSnapshot(th.ID, t)
 }
 
 // queueHeldAnswer puts a held answer in the outbox with the same stable key
 // used by the notice button, so /last and a button tap cannot post duplicates.
-func (d *daemon) queueHeldAnswer(th store.Thread, a heldAnswer) bool {
+// queued is false when the answer was posted before.
+func (d *daemon) queueHeldAnswer(th store.Thread, a heldAnswer) (bool, error) {
 	queued := false
+	var failed error
 	for _, it := range d.work(th, []turn.Action{turn.Post{Key: "held:" + a.Key, Kind: "answer", Markdown: a.Markdown}}) {
 		if _, created, err := d.st.Enqueue(d.ctx, it); err != nil {
 			d.log.Warn("enqueue", "thread", th.ID, "kind", it.Kind, "err", err)
+			failed = err
 		} else if created {
 			queued = true
 		}
@@ -375,7 +460,7 @@ func (d *daemon) queueHeldAnswer(th store.Thread, a heldAnswer) bool {
 	if queued {
 		d.snd.Wake()
 	}
-	return queued
+	return queued, failed
 }
 
 // macAnswerButton is "📄 Last answer": it posts the newest held answer, like
@@ -392,7 +477,12 @@ func (d *daemon) macAnswerButton(cb *telegram.CallbackQuery) {
 		d.answerCallback(cb.ID, noHeldMacAnswerText, false)
 		return
 	}
-	if !d.queueHeldAnswer(th, a) {
+	queued, err := d.queueHeldAnswer(th, a)
+	if err != nil {
+		d.answerCallback(cb.ID, "Could not post the answer now. Try again.", false)
+		return
+	}
+	if !queued {
 		d.answerCallback(cb.ID, "That answer is posted already.", false)
 		return
 	}

@@ -770,6 +770,11 @@
   .nbadge.yes { background: var(--annot-yes); }
   .nbadge.no { background: var(--annot-no); }
   .nbadge.flat { position: static; flex: none; margin-top: 2px; }
+  .nbadge + .nbadge { right: 26px; }
+  .nbadge + .nbadge + .nbadge { right: 50px; }
+  .ans [data-bk].picked, .ans tr[data-bk].picked > * { background: color-mix(in srgb, var(--btn) 26%, transparent); }
+  .ans [data-bk].picked { outline: 2px solid var(--btn); outline-offset: -2px; }
+  .pick-more { align-self: flex-start; min-height: 44px; margin: 0 0 10px; }
   .ans img { max-width: 100%; height: auto; }
   .ans-skel { height: 120px; }
   .afoot { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 14px 0 6px; color: var(--hint); font-size: 0.8125rem; }
@@ -783,6 +788,9 @@
   }
   .abar[hidden] { display: none; }
   .abar .btn { min-height: 46px; min-width: 120px; font-size: 16px; }
+  .abar.picking .acount { flex: 1 1 auto; }
+  .abar.picking .btn { min-width: 96px; }
+  .abar [hidden] { display: none; }
   .abar .review-keys { display: none; margin-left: 8px; padding-left: 8px; border-left: 1px solid color-mix(in srgb, var(--btn-fg) 45%, transparent); font: 500 0.75rem/1 -apple-system, system-ui, sans-serif; opacity: 1; }
   @media (hover: hover) and (pointer: fine) { .abar .review-keys { display: inline; } }
   .acount { flex: none; white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -818,7 +826,7 @@
   .rmainn { flex: 1; min-width: 0; min-height: 52px; display: flex; gap: 10px; padding: 8px 10px; border: none; background: none; color: var(--fg); text-align: left; font: inherit; cursor: pointer; }
   .rtext { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .rquote, .rbody { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-  .rquote { color: var(--hint); font-size: 0.8125rem; border-left: 3px solid var(--hint); padding-left: 8px; }
+  .rquote { white-space: pre-line; color: var(--hint); font-size: 0.8125rem; border-left: 3px solid var(--hint); padding-left: 8px; }
   .rbody { font-weight: 600; font-size: 0.9375rem; }
   .rat { color: var(--hint); font-size: 0.6875rem; }
   .segc.stack { flex-direction: column; margin: 10px 0 0; }

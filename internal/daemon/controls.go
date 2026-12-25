@@ -267,6 +267,9 @@ func (d *daemon) controlTyped(row int64, typed bool) bool {
 		return false
 	}
 	delete(d.ctlPending, row)
+	if !typed {
+		d.autoNameRow(row, false)
+	}
 	if err := d.st.Delete(d.ctx, ctlPendingKey(row)); err != nil {
 		d.log.Warn("control: forget the pending command", "err", err)
 	}
@@ -327,6 +330,18 @@ func (d *daemon) loadPending(ctx context.Context) {
 		// Only rows that still wait: a row that was being typed at the stop
 		// becomes unknown (RecoverTyping), and its value is not counted.
 		if err != nil || !found || gerr != nil || !ok || json.Unmarshal([]byte(v), &p) != nil || in.State != store.InboundQueued {
+			_ = d.st.Delete(ctx, k)
+			continue
+		}
+		if in.Body == "/rename" {
+			// The /rename without a name that waited for this one's result
+			// is gone with the old process.
+			dropped, err := d.st.SetInboundStateIf(ctx, row, store.InboundDone, reasonCancelled, d.now(), store.InboundQueued)
+			if err != nil {
+				d.log.Warn("auto name: take back the command", "err", err)
+			} else if dropped {
+				d.notice(in.ThreadID, fmt.Sprintf("reply:autoname-restart:%d", row), "rex-tg restarted before the name was made. The old name stays. Send /rename again.")
+			}
 			_ = d.st.Delete(ctx, k)
 			continue
 		}

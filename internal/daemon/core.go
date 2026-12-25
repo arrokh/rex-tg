@@ -274,14 +274,16 @@ type daemon struct {
 	automationLastCheck  time.Time
 	automationSlots      chan struct{}
 	automationRun        func(context.Context, string) (string, error)
-	schedLoaded          bool             // sched was read from the store
-	lastSched            time.Time        // the last look for due schedules
-	remindSwept          bool             // stale reminders of closed alerts were dropped
-	macSwept             bool             // with MacNotice off, holds from before the start were cleared
-	ctlPending           map[int64]ctlSet // queued control commands, by row id
-	vimNoticed           map[int64]bool   // inbound rows told that pi-vim did not react
-	mediaRetryBusy       map[int64]bool   // media downloads started by retry buttons
-	mediaSlots           chan struct{}    // bounds concurrent downloads and transcriptions
+	schedLoaded          bool                // sched was read from the store
+	lastSched            time.Time           // the last look for due schedules
+	remindSwept          bool                // stale reminders of closed alerts were dropped
+	macSwept             bool                // with MacNotice off, holds from before the start were cleared
+	ctlPending           map[int64]ctlSet    // queued control commands, by row id
+	autoNames            map[int64]*autoName // /rename without a name, by conversation id
+	nameRun              func(context.Context, store.Conversation, string) (string, error)
+	vimNoticed           map[int64]bool // inbound rows told that pi-vim did not react
+	mediaRetryBusy       map[int64]bool // media downloads started by retry buttons
+	mediaSlots           chan struct{}  // bounds concurrent downloads and transcriptions
 	alertBusy            map[int64]bool
 	opening              map[int64]bool      // panes whose topic is being created
 	recreating           map[int64]bool      // core-owned /recreate operations that hold the topic busy
@@ -344,6 +346,7 @@ func newDaemon(cfg config.Config, home string, log *slog.Logger, now func() time
 		sched:           map[int64]schedule{},
 		automationSlots: make(chan struct{}, 1),
 		ctlPending:      map[int64]ctlSet{},
+		autoNames:       map[int64]*autoName{},
 		vimNoticed:      map[int64]bool{},
 		mediaRetryBusy:  map[int64]bool{},
 		mediaSlots:      make(chan struct{}, maxMediaWorkers),
@@ -708,6 +711,9 @@ func (d *daemon) finishCloseThread(th store.Thread) {
 		dl.cancel()
 	}
 	d.forgetMac(threadID)
+	if err := d.forgetMacFollow(threadID); err != nil {
+		d.log.Warn("close topic: mac follow", "err", err)
+	}
 	if err := d.st.Delete(d.ctx, lastTurnKey(threadID)); err != nil {
 		d.log.Warn("close topic: last turn", "err", err)
 	}
