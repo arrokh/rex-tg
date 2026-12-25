@@ -3051,7 +3051,6 @@ func TestCloseTopicBadRequestIsNotRetried(t *testing.T) {
 	e.waitText(thread, "ready")
 	e.tg.FailNext("closeForumTopic", 1, 400, "Bad Request: the chat is not a supergroup forum", 0)
 	e.fake.On([]string{"block", "ls"}, `{"blocks":[]}`, 0)
-	e.setProcess("zsh", "-zsh", 777)
 	e.waitText(thread, "pi stopped: its Rex pane was closed.")
 	e.waitFor("the rejected remote close to settle locally", func() bool {
 		th, ok, _ := e.peek().ThreadByTopic(context.Background(), chatID, thread)
