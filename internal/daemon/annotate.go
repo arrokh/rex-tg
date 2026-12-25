@@ -309,8 +309,10 @@ func (d *daemon) pickTopic(ctx context.Context) miniapp.LaunchResult {
 func (d *daemon) BotName() string { return d.botUser }
 
 // Answers returns the agent's answers in a topic, newest first (any
-// goroutine): n older than the outbox item before (0: the newest), and
-// whether older ones exist.
+// goroutine): n older than the answer before (0: the newest), and whether
+// older ones exist. They come from the session's transcript, sent to Telegram
+// or not. When the transcript cannot be read, the sent answers in the outbox
+// stand in for it.
 func (d *daemon) Answers(ctx context.Context, thread, conv, before int64, n int) ([]miniapp.AnswerItem, bool, error) {
 	if n <= 0 || conv <= 0 {
 		return nil, false, nil // a page from before sessions counted: nothing to show
@@ -321,6 +323,12 @@ func (d *daemon) Answers(ctx context.Context, thread, conv, before int64, n int)
 	}
 	if c.ThreadID != thread || c.NativeID == "" {
 		return nil, false, nil // not this topic's session
+	}
+	if before == 0 || before >= transcriptIDBase {
+		items, more, err := d.answersFromTranscript(ctx, c, before, n)
+		if err == nil || before != 0 || !errors.Is(err, errNoTranscript) {
+			return items, more, err
+		}
 	}
 	session := sessionKeyPrefix(c)
 	var items []miniapp.AnswerItem
@@ -358,6 +366,87 @@ func (d *daemon) Answers(ctx context.Context, thread, conv, before int64, n int)
 	}
 }
 
+// answersFromTranscript is one page of Answers, with the bookmark states.
+func (d *daemon) answersFromTranscript(ctx context.Context, c store.Conversation, before int64, n int) ([]miniapp.AnswerItem, bool, error) {
+	found, more, err := d.transcriptAnswers(ctx, c, before, n)
+	if err != nil {
+		return nil, false, err
+	}
+	chatID := d.kvInt("owner_chat_id")
+	items := make([]miniapp.AnswerItem, 0, len(found))
+	for _, a := range found {
+		item := miniapp.AnswerItem{ID: a.id, At: a.at, Markdown: a.text, Bookmarkable: chatID > 0}
+		if item.Bookmarkable {
+			if item.Bookmarked, _, err = d.transcriptAnswerBookmarked(ctx, c, a, chatID); err != nil {
+				return nil, false, err
+			}
+		}
+		items = append(items, item)
+	}
+	return items, more, nil
+}
+
+// transcriptAnswerBookmarked reports whether an answer is saved, by its
+// Telegram message or without one. message is the identity for a new
+// bookmark: the message that was sent, else the stand-in number.
+func (d *daemon) transcriptAnswerBookmarked(ctx context.Context, c store.Conversation, a transcriptAnswer, chatID int64) (saved bool, message int64, err error) {
+	message = unsentBookmarkID(a.key)
+	if saved, err = d.st.BookmarkExists(ctx, chatID, message); err != nil || saved {
+		return saved, message, err
+	}
+	row, ok, err := d.answerRow(ctx, c.ThreadID, a.key)
+	if err != nil || !ok {
+		return false, message, err
+	}
+	if part, ok := answerBookmarkPart(row); ok && part.ChatID == chatID {
+		message = part.TGMessageID
+	}
+	saved, err = answerBookmarked(ctx, d.st, row, chatID)
+	return saved, message, err
+}
+
+// bookmarkTranscriptAnswer saves an answer of the transcript, sent to
+// Telegram or not.
+func (d *daemon) bookmarkTranscriptAnswer(ctx context.Context, c store.Conversation, answerID int64) (miniapp.AnswerBookmarkResult, error) {
+	var none miniapp.AnswerBookmarkResult
+	chatID := d.kvInt("owner_chat_id")
+	if chatID <= 0 {
+		return none, nil
+	}
+	a, err := d.transcriptAnswer(c, answerID)
+	if errors.Is(err, errNoTranscript) {
+		return none, nil
+	}
+	if err != nil {
+		return none, err
+	}
+	saved, message, err := d.transcriptAnswerBookmarked(ctx, c, a, chatID)
+	if err != nil {
+		return none, err
+	}
+	if saved {
+		return miniapp.AnswerBookmarkResult{Saved: true}, nil
+	}
+	th, err := d.st.Thread(ctx, c.ThreadID)
+	if err != nil {
+		return none, err
+	}
+	title := format.Truncate(strings.Join(strings.Fields(format.Plain(a.text)), " "), 100)
+	if title == "" {
+		title = "Agent answer"
+	}
+	created, err := d.st.InsertBookmark(ctx, store.Bookmark{
+		ChatID: chatID, MessageID: message, MessageThreadID: th.MessageThreadID, SourceTopicName: topicShownName(th),
+		MessageDate: a.at, SavedAt: d.now(), Title: title, FullText: a.text, TextFormat: store.BookmarkTextMarkdown,
+		ContentKind: "answer", ContentLabel: "Agent answer",
+	})
+	if err != nil {
+		return none, err
+	}
+	// Not created: another request saved it in the meantime.
+	return miniapp.AnswerBookmarkResult{Saved: true, Created: created}, nil
+}
+
 // BookmarkAnswer saves an answer's full redacted snapshot from the page's
 // bound topic and session. Repeating the request is idempotent.
 func (d *daemon) BookmarkAnswer(ctx context.Context, thread, conv, answerID int64) (miniapp.AnswerBookmarkResult, error) {
@@ -373,6 +462,9 @@ func (d *daemon) BookmarkAnswer(ctx context.Context, thread, conv, answerID int6
 	}
 	if c.ThreadID != thread || c.NativeID == "" {
 		return miniapp.AnswerBookmarkResult{}, nil
+	}
+	if answerID >= transcriptIDBase {
+		return d.bookmarkTranscriptAnswer(ctx, c, answerID)
 	}
 	row, err := d.st.OutboxRow(ctx, answerID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -415,7 +507,7 @@ func (d *daemon) BookmarkAnswer(ctx context.Context, thread, conv, answerID int6
 	}
 	result := miniapp.AnswerBookmarkResult{Saved: created, Created: created}
 	if !created {
-		result.Saved, err = d.st.BookmarkExists(ctx, chatID, part.TGMessageID)
+		result.Saved, err = d.st.BookmarkExists(ctx, chatID, bookmark.MessageID)
 		if err != nil {
 			return miniapp.AnswerBookmarkResult{}, err
 		}

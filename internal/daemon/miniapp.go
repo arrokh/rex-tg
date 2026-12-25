@@ -156,6 +156,7 @@ func (d *daemon) serveMiniApp(ctx context.Context) {
 		WithTemplates(miniAppTemplates{st: d.st}).
 		WithBookmarks(miniAppBookmarks{st: d.st, chatID: func() int64 { return d.kvInt("owner_chat_id") }}).
 		WithLaunch(d, d.keyOK).
+		WithAttach(d.attachBlock).
 		WithAnnotate(d).
 		WithTailnetOnly(d.cfg.MiniApp.TailnetOnly).
 		WithLogins(d.logins)

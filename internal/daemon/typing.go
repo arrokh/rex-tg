@@ -621,8 +621,25 @@ func (d *daemon) startTyping(th store.Thread, in store.Inbound, res prepResult) 
 		}
 	}
 	pane, text, piVim, claudeVim, guard, errorRecovery, steered := res.pane, in.Body, res.rt == agents.Pi, res.rt == agents.Claude, res.guard, res.errorRecovery, res.steered
+	renames := isSessionRename(in)
+	if renames {
+		d.autoNameRow(in.UpdateID, true)
+	}
 	d.spawn(func() {
 		defer cancel()
+		if renames {
+			// The user can have begun to type since the command was queued.
+			draft, err := d.composerHasDraft(ctx, pane, res.rt)
+			if err != nil {
+				err = errRetryBefore
+			} else if draft {
+				err = errDraftBefore
+			}
+			if err != nil {
+				d.emit(evTyped{thread: th.ID, in: in, steered: steered, err: err})
+				return
+			}
+		}
 		err := d.typeInto(ctx, th.ID, in.UpdateID, pane, text, delay, submit, piVim, claudeVim, guard, errorRecovery)
 		d.emit(evTyped{thread: th.ID, in: in, steered: steered, err: err})
 	})
@@ -635,6 +652,7 @@ var (
 	errTargetBefore  = errors.New("the topic or agent session changed")
 	errRetryBefore   = errors.New("the pane could not be checked")
 	errPromptBefore  = errors.New("a prompt is on the screen")
+	errDraftBefore   = errors.New("the agent's input holds unsent text, so its session keeps its name; send /rename again later")
 	errStoppedAfter  = errors.New("the text was pasted but Enter was not pressed")
 	errRevokedBefore = errors.New("the message was revoked before it was typed")
 	errRevokedAfter  = errors.New("the text was pasted but the message was revoked before Enter")
@@ -918,6 +936,11 @@ func (d *daemon) onTyped(e evTyped) {
 	case errors.Is(e.err, errTargetBefore):
 		if th, err := d.st.Thread(d.ctx, e.thread); err == nil {
 			d.refuse(th, e.in, errTargetBefore.Error()+"; send it again")
+		}
+		return
+	case errors.Is(e.err, errDraftBefore):
+		if th, err := d.st.Thread(d.ctx, e.thread); err == nil {
+			d.refuse(th, e.in, errDraftBefore.Error())
 		}
 		return
 	case errors.Is(e.err, errGoneBefore):

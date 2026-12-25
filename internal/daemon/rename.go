@@ -39,7 +39,7 @@ type renamePlan struct {
 // until the agent runs again (rename).
 func (pl renamePlan) offline() bool { return pl.th != nil && pl.th.Status == store.ThreadOffline }
 
-// renameUsage is the reply of /rename without a name.
+// renameUsage is the reply of a rename without a name in the control panel.
 const renameUsage = "Usage: /rename &lt;name&gt; names this topic, its Rex pane, and its tab. /rename auto names them after the agent's session again."
 
 // planRename is the core's part of a rename. th is the topic of /rename, or
@@ -85,6 +85,9 @@ func (d *daemon) planRename(th *store.Thread, paneID int64, args string) (rename
 	}
 	if havePane && p.GoneAt.IsZero() && p.Session != "" && p.Block != "" {
 		pl.pane = &p
+	}
+	if pl.conv != nil {
+		d.dropAutoName(pl.conv.ID) // this rename is newer than a name that is still being made
 	}
 	if pl.th != nil {
 		var err error
@@ -418,14 +421,25 @@ func joinWords(w []string) string {
 }
 
 // renameCommand is /rename <name> in a topic (core). An agent cannot rename
-// its topic. /rename names the topic, its Rex pane, and its tab; the name
-// sticks until /rename auto, or until the tab gets the "<folder> · <agent>"
-// form again.
-func (d *daemon) renameCommand(th store.Thread, args string, reply func(string)) {
+// its topic. /rename names the topic, its Rex pane, its tab, and the agent's
+// own session; the name sticks until /rename auto, or until the tab gets the
+// "<folder> · <agent>" form again. Without a name, one is made from the
+// conversation (autoname.go).
+func (d *daemon) renameCommand(th store.Thread, upd int64, args string, reply func(string)) {
+	if strings.TrimSpace(args) == "" {
+		d.autoNameCommand(th, upd, reply)
+		return
+	}
 	pl, refusal := d.planRename(&th, 0, args)
 	if refusal != "" {
 		reply(refusal)
 		return
 	}
-	d.spawn(func() { reply(format.Escape(d.runRename(pl).text(pl.name, pl.auto))) })
+	d.spawn(func() {
+		text := d.runRename(pl).text(pl.name, pl.auto)
+		if note := d.renameSession(pl, upd); note != "" {
+			text += " " + note
+		}
+		reply(format.Escape(text))
+	})
 }

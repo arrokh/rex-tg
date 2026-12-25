@@ -169,6 +169,7 @@ func TestLastCommandPostsHeldMacAnswerOnce(t *testing.T) {
 		return m.Markup != nil
 	})
 
+	m, _ := e.message(note.ID)
 	e.say(thread, "/last")
 	e.waitText(thread, "the latest answer")
 	if got := e.countText(thread, "the latest answer"); got != 1 {
@@ -178,14 +179,47 @@ func TestLastCommandPostsHeldMacAnswerOnce(t *testing.T) {
 		t.Fatalf("/last was sent to the agent: %q", e.pastes())
 	}
 
-	// The command and notice button share the held answer's idempotency key.
-	e.say(thread, "/last")
-	e.waitText(thread, "posted already")
-	m, _ := e.message(note.ID)
+	// The old notice's button cannot post the answer again.
+	e.waitText(thread, "now come here too")
 	e.pressButton(m, m.Markup.InlineKeyboard[0][0].CallbackData)
-	e.never("a duplicate from /last or the button", 400*time.Millisecond, func() bool {
+	e.never("a duplicate from the button", 400*time.Millisecond, func() bool {
 		return e.countText(thread, "the latest answer") > 1
 	})
+}
+
+// /last moves the focus: later Mac turns of the session show their prompts
+// and answers in the topic, also after a restart, until /last off.
+func TestLastCommandFollowsTheMacUntilOff(t *testing.T) {
+	e, p, thread := macHoldTopicSerial(t, "pi-mac-follow")
+	p.User("first on the mac")
+	e.waitText(thread, "In use on the Mac")
+
+	// The turn is still held and running: its answer comes too.
+	e.say(thread, "/last")
+	e.waitText(thread, "now come here too")
+	p.Final("first answer")
+	e.waitText(thread, "first answer")
+
+	p.User("second on the mac")
+	e.waitText(thread, "second on the mac")
+	p.Final("second answer")
+	e.waitText(thread, "second answer")
+
+	e.stop()
+	e.start()
+	p.User("third on the mac")
+	p.Final("third answer")
+	e.waitText(thread, "third answer")
+	if n := e.countText(thread, "In use on the Mac"); n != 1 {
+		t.Fatalf("notices while following = %d, want only the first", n)
+	}
+
+	e.say(thread, "/last off")
+	e.waitText(thread, "no longer move here")
+	p.User("fourth on the mac")
+	e.waitFor("the hold is back", func() bool { return e.countText(thread, "In use on the Mac") == 2 })
+	p.Final("fourth answer")
+	e.never("a held answer", 400*time.Millisecond, func() bool { return e.hasText(thread, "fourth answer") })
 }
 
 func TestLastCommandWithoutHeldAnswerStaysInTelegram(t *testing.T) {

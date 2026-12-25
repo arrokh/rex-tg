@@ -28,7 +28,7 @@ var botCommands = []telegram.BotCommand{
 	{Command: "rekey", Description: "New key for the keyboard buttons"},
 	{Command: "status", Description: "Daemon health"},
 	{Command: "info", Description: "Topic: session, pane, and state"},
-	{Command: "last", Description: "Topic: post the newest answer held from the Mac"},
+	{Command: "last", Description: "Topic: post the held Mac answer and follow the Mac here"},
 	{Command: "recreate", Description: "Topic: restart an idle managed agent in a new tab"},
 	{Command: "destroy", Description: "Topic: delete this Telegram topic and leave the Rex pane open"},
 	{Command: "bookmark", Description: "Save the message you are replying to"},
@@ -41,7 +41,7 @@ var botCommands = []telegram.BotCommand{
 	{Command: "force", Description: "Topic: type text now"},
 	{Command: "mute", Description: "Topic: answers without sound"},
 	{Command: "unmute", Description: "Topic: answers with sound"},
-	{Command: "rename", Description: "Topic: rename this topic and its tab"},
+	{Command: "rename", Description: "Topic: rename it; no name makes one"},
 	{Command: "unlink", Description: "Topic: stop mirroring this session"},
 	{Command: "help", Description: "List the commands"},
 }

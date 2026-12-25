@@ -16,6 +16,9 @@ const (
 )
 
 var ErrPiRunnerUnavailable = errors.New("pi runner is unavailable")
+
+// ErrCodexRunnerUnavailable means that the one-shot Codex call could not run.
+var ErrCodexRunnerUnavailable = errors.New("codex runner is unavailable")
 var errOutputLimit = errors.New("pi output exceeded the limit")
 
 // PiTextArgs is the complete capability boundary for the initial Pi preset:
@@ -35,6 +38,45 @@ func RunPiText(parent context.Context, executable, prompt string) (string, error
 	if executable == "" || strings.TrimSpace(prompt) == "" || len(prompt) > 4000 {
 		return "", ErrPiRunnerUnavailable
 	}
+	return runText(parent, executable, PiTextArgs(), nil, prompt)
+}
+
+// CodexTextArgs is the one-shot Codex preset: the prompt comes on stdin, and
+// the run saves no session and has no shell, hooks, apps, plugins, or MCP
+// servers. The user's model and provider settings stay in force.
+func CodexTextArgs() []string {
+	return []string{
+		"exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never",
+		"--disable", "shell_tool", "--disable", "hooks", "--disable", "apps", "--disable", "plugins",
+		"-c", "mcp_servers={}", "-",
+	}
+}
+
+// RunCodexText runs the text-only Codex preset in an empty temporary folder.
+// codexHome selects the profile; "" keeps the default one.
+func RunCodexText(parent context.Context, executable, codexHome, prompt string) (string, error) {
+	if executable == "" || strings.TrimSpace(prompt) == "" || len(prompt) > 4000 {
+		return "", ErrCodexRunnerUnavailable
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		// The run belongs to no Rex pane.
+		if !strings.HasPrefix(kv, "REX_") && (codexHome == "" || !strings.HasPrefix(kv, "CODEX_HOME=")) {
+			env = append(env, kv)
+		}
+	}
+	if codexHome != "" {
+		env = append(env, "CODEX_HOME="+codexHome)
+	}
+	out, err := runText(parent, executable, CodexTextArgs(), env, prompt)
+	if errors.Is(err, ErrPiRunnerUnavailable) {
+		err = ErrCodexRunnerUnavailable
+	}
+	return out, err
+}
+
+// runText runs one text-only agent call. A nil env inherits the daemon's.
+func runText(parent context.Context, executable string, args, env []string, prompt string) (string, error) {
 	workDir, cleanup, err := newEmptyWorkingDir()
 	if err != nil {
 		return "", ErrPiRunnerUnavailable
@@ -44,8 +86,9 @@ func RunPiText(parent context.Context, executable, prompt string) (string, error
 	ctx, cancel := context.WithTimeout(parent, PiTextTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, executable, PiTextArgs()...)
+	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = workDir
+	cmd.Env = env
 	cmd.Stdin = strings.NewReader(prompt)
 	out := &boundedOutput{limit: MaxPiOutput}
 	cmd.Stdout = out

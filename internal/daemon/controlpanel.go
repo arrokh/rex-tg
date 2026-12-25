@@ -535,7 +535,11 @@ func (c *controlPanel) rename(a miniapp.ControlAction) (miniapp.ControlResult, <
 	}
 	return miniapp.ControlResult{}, c.background(a.Act, func() miniapp.ControlResult {
 		rep := d.runRename(pl)
-		res := miniapp.ControlResult{OK: rep.topic || rep.topicSame || rep.pane || rep.tab, Message: plainText(rep.text(pl.name, pl.auto))}
+		text := rep.text(pl.name, pl.auto)
+		if note := d.renameSession(pl, configRowID(a.Act)); note != "" {
+			text += " " + note
+		}
+		res := miniapp.ControlResult{OK: rep.topic || rep.topicSame || rep.pane || rep.tab, Message: plainText(text)}
 		if pl.th != nil && (rep.topic || rep.topicSame) {
 			res.Link = d.topicLink(pl.th.MessageThreadID)
 		}
