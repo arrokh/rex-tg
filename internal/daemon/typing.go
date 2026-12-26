@@ -738,6 +738,18 @@ func (d *daemon) deliveryCheck(ctx context.Context, threadID, updateID int64, pa
 	case !front:
 		return errGoneBefore
 	}
+	if err := d.bindingStillCurrent(ctx, threadID, pane); err != nil {
+		return err
+	}
+	if updateID != 0 {
+		return d.rowStillTyping(ctx, updateID)
+	}
+	return nil
+}
+
+// bindingStillCurrent re-reads the thread and pane binding from the store
+// only, without a Rex call.
+func (d *daemon) bindingStillCurrent(ctx context.Context, threadID int64, pane store.Pane) error {
 	th, err := d.st.Thread(ctx, threadID)
 	if err != nil {
 		return errRetryBefore
@@ -751,14 +763,46 @@ func (d *daemon) deliveryCheck(ctx context.Context, threadID, updateID int64, pa
 		current.Session != pane.Session || current.Block != pane.Block || current.PID != pane.PID || current.ProcessName != pane.ProcessName {
 		return errTargetBefore
 	}
-	if updateID != 0 {
-		in, ok, err := d.st.InboundByID(ctx, updateID)
-		if err != nil {
-			return errRetryBefore
-		}
-		if !ok || in.State != store.InboundTyping {
-			return errRevokedBefore
-		}
+	return nil
+}
+
+// recheckLocalAfterStatus re-reads everything deliveryCheck checks that
+// can be re-read without a Rex call -- pause, thread/pane binding, and
+// the inbound row -- so it can run after the error-recovery status check
+// without making that check older. The foreground-process check cannot
+// run here: it needs the Rex Process RPC, which is what would age the
+// status.
+func (d *daemon) recheckLocalAfterStatus(ctx context.Context, threadID, updateID int64, pane store.Pane) error {
+	if ctx.Err() != nil {
+		return errTargetBefore
+	}
+	if err := d.bindingStillCurrent(ctx, threadID, pane); err != nil {
+		return err
+	}
+	if err := d.rowStillTyping(ctx, updateID); err != nil {
+		return err
+	}
+	// Pause and cancellation are atomics, so they are re-read last, as
+	// close to the paste or Enter as a local check can get: a /pause or
+	// cancel landing during the store reads above is still seen.
+	if ctx.Err() != nil {
+		return errTargetBefore
+	}
+	if d.paused.Load() {
+		return errPausedBefore
+	}
+	return nil
+}
+
+// rowStillTyping re-reads only the inbound row, without a Rex call, so it
+// can run after the last status check without making that check older.
+func (d *daemon) rowStillTyping(ctx context.Context, updateID int64) error {
+	in, ok, err := d.st.InboundByID(ctx, updateID)
+	if err != nil {
+		return errRetryBefore
+	}
+	if !ok || in.State != store.InboundTyping {
+		return errRevokedBefore
 	}
 	return nil
 }
@@ -822,9 +866,10 @@ func (d *daemon) typeInto(ctx context.Context, threadID, updateID int64, pane st
 		return errRetryBefore
 	}
 	if errorRecovery {
-		// The status RPCs above may have been in flight when unpair
-		// refused the row; re-read it after them, before the paste.
-		if err := check(); err != nil {
+		// The status RPC above may have been in flight when unpair
+		// refused the row, typing was paused, or the binding changed;
+		// re-read those locally after it, before the paste.
+		if err := d.recheckLocalAfterStatus(ctx, threadID, updateID, pane); err != nil {
 			return err
 		}
 	}
@@ -858,7 +903,7 @@ func (d *daemon) typeInto(ctx context.Context, threadID, updateID int64, pane st
 		return errStoppedAfter
 	}
 	if errorRecovery {
-		if err := check(); err != nil {
+		if err := d.recheckLocalAfterStatus(ctx, threadID, updateID, pane); err != nil {
 			if errors.Is(err, errRevokedBefore) {
 				return errRevokedAfter
 			}
