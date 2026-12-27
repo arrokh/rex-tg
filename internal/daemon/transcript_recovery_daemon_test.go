@@ -108,6 +108,44 @@ func TestBackfillFailureDoesNotAdvanceCursorAndRetries(t *testing.T) {
 	}
 }
 
+// rex-tg can stop after it saved the end of a turn and before it saved the
+// pane's idle state. The next start must not leave the agent "working": a
+// message from Telegram would wait for good.
+func TestRestartRestoresTheIdleStateOfAnEndedTurn(t *testing.T) {
+	t.Run("the prompt was saved", func(t *testing.T) {
+		restartAfterLostState(t, "working", `UPDATE pane SET state='working', state_at=state_at-1`)
+	})
+	t.Run("nothing was saved", func(t *testing.T) {
+		restartAfterLostState(t, "", `UPDATE pane SET state='', state_kind='', state_at=NULL`)
+	})
+}
+
+// restartAfterLostState ends a turn, sets the pane's saved state to the one a
+// stop left behind, and starts again.
+func restartAfterLostState(t *testing.T, lost, change string) {
+	t.Helper()
+	e, p, thread := piTopicCfgSerial(t, "pi-lost-idle", func(*env) {})
+	p.User("fix the login page")
+	p.Final("fixed the login page")
+	e.waitText(thread, "fixed the login page")
+	state := func() string {
+		pane, _, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pane.State
+	}
+	e.waitFor("the idle pane", func() bool { return state() == "idle" })
+	e.stop()
+	sqliteExec(t, e.cfg.DBPath(), change)
+	if got := state(); got != lost {
+		t.Fatalf("state before the restart = %q", got)
+	}
+	e.start()
+	e.say(thread, "and the reset page?")
+	e.waitFor("the paste", func() bool { return len(e.pastes()) == 1 })
+}
+
 func TestFailedBatchKeepsAcknowledgedEchoAfterRestart(t *testing.T) {
 	e := newEnv(t)
 	e.cfg.Display.MacNotice = true

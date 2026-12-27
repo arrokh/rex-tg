@@ -90,7 +90,37 @@ func (r *Registry) TranscriptSignal(ctx context.Context, convID int64, sig Signa
 	if err != nil || !ok {
 		return nil, err
 	}
+	return r.transcriptSignal(ctx, pane, r.memFor(ctx, pane), sig)
+}
+
+// RestoreSignal merges the last transcript signal of a session again after a
+// restart: the old process may have stopped before it saved the pane's state.
+// A state that is as new or newer wins, as always. A pane without a state gets
+// the signal only when its agent process is older than the signal: otherwise
+// an earlier process wrote it, and says nothing about this one.
+func (r *Registry) RestoreSignal(ctx context.Context, convID int64, sig Signal) ([]Change, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	pane, ok, err := r.st.PaneByConversation(ctx, convID)
+	if err != nil || !ok {
+		return nil, err
+	}
 	mem := r.memFor(ctx, pane)
+	// The database keeps milliseconds.
+	if !sig.At.Truncate(time.Millisecond).After(mem.stateAt) {
+		return nil, nil
+	}
+	if mem.state == "" {
+		// ps gives whole seconds. Without a start time nothing is proven.
+		start, err := r.opt.ProcStart(pane.PID)
+		if err != nil || start.IsZero() || !sig.At.After(start.Add(time.Second)) {
+			return nil, nil
+		}
+	}
+	return r.transcriptSignal(ctx, pane, mem, sig)
+}
+
+func (r *Registry) transcriptSignal(ctx context.Context, pane store.Pane, mem *paneMem, sig Signal) ([]Change, error) {
 	prompt := sig.State == "working" && sig.Kind == "prompt"
 	kind := sig.Kind
 	if prompt {
