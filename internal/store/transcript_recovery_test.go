@@ -38,7 +38,7 @@ func TestCommitTranscriptBatchRollsBackOutboxCursorAndSnapshotTogether(t *testin
 	good := item(th.ID, "good", "new output")
 	if _, err := s.CommitTranscriptBatch(ctx,
 		Cursor{Transcript: old.Transcript, DevIno: "dev", Offset: 20, UpdatedAt: t0.Add(time.Second)},
-		[]OutboxItem{good}, "turn:1", "new snapshot"); err == nil {
+		[]OutboxItem{good}, "turn:1", "new snapshot", KV{Key: "signal:1", Value: "idle"}); err == nil {
 		t.Fatal("want the snapshot trigger to fail the transaction")
 	}
 	_, err = s.db.ExecContext(ctx, `DROP TRIGGER fail_turn_snapshot`)
@@ -55,9 +55,13 @@ func TestCommitTranscriptBatchRollsBackOutboxCursorAndSnapshotTogether(t *testin
 		t.Fatalf("outbox after snapshot failure: found %v, err %v", found, err)
 	}
 
+	if _, ok, err := s.Get(ctx, "signal:1"); err != nil || ok {
+		t.Fatalf("a failed batch kept its signal: %v, %v", ok, err)
+	}
+
 	n, err := s.CommitTranscriptBatch(ctx,
 		Cursor{Transcript: old.Transcript, DevIno: "dev", Offset: 20, UpdatedAt: t0.Add(time.Second)},
-		[]OutboxItem{good}, "turn:1", "new snapshot")
+		[]OutboxItem{good}, "turn:1", "new snapshot", KV{Key: "signal:1", Value: "idle"})
 	noErr(t, err)
 	if n != 1 {
 		t.Fatalf("inserted %d rows, want 1", n)
@@ -69,6 +73,9 @@ func TestCommitTranscriptBatchRollsBackOutboxCursorAndSnapshotTogether(t *testin
 	}
 	if value, ok, err := s.Get(ctx, "turn:1"); err != nil || !ok || value != "new snapshot" {
 		t.Fatalf("committed snapshot = %q, %v, %v", value, ok, err)
+	}
+	if value, ok, err := s.Get(ctx, "signal:1"); err != nil || !ok || value != "idle" {
+		t.Fatalf("committed signal = %q, %v, %v", value, ok, err)
 	}
 	id, found, err := s.OutboxIDByKey(ctx, th.ID, "good")
 	noErr(t, err)

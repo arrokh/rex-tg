@@ -713,6 +713,9 @@ func (d *daemon) finishCloseThread(th store.Thread) {
 	if err := d.st.Delete(d.ctx, lastTurnKey(threadID)); err != nil {
 		d.log.Warn("close topic: last turn", "err", err)
 	}
+	if err := d.st.Delete(d.ctx, signalKey(threadID)); err != nil {
+		d.log.Warn("close topic: last signal", "err", err)
+	}
 	if th.Status != store.ThreadClosed {
 		if err := d.st.SetThreadStatus(d.ctx, threadID, store.ThreadClosed); err != nil {
 			d.log.Warn("close topic", "thread", threadID, "err", err)

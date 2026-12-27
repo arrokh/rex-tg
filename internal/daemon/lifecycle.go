@@ -138,6 +138,7 @@ func (d *daemon) startup(ctx context.Context) error {
 			continue
 		}
 		d.tracker(th)
+		d.restoreSignal(th) // before the first scan, which sees what changed since
 		conv, err := d.st.Conversation(ctx, th.CurrentConversationID)
 		if err != nil {
 			d.log.Warn("restore topic", "thread", th.ID, "err", err)

@@ -275,6 +275,32 @@ func TestStatePersistsAcrossRestart(t *testing.T) {
 	}
 }
 
+// After a restart the last transcript signal counts again, but only when the
+// saved state is older.
+func TestRestoreSignalFillsOnlyALostState(t *testing.T) {
+	idle := func(e *env, at time.Time) {
+		t.Helper()
+		if _, err := e.reg.RestoreSignal(e.ctx, e.conv(agents.Claude, "c1").ID, Signal{State: "idle", At: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, id := stateEnv(t)
+	idle(e, e.at(5))
+	if got := e.paneState("b1"); got != "" {
+		t.Errorf("a pane without a state became %q", got)
+	}
+	e.status("b1", "working", "", e.at(10))
+	idle(e, e.at(9))
+	idle(e, e.at(10))
+	if got := e.paneState("b1"); got != "working" {
+		t.Errorf("an old signal changed the state to %q", got)
+	}
+	idle(e, e.at(20))
+	if ok, why := e.ready(id, e.at(30)); !ok {
+		t.Errorf("not ready after the lost idle signal: %s", why)
+	}
+}
+
 func TestTranscriptSignalWithoutPane(t *testing.T) {
 	e := newEnv(t)
 	ch, err := e.reg.TranscriptSignal(e.ctx, 42, Signal{State: "idle", At: e.at(1)})
