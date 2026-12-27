@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -300,17 +301,26 @@ func TestSingleParagraphStaysInOneHTMLMessage(t *testing.T) {
 	}
 }
 
-// freeAddr is a local address with a free port, for a test that talks to
-// the Mini App's server.
+// nextPort is the last port that freeAddr gave out. Test runs side by side
+// start at different places.
+var nextPort atomic.Int64
+
+func init() { nextPort.Store(int64(20000 + os.Getpid()%100*100)) }
+
+// freeAddr returns a loopback address for a server that starts later. The
+// ports are below the range that the system gives to ":0" listeners and to
+// outgoing connections, so no other parallel test takes one in between.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 1000 {
+		addr := fmt.Sprintf("127.0.0.1:%d", nextPort.Add(1))
+		if l, err := net.Listen("tcp", addr); err == nil {
+			l.Close()
+			return addr
+		}
 	}
-	addr := l.Addr().String()
-	_ = l.Close()
-	return addr
+	t.Fatal("no free port")
+	return ""
 }
 
 // signedInit is Mini App init data for a user, signed the way Telegram
