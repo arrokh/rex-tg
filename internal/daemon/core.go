@@ -148,6 +148,8 @@ type rexClient interface {
 	CaptureVT(ctx context.Context, session, block string) (string, error)
 	Paste(ctx context.Context, session, block, text string) error
 	SendKeys(ctx context.Context, session, block string, keys ...string) error
+	PasteIfStatus(ctx context.Context, session, block, text string, status []rex.StatusRecord) error
+	SendKeyIfStatus(ctx context.Context, session, block, key string, status []rex.StatusRecord) error
 	Sessions(ctx context.Context) ([]rex.Session, error)
 	NewSession(ctx context.Context, label string, tab rex.Tab) (rex.Started, error)
 	NewWindow(ctx context.Context, session string, tab rex.Tab) (rex.Started, error)
@@ -716,6 +718,9 @@ func (d *daemon) finishCloseThread(th store.Thread) {
 	}
 	if err := d.st.Delete(d.ctx, lastTurnKey(threadID)); err != nil {
 		d.log.Warn("close topic: last turn", "err", err)
+	}
+	if err := d.st.Delete(d.ctx, signalKey(threadID)); err != nil {
+		d.log.Warn("close topic: last signal", "err", err)
 	}
 	if th.Status != store.ThreadClosed {
 		if err := d.st.SetThreadStatus(d.ctx, threadID, store.ThreadClosed); err != nil {

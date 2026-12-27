@@ -419,6 +419,21 @@ func TestCrashDuringProgress(t *testing.T) {
 		}
 		return false
 	})
+	// Telegram has the message before the daemon has saved its number. A stop
+	// between the two leaves a message that the daemon cannot know.
+	st, err := store.Open(e.cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 20*time.Second, "the saved progress message", func() bool {
+		th, ok, err := st.ThreadByTopic(context.Background(), chatID, e.thread)
+		if err != nil || !ok {
+			return false
+		}
+		p, ok, err := st.Progress(context.Background(), th.ID)
+		return err == nil && ok && p.State == store.ProgressShown && p.TGMessageID == progress
+	})
+	st.Close()
 	e.kill()
 	e.toolResult("t1")
 	e.final("make finished")

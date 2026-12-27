@@ -330,6 +330,12 @@ func waitHeldTurnSaved(e *env, notice int64) {
 		}
 		return false
 	})
+	// The pane's state is saved just after the turn. A stop between the two
+	// would leave the pane "working" for the next daemon.
+	e.waitFor("the idle pane saved", func() bool {
+		pane, ok, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+		return err == nil && ok && pane.State == "idle"
+	})
 }
 
 // A restart during a hold keeps the notice. The Telegram message that ends

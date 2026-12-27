@@ -581,6 +581,11 @@ func (d *daemon) onBatch(ev evBatch) {
 	var items []store.OutboxItem
 	var completedDiagnostics []turnDiagnostics
 	var activityEvents []metrics.Event
+	var lastSignal *registry.Signal
+	signal := func(sig registry.Signal) {
+		lastSignal = &sig
+		d.signal(conv.ID, sig)
+	}
 
 	for _, ln := range ev.b.Lines {
 		d.noteSeen(conv.ID, a, ln.Data) // model and effort, see controls.go
@@ -624,10 +629,10 @@ func (d *daemon) onBatch(ev evBatch) {
 						echo = true
 					}
 				}
-				d.signal(conv.ID, registry.Signal{State: "working", Kind: "prompt", At: at})
+				signal(registry.Signal{State: "working", Kind: "prompt", At: at})
 			case agents.AssistantText:
 				if e.Phase == agents.Final {
-					d.signal(conv.ID, registry.Signal{State: "idle", At: at})
+					signal(registry.Signal{State: "idle", At: at})
 					finishedTree = d.turnTrees[conv.ID].key
 					d.turnAnswered(conv.ID, th.ID, e.Key)
 				} else {
@@ -657,7 +662,7 @@ func (d *daemon) onBatch(ev evBatch) {
 					d.noteShownResult(th.ID, e)
 				}
 			case agents.TurnEnd:
-				d.signal(conv.ID, registry.Signal{State: "idle", At: at})
+				signal(registry.Signal{State: "idle", At: at})
 			case agents.Title:
 				d.autoNameTitle(conv.ID, e.Text)
 				if e.Text != "" && e.Text != conv.Title {
@@ -688,7 +693,15 @@ func (d *daemon) onBatch(ev evBatch) {
 		return
 	}
 	snapshotValue := string(snapshot)
-	if _, err := d.st.CommitTranscriptBatch(ctx, c, items, fmt.Sprintf("turn:%d", th.ID), snapshotValue); err != nil {
+	// The registry saves the pane's state a moment later. A stop before that
+	// would lose it, as these lines are not read again (restoreSignal).
+	var also []store.KV
+	if lastSignal != nil {
+		if b, err := json.Marshal(savedSignal{Conv: conv.ID, Signal: *lastSignal}); err == nil {
+			also = append(also, store.KV{Key: signalKey(th.ID), Value: string(b)})
+		}
+	}
+	if _, err := d.st.CommitTranscriptBatch(ctx, c, items, fmt.Sprintf("turn:%d", th.ID), snapshotValue, also...); err != nil {
 		d.trackers[th.ID] = base
 		d.retryBatch(conv.ID, err)
 		return
@@ -703,6 +716,27 @@ func (d *daemon) onBatch(ev evBatch) {
 		delete(d.turnTrees, conv.ID)
 	}
 	d.snd.Wake()
+}
+
+// savedSignal is the last state signal from a session's transcript.
+type savedSignal struct {
+	Conv int64
+	registry.Signal
+}
+
+func signalKey(thread int64) string { return fmt.Sprintf("signal:%d", thread) }
+
+// restoreSignal gives the registry the last signal of a topic's session once
+// more (startup). It changes nothing when the pane's state was saved.
+func (d *daemon) restoreSignal(th store.Thread) {
+	v, ok, err := d.st.Get(d.ctx, signalKey(th.ID))
+	var s savedSignal
+	if err != nil || !ok || json.Unmarshal([]byte(v), &s) != nil || s.Conv != th.CurrentConversationID {
+		return
+	}
+	d.regq.push(regJob{run: func(ctx context.Context) ([]registry.Change, error) {
+		return d.reg.RestoreSignal(ctx, s.Conv, s.Signal)
+	}})
 }
 
 // retryBatch stops the follower and restarts it from the last durable cursor.

@@ -387,7 +387,7 @@ func (d *daemon) prepare(th store.Thread, in store.Inbound, act inbound.Action) 
 		// may also permit recovery input; the typing worker rechecks it.
 		errorRecovery = !ready && why == registry.ReasonError
 		if errorRecovery {
-			state, err := d.currentProgramState(ctx, pane)
+			state, _, err := d.currentProgramState(ctx, pane)
 			if err != nil {
 				return wait("Rex is not reachable")
 			}
@@ -663,16 +663,17 @@ var (
 // currentProgramState reads the latest status reported by the process in the
 // pane. Unowned or mismatched-process records cannot authorize recovery input.
 // The status is rechecked alongside registry state at the typing boundary.
-func (d *daemon) currentProgramState(ctx context.Context, pane store.Pane) (string, error) {
+// The records are the ones that the paste and Enter are bound to.
+func (d *daemon) currentProgramState(ctx context.Context, pane store.Pane) (string, []rex.StatusRecord, error) {
 	statusAPI, ok := d.rx.(interface {
 		ProgramStatus(context.Context, string, string) ([]rex.StatusRecord, error)
 	})
 	if !ok {
-		return "", errors.New("rex cannot report program status")
+		return "", nil, errors.New("rex cannot report program status")
 	}
 	statuses, err := statusAPI.ProgramStatus(ctx, pane.Session, pane.Block)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	var newest *rex.StatusRecord
 	for i := range statuses {
@@ -682,9 +683,9 @@ func (d *daemon) currentProgramState(ctx context.Context, pane store.Pane) (stri
 		}
 	}
 	if newest == nil || newest.Owner == nil || newest.Owner.PID != pane.PID || newest.Owner.Name != pane.ProcessName {
-		return "", nil
+		return "", nil, nil
 	}
-	return newest.State, nil
+	return newest.State, statuses, nil
 }
 
 func recoveryStateAllowsInput(state string) bool {
@@ -693,13 +694,14 @@ func recoveryStateAllowsInput(state string) bool {
 
 // errorRecoveryStillSafe also checks signals the registry has received since
 // the Rex status report, such as a newer agent_start hook or prompt line.
-func (d *daemon) errorRecoveryStillSafe(ctx context.Context, pane store.Pane) bool {
-	state, err := d.currentProgramState(ctx, pane)
+// It returns the status records that it approved.
+func (d *daemon) errorRecoveryStillSafe(ctx context.Context, pane store.Pane) ([]rex.StatusRecord, bool) {
+	state, status, err := d.currentProgramState(ctx, pane)
 	if err != nil || !recoveryStateAllowsInput(state) {
-		return false
+		return nil, false
 	}
 	ready, reason, err := d.reg.Ready(ctx, pane.ID, d.now())
-	return err == nil && (ready || reason == registry.ReasonError)
+	return status, err == nil && (ready || reason == registry.ReasonError)
 }
 
 // safeNow re-checks, right before a key goes out, that typing is not paused
@@ -756,6 +758,18 @@ func (d *daemon) deliveryCheck(ctx context.Context, threadID, updateID int64, pa
 	case !front:
 		return errGoneBefore
 	}
+	if err := d.bindingStillCurrent(ctx, threadID, pane); err != nil {
+		return err
+	}
+	if updateID != 0 {
+		return d.rowStillTyping(ctx, updateID)
+	}
+	return nil
+}
+
+// bindingStillCurrent re-reads the thread and pane binding from the store
+// only, without a Rex call.
+func (d *daemon) bindingStillCurrent(ctx context.Context, threadID int64, pane store.Pane) error {
 	th, err := d.st.Thread(ctx, threadID)
 	if err != nil {
 		return errRetryBefore
@@ -769,14 +783,46 @@ func (d *daemon) deliveryCheck(ctx context.Context, threadID, updateID int64, pa
 		current.Session != pane.Session || current.Block != pane.Block || current.PID != pane.PID || current.ProcessName != pane.ProcessName {
 		return errTargetBefore
 	}
-	if updateID != 0 {
-		in, ok, err := d.st.InboundByID(ctx, updateID)
-		if err != nil {
-			return errRetryBefore
-		}
-		if !ok || in.State != store.InboundTyping {
-			return errRevokedBefore
-		}
+	return nil
+}
+
+// recheckLocalAfterStatus re-reads everything deliveryCheck checks that
+// can be re-read without a Rex call -- pause, thread/pane binding, and
+// the inbound row -- so it can run after the error-recovery status check
+// without making that check older. The foreground-process check cannot
+// run here: it needs the Rex Process RPC, which is what would age the
+// status.
+func (d *daemon) recheckLocalAfterStatus(ctx context.Context, threadID, updateID int64, pane store.Pane) error {
+	if ctx.Err() != nil {
+		return errTargetBefore
+	}
+	if err := d.bindingStillCurrent(ctx, threadID, pane); err != nil {
+		return err
+	}
+	if err := d.rowStillTyping(ctx, updateID); err != nil {
+		return err
+	}
+	// Pause and cancellation are atomics, so they are re-read last, as
+	// close to the paste or Enter as a local check can get: a /pause or
+	// cancel landing during the store reads above is still seen.
+	if ctx.Err() != nil {
+		return errTargetBefore
+	}
+	if d.paused.Load() {
+		return errPausedBefore
+	}
+	return nil
+}
+
+// rowStillTyping re-reads only the inbound row, without a Rex call, so it
+// can run after the last status check without making that check older.
+func (d *daemon) rowStillTyping(ctx context.Context, updateID int64) error {
+	in, ok, err := d.st.InboundByID(ctx, updateID)
+	if err != nil {
+		return errRetryBefore
+	}
+	if !ok || in.State != store.InboundTyping {
+		return errRevokedBefore
 	}
 	return nil
 }
@@ -836,10 +882,25 @@ func (d *daemon) typeInto(ctx context.Context, threadID, updateID int64, pane st
 			return err
 		}
 	}
-	if errorRecovery && !d.errorRecoveryStillSafe(ctx, pane) {
-		return errRetryBefore
+	paste := func() error { return d.rx.Paste(ctx, pane.Session, pane.Block, text) }
+	if errorRecovery {
+		status, safe := d.errorRecoveryStillSafe(ctx, pane)
+		if !safe {
+			return errRetryBefore
+		}
+		// The status RPC above may have been in flight when unpair
+		// refused the row, typing was paused, or the binding changed;
+		// re-read those locally after it, before the paste.
+		if err := d.recheckLocalAfterStatus(ctx, threadID, updateID, pane); err != nil {
+			return err
+		}
+		// The agent can go on by itself while the rex command starts. Rex
+		// compares the status once more right before the input.
+		paste = func() error { return d.rx.PasteIfStatus(ctx, pane.Session, pane.Block, text, status) }
 	}
-	if err := d.rx.Paste(ctx, pane.Session, pane.Block, text); err != nil {
+	if err := paste(); errors.Is(err, rex.ErrNotSent) {
+		return errRetryBefore
+	} else if err != nil {
 		return errPaste
 	}
 	if delay > 0 && !sleepCtx(ctx, delay) {
@@ -865,10 +926,23 @@ func (d *daemon) typeInto(ctx context.Context, threadID, updateID int64, pane st
 			return errStoppedAfter
 		}
 	}
-	if errorRecovery && !d.errorRecoveryStillSafe(ctx, pane) {
-		return errStoppedAfter
+	press := func() error { return d.rx.SendKeys(ctx, pane.Session, pane.Block, submit) }
+	if errorRecovery {
+		status, safe := d.errorRecoveryStillSafe(ctx, pane)
+		if !safe {
+			return errStoppedAfter
+		}
+		if err := d.recheckLocalAfterStatus(ctx, threadID, updateID, pane); err != nil {
+			if errors.Is(err, errRevokedBefore) {
+				return errRevokedAfter
+			}
+			return errStoppedAfter
+		}
+		press = func() error { return d.rx.SendKeyIfStatus(ctx, pane.Session, pane.Block, submit, status) }
 	}
-	if err := d.rx.SendKeys(ctx, pane.Session, pane.Block, submit); err != nil {
+	if err := press(); errors.Is(err, rex.ErrNotSent) {
+		return errStoppedAfter
+	} else if err != nil {
 		return errSubmit
 	}
 	if err := d.reg.MarkTyped(ctx, pane.ID, d.now()); err != nil {

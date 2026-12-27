@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -67,6 +68,17 @@ func main() {
 		stdin, _ = io.ReadAll(os.Stdin)
 	}
 	logCall(dir, call{Args: args, Stdin: string(stdin)})
+	bound := len(stripped) > 0 && stripped[0] == "do"
+	if bound {
+		// Input that is bound to a program status: answer like the script in
+		// package rex, and go on as the plain input call when it matches.
+		if args, stdin = statusBoundInput(sc, stripped, stdin); args == nil {
+			fmt.Fprint(os.Stdout, `{"sent":false}`)
+			return
+		}
+		stripped = args
+		logCall(dir, call{Args: args, Stdin: string(stdin)})
+	}
 
 	if isEvents {
 		runEvents(dir, sc)
@@ -90,13 +102,7 @@ func main() {
 		}
 	}
 
-	best := -1
-	bestLen := -1
-	for i, r := range sc.Rules {
-		if hasPrefix(stripped, r.Args) && len(r.Args) >= bestLen {
-			best, bestLen = i, len(r.Args)
-		}
-	}
+	best := bestRule(sc, stripped)
 	if best < 0 {
 		fmt.Fprintf(os.Stderr, "fakerex: no scenario rule for %q\n", strings.Join(stripped, " "))
 		os.Exit(97)
@@ -109,6 +115,9 @@ func main() {
 		waitForRelease(r.HoldFile)
 	}
 	out := r.Stdout
+	if bound {
+		out = `{"sent":true}`
+	}
 	if _, err := os.Stat(filepath.Join(dir, "follow-windows")); err == nil && r.Exit == 0 && len(stripped) >= 2 && stripped[0] == "window" {
 		switch {
 		case stripped[1] == "rename" && len(stripped) == 6: // window rename -s SESSION WINDOW LABEL
@@ -131,6 +140,52 @@ func main() {
 		fmt.Fprint(os.Stderr, string(stdin))
 	}
 	os.Exit(r.Exit)
+}
+
+// bestRule returns the index of the longest matching rule, or -1.
+func bestRule(sc scenario, args []string) int {
+	best, bestLen := -1, -1
+	for i, r := range sc.Rules {
+		if hasPrefix(args, r.Args) && len(r.Args) >= bestLen {
+			best, bestLen = i, len(r.Args)
+		}
+	}
+	return best
+}
+
+// statusBoundInput returns the plain call that sends the input, or nil when
+// the scripted program status is not the one in the arguments.
+func statusBoundInput(sc scenario, do []string, stdin []byte) ([]string, []byte) {
+	type record struct {
+		ID        string `json:"id"`
+		State     string `json:"state"`
+		UpdatedAt string `json:"updated_at"`
+	}
+	var in struct {
+		Session string   `json:"session"`
+		Block   string   `json:"block"`
+		Status  []record `json:"status"`
+		Events  []struct {
+			Type    string            `json:"type"`
+			Payload map[string]string `json:"payload"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(stdin, &in); err != nil || len(in.Events) == 0 || len(do) < 3 || do[2] != in.Session {
+		fmt.Fprintf(os.Stderr, "fakerex: unexpected script call %q\n", do)
+		os.Exit(97)
+	}
+	var now struct {
+		Records []record `json:"records"`
+	}
+	i := bestRule(sc, []string{"block", "call", "-s", in.Session, "-b", in.Block, "program_status"})
+	if i < 0 || json.Unmarshal([]byte(sc.Rules[i].Stdout), &now) != nil || !slices.Equal(now.Records, in.Status) {
+		return nil, nil
+	}
+	if in.Events[0].Type == "key" {
+		return []string{"send-key", "-s", in.Session, "-b", in.Block, in.Events[0].Payload["key"]}, nil
+	}
+	body, _ := json.Marshal(map[string]any{"block_id": in.Block, "event": in.Events[0]})
+	return []string{"api", "call", "-s", in.Session, "block.event", "-"}, body
 }
 
 func currentScreen(dir string, m *screenMachine) string {

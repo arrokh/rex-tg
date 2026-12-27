@@ -400,6 +400,55 @@ func TestSendKeys(t *testing.T) {
 	}
 }
 
+func TestInputIfStatus(t *testing.T) {
+	c, f := newClient(t)
+	ctx := context.Background()
+	status := func(state, at string) {
+		f.On([]string{"block", "call", "-s", "session:a", "-b", "block:1", "program_status"},
+			fmt.Sprintf(`{"records":[{"state":%q,"updated_at":%q}]}`, state, at), 0)
+	}
+	f.On([]string{"api", "call"}, `{}`, 0)
+	f.On([]string{"send-key"}, "", 0)
+	// The trailing zero is lost in a time.Time. The exact text is compared.
+	status("error", "2026-11-10T22:50:23.039010+07:00")
+	seen, err := c.ProgramStatus(ctx, "session:a", "block:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const text = "secret \"quoted\"\nline two"
+	if err := c.PasteIfStatus(ctx, "session:a", "block:1", text, seen); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SendKeyIfStatus(ctx, "session:a", "block:1", "enter", seen); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range f.Calls() {
+		if strings.Contains(strings.Join(call.Args, " "), "secret") {
+			t.Fatalf("text leaked into argv: %q", call.Args)
+		}
+	}
+	for _, next := range [][2]string{{"working", "2026-11-10T22:50:24+07:00"}, {"error", "2026-11-10T22:50:25+07:00"}} {
+		status(next[0], next[1])
+		if err := c.PasteIfStatus(ctx, "session:a", "block:1", text, seen); !errors.Is(err, rex.ErrNotSent) {
+			t.Fatalf("paste after %v = %v, want ErrNotSent", next, err)
+		}
+		if err := c.SendKeyIfStatus(ctx, "session:a", "block:1", "enter", seen); !errors.Is(err, rex.ErrNotSent) {
+			t.Fatalf("key after %v = %v, want ErrNotSent", next, err)
+		}
+	}
+	if err := c.PasteIfStatus(ctx, "session:a", "block:1", text, nil); !errors.Is(err, rex.ErrNotSent) {
+		t.Fatalf("paste without a status = %v, want ErrNotSent", err)
+	}
+
+	// A failure while sending is not "nothing was sent", and hides the text.
+	status("error", "2026-11-10T22:50:23.039010+07:00")
+	f.OnEchoStdin([]string{"api", "call"}, 1)
+	err = c.PasteIfStatus(ctx, "session:a", "block:1", text, seen)
+	if err == nil || errors.Is(err, rex.ErrNotSent) || strings.Contains(err.Error(), "line two") {
+		t.Fatalf("failed paste = %v", err)
+	}
+}
+
 func TestWithServer(t *testing.T) {
 	c, f := newClient(t, rex.WithServer("unix:///tmp/test.sock"))
 	f.On([]string{"ls"}, `{"sessions":[]}`, 0)
