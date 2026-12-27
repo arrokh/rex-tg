@@ -293,6 +293,8 @@ type statusRex struct {
 	*targetRex
 	onStatus func()
 	calls    int
+	// pasteErr and keyErr are the answers of Rex at the input.
+	pasteErr, keyErr error
 	// fireOn is the ProgramStatus call (1-based) that runs onStatus;
 	// 0 means the first.
 	fireOn int
@@ -307,6 +309,58 @@ func (r *statusRex) ProgramStatus(context.Context, string, string) ([]rex.Status
 	}
 	return []rex.StatusRecord{{State: "error", UpdatedAt: time.Now(),
 		Owner: &rex.ProcOwner{PID: r.pane.PID, Name: r.pane.ProcessName}}}, nil
+}
+
+func (r *statusRex) PasteIfStatus(ctx context.Context, session, block, text string, status []rex.StatusRecord) error {
+	if r.pasteErr != nil {
+		return r.pasteErr
+	}
+	if len(status) != 1 || status[0].State != "error" {
+		return errors.New("the paste is not bound to the approved status")
+	}
+	return r.targetRex.Paste(ctx, session, block, text)
+}
+
+func (r *statusRex) SendKeyIfStatus(ctx context.Context, session, block, key string, status []rex.StatusRecord) error {
+	if r.keyErr != nil {
+		return r.keyErr
+	}
+	if len(status) != 1 || status[0].State != "error" {
+		return errors.New("the key is not bound to the approved status")
+	}
+	return r.targetRex.SendKeys(ctx, session, block, key)
+}
+
+// The agent can go on by itself between the last status check and the
+// input. A refusal by Rex then means that nothing was sent; any other
+// failure leaves the outcome unknown, so the text is never pasted again.
+func TestStatusChangeAtTheInputStopsRecovery(t *testing.T) {
+	broken := errors.New("connection lost")
+	for _, tc := range []struct {
+		name             string
+		pasteErr, keyErr error
+		want             error
+		pastes           int
+	}{
+		{"changed before the paste", rex.ErrNotSent, nil, errRetryBefore, 0},
+		{"changed before Enter", nil, rex.ErrNotSent, errStoppedAfter, 1},
+		{"paste outcome unknown", broken, nil, errPaste, 0},
+		{"Enter outcome unknown", nil, broken, errSubmit, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, r := round4Fixture(t)
+			if err := f.d.st.SetPaneState(f.d.ctx, f.pane.ID, "error", "", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			f.d.rx = &statusRex{targetRex: r, pasteErr: tc.pasteErr, keyErr: tc.keyErr}
+			if err := f.d.typeInto(f.d.ctx, f.th.ID, 200, f.pane, "do the thing", 0, "enter", false, false, true, true); !errors.Is(err, tc.want) {
+				t.Fatalf("typeInto = %v, want %v", err, tc.want)
+			}
+			if r.pastes != tc.pastes || r.keys != 0 {
+				t.Fatalf("pastes %d, keys %d; want %d, 0", r.pastes, r.keys, tc.pastes)
+			}
+		})
+	}
 }
 
 // Unpair landing while the error-recovery status RPC is in flight must
@@ -375,14 +429,14 @@ func (r *orderRex) Capture(ctx context.Context, session, block string) (string, 
 	return r.targetRex.Capture(ctx, session, block)
 }
 
-func (r *orderRex) Paste(ctx context.Context, session, block, text string) error {
+func (r *orderRex) PasteIfStatus(ctx context.Context, session, block, text string, status []rex.StatusRecord) error {
 	r.order = append(r.order, "paste")
-	return r.targetRex.Paste(ctx, session, block, text)
+	return r.statusRex.PasteIfStatus(ctx, session, block, text, status)
 }
 
-func (r *orderRex) SendKeys(ctx context.Context, session, block string, keys ...string) error {
+func (r *orderRex) SendKeyIfStatus(ctx context.Context, session, block, key string, status []rex.StatusRecord) error {
 	r.order = append(r.order, "keys")
-	return r.targetRex.SendKeys(ctx, session, block, keys...)
+	return r.statusRex.SendKeyIfStatus(ctx, session, block, key, status)
 }
 
 // The recheck after the error-recovery status check must be local only:
