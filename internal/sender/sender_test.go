@@ -1558,6 +1558,11 @@ func TestCheckWaitsForAPollAfterItsNote(t *testing.T) {
 	e := newEnv(t, sender.Options{PolledSince: func(note time.Time) bool {
 		ready := clk.Now().Sub(note) >= 2*(60+10)*time.Second
 		polled.Store(ready)
+		if !ready {
+			// Ten seconds a try, not the real half second: with the race
+			// detector, 280 tries take almost as long as waitFor waits.
+			_ = clk.Sleep(ctx, 9500*time.Millisecond)
+		}
 		return ready
 	}})
 	clk = e.clk
