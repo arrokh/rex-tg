@@ -227,8 +227,10 @@ func TestRenameCommandNamesTheTopicAndItsTab(t *testing.T) {
 		return len(r) > 0 && r[len(r)-1] == "explore lovina"
 	})
 	e.waitText(thread, "Renamed the topic, its Rex pane, and its tab to explore lovina")
-	if len(e.pastes()) != 0 {
-		t.Errorf("/rename was typed into the pane: %q", e.pastes())
+	// The agent's own session gets the name too, with its own command.
+	e.waitFor("the session name typed", func() bool { return len(e.pastes()) > 0 })
+	if got := e.pastes(); !slices.Equal(got, []string{"/name explore lovina"}) {
+		t.Errorf("typed %q", got)
 	}
 	// The pane is named in Rex. The tab is in the session of /new: only
 	// syncTab renames it (once, to the name that was kept).
