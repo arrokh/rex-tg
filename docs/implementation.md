@@ -152,6 +152,8 @@ func (c *Client) ProgramStatus(ctx, session, block string) ([]StatusRecord, erro
 func (c *Client) Capture(ctx, session, block string) (string, error) // --trim
 func (c *Client) Paste(ctx, session, block, text string) error       // block.event paste, JSON on stdin
 func (c *Client) SendKeys(ctx, session, block string, keys ...string) error
+func (c *Client) PasteIfStatus(ctx, session, block, text string, status []StatusRecord) error  // `rex do -e SCRIPT --args -`, arguments on stdin
+func (c *Client) SendKeyIfStatus(ctx, session, block, key string, status []StatusRecord) error // one key without modifiers
 func (c *Client) NewSession(ctx, label string, tab Tab) (Started, error)   // `rex new --cwd=… --window=… --interactive --json LABEL -- CMD…`
 func (c *Client) NewWindow(ctx, session string, tab Tab) (Started, error)  // `rex window new --session=… --cwd=… --interactive --focus=false --json TAB -- CMD…`
 func (c *Client) RenameWindow(ctx, session, window, label string) error   // `rex window rename -s SESSION WINDOW LABEL`
@@ -161,6 +163,7 @@ func (c *Client) Events(ctx) (<-chan Event, <-chan error)           // `rex even
 
 - `Process`: `Foreground ProcInfo`, `Ancestors []ProcInfo`, `Child *ProcInfo`, `LastExit *Exit`; `ProcInfo{PID int, Name, Path, InvokedPath, Argv0, CWD string}`; `Exit{Code int, Error string}` from `{"exit_code":127,"error":"exit status 127"}`, set while a pane stays open after its program ended.
 - `Tab{Label, CWD string; Command []string}` and `Started{SessionID, WindowID, BlockID string}`. `NewSession` and `NewWindow` refuse a name that starts with `-` (rex would read it as an option), a relative folder, and an empty command, before running rex. They are never retried: after a failure the tab may exist anyway. `RenameWindow` and `RenameBlock` refuse a tab, a pane, or a name that starts with `-`, and an empty session.
+- `PasteIfStatus` and `SendKeyIfStatus` take the records that `ProgramStatus` returned. One script reads the status again and sends the input only if no record changed. `ErrNotSent` means that nothing was sent. After any other error the input may have arrived, so it is never sent again. The fake `rex` records an accepted call also as the plain `api call` or `send-key`.
 - `StatusRecord{ID, State, Kind, App, EffectiveApp, Title, Msg string; UpdatedAt time.Time; Owner *ProcOwner}`.
 - `Event{Type EventType; SessionID, BlockID string; Status *StatusRecord; Received time.Time; Raw json.RawMessage}` with types `SessionCreated`, `SessionRemoved`, `BlockCreated`, `BlockClosed`, `ProgramStatusChanged`, `ProcessChanged`, `PwdChanged`, `TitleChanged`, `OtherEvent`. `progress_report` and client join/leave events are dropped.
 - `Events` reads without waiting for a slow consumer. When the stream ends, it closes the event channel and reports any pending drop count before the exit error. Drain the error channel or cancel the context. After cancellation, neither final report is guaranteed.

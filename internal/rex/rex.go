@@ -160,6 +160,8 @@ type StatusRecord struct {
 	Msg          string     `json:"msg"`
 	UpdatedAt    time.Time  `json:"updated_at"`
 	Owner        *ProcOwner `json:"owner"`
+
+	stamp string // updated_at as ProgramStatus read it, for inputIfStatus
 }
 
 // Error is returned when the rex CLI fails.
@@ -412,11 +414,23 @@ func (c *Client) Title(ctx context.Context, session, block string) (string, erro
 
 // ProgramStatus calls the block method `program_status`.
 func (c *Client) ProgramStatus(ctx context.Context, session, block string) ([]StatusRecord, error) {
+	out, err := c.run(ctx, "block call program_status", nil, "block", "call", "-s", session, "-b", block, "program_status")
+	if err != nil {
+		return nil, err
+	}
 	var r struct {
 		Records []StatusRecord `json:"records"`
 	}
-	if err := c.runJSON(ctx, "block call program_status", &r, "block", "call", "-s", session, "-b", block, "program_status"); err != nil {
-		return nil, err
+	var raw struct {
+		Records []struct {
+			UpdatedAt string `json:"updated_at"`
+		} `json:"records"`
+	}
+	if err := errors.Join(json.Unmarshal(out, &r), json.Unmarshal(out, &raw)); err != nil {
+		return nil, &Error{Command: "block call program_status", Err: fmt.Errorf("parse output: %w", err)}
+	}
+	for i := range r.Records {
+		r.Records[i].stamp = raw.Records[i].UpdatedAt
 	}
 	return r.Records, nil
 }
@@ -449,15 +463,102 @@ func (c *Client) Paste(ctx context.Context, session, block, text string) error {
 	if err != nil {
 		return fmt.Errorf("rex api call block.event: %w", err)
 	}
-	secrets := []string{text}
-	if len(text) > 0 {
-		if q, jerr := json.Marshal(text); jerr == nil {
-			secrets = append([]string{string(q[1 : len(q)-1])}, secrets...)
-		}
-		secrets = append([]string{string(body)}, secrets...)
-	}
-	_, err = c.runScrub(ctx, "api call block.event", body, secrets, "api", "call", "-s", session, "block.event", "-")
+	_, err = c.runScrub(ctx, "api call block.event", body, textSecrets(text, body), "api", "call", "-s", session, "block.event", "-")
 	return err
+}
+
+// textSecrets lists the forms in which an error could repeat a pasted text.
+func textSecrets(text string, body []byte) []string {
+	if text == "" {
+		return nil
+	}
+	secrets := []string{string(body)}
+	if q, err := json.Marshal(text); err == nil {
+		secrets = append(secrets, string(q[1:len(q)-1]))
+	}
+	return append(secrets, text)
+}
+
+// ErrNotSent means that PasteIfStatus or SendKeyIfStatus sent nothing: the
+// program status is not the given one any more, or it could not be read.
+// After any other error, the input may have reached the pane.
+var ErrNotSent = errors.New("the program status changed; nothing was sent")
+
+// inputIfStatus reads the status and sends the events over one connection.
+// Two rex commands would leave the start of a process between the two.
+// Its arguments come through stdin: they can hold the user's text.
+const inputIfStatus = `local a = rex.args
+local now = rex.call("block.method", {session_id = a.session, block_id = a.block, method = "program_status"})
+if now == nil or #now.records ~= #a.status then return {sent = false} end
+for _, r in ipairs(now.records) do
+  local same = false
+  for _, s in ipairs(a.status) do
+    same = same or ((r.id or "") == s.id and r.state == s.state and r.updated_at == s.updated_at)
+  end
+  if not same then return {sent = false} end
+end
+for _, event in ipairs(a.events) do
+  local ok, err = rex.call("block.event", {session_id = a.session, block_id = a.block, event = event})
+  if ok == nil then error(err, 0) end
+end
+return {sent = true}`
+
+type inputEvent struct {
+	Type    string            `json:"type"`
+	Payload map[string]string `json:"payload"`
+}
+
+// PasteIfStatus is Paste, but only while the program status of the block is
+// still the one that ProgramStatus returned.
+func (c *Client) PasteIfStatus(ctx context.Context, session, block, text string, status []StatusRecord) error {
+	return c.sendIfStatus(ctx, session, block, text, status, inputEvent{"paste", map[string]string{"text": text}})
+}
+
+// SendKeyIfStatus presses one key without modifiers, such as "enter", under
+// the same condition as PasteIfStatus.
+func (c *Client) SendKeyIfStatus(ctx context.Context, session, block, key string, status []StatusRecord) error {
+	return c.sendIfStatus(ctx, session, block, "", status,
+		inputEvent{"key", map[string]string{"action": "press", "key": key}},
+		inputEvent{"key", map[string]string{"action": "release", "key": key}})
+}
+
+func (c *Client) sendIfStatus(ctx context.Context, session, block, text string, status []StatusRecord, events ...inputEvent) error {
+	if len(status) == 0 {
+		return ErrNotSent
+	}
+	type seen struct {
+		ID        string `json:"id"`
+		State     string `json:"state"`
+		UpdatedAt string `json:"updated_at"`
+	}
+	args := struct {
+		Session string       `json:"session"`
+		Block   string       `json:"block"`
+		Status  []seen       `json:"status"`
+		Events  []inputEvent `json:"events"`
+	}{Session: session, Block: block, Events: events}
+	for _, r := range status {
+		args.Status = append(args.Status, seen{r.ID, r.State, r.stamp})
+	}
+	const name = "do input-if-status"
+	body, err := json.Marshal(args)
+	if err != nil {
+		return fmt.Errorf("rex %s: %w", name, err)
+	}
+	out, err := c.runScrub(ctx, name, body, textSecrets(text, body), "do", "-s", session, "-e", inputIfStatus, "--args", "-")
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Sent *bool `json:"sent"`
+	}
+	if err := json.Unmarshal(out, &result); err != nil || result.Sent == nil {
+		return &Error{Command: name, Err: errors.New("the answer does not say whether the input was sent")}
+	}
+	if !*result.Sent {
+		return ErrNotSent
+	}
+	return nil
 }
 
 // Tab is what NewSession and NewWindow start: a tab with one pane that runs
