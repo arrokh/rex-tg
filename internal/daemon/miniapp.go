@@ -160,7 +160,7 @@ func (d *daemon) serveMiniApp(ctx context.Context) {
 		WithTailnetOnly(d.cfg.MiniApp.TailnetOnly).
 		WithLogins(d.logins)
 	if d.dashboard != nil {
-		app.SetDashboard(d.dashboardReport)
+		app.SetDashboard(d.dashboardReport).SetDashboardAnalysis(d.dashboard.Analyze)
 	}
 	srv := &http.Server{Handler: app.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,

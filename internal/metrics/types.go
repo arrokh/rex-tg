@@ -83,7 +83,15 @@ type Counts struct {
 	LastOutage        int64                      `json:"last_outage"`
 	LastRecovery      int64                      `json:"last_recovery"`
 	CooldownUntil     int64                      `json:"cooldown_until"`
+	// Uncovered repeats the counts of buckets without coverage, so that a
+	// daily rate can leave them out.
+	Uncovered TrafficCounts `json:"uncovered,omitzero"`
+	// HistogramSchema is 0 for the current bucket edges. A build that changes
+	// the edges must use another positive number.
+	HistogramSchema int `json:"histogram_schema,omitempty"`
 }
+
+const mixedHistograms = -1
 
 type IncidentEvent struct {
 	AtMS, SinceMS, UntilMS  int64
