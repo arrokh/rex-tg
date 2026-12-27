@@ -68,11 +68,11 @@ var ErrStaleAnnotateBinding = errors.New("miniapp: stale Annotate binding")
 
 // AnswerItem is one answer of the agent on the Annotate page.
 type AnswerItem struct {
-	ID           int64 // its outbox id
+	ID           int64 // its place in the transcript, or its outbox id; larger is newer
 	At           time.Time
 	Markdown     string // the answer as Markdown, or as plain text when Plain
 	Plain        bool
-	Bookmarkable bool // a sent answer part exists in the owner's chat
+	Bookmarkable bool // the owner can save it
 	Bookmarked   bool
 }
 
@@ -80,8 +80,8 @@ type AnswerItem struct {
 type Annotations interface {
 	// Answers returns the agent's answers of one session (conv) in a
 	// topic, newest first: n of them older than the answer before (0: the
-	// newest), and whether there are older ones. Other sessions' answers
-	// never show.
+	// newest), and whether there are older ones. Answers that never went to
+	// Telegram show too. Other sessions' answers never show.
 	Answers(ctx context.Context, thread, conv, before int64, n int) (items []AnswerItem, more bool, err error)
 	// BookmarkAnswer saves the full snapshot of an answer from this topic and
 	// session. An unavailable or out-of-scope answer returns Saved=false.

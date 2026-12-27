@@ -192,6 +192,8 @@ const usageText = `rex-tg mirrors coding agents in Rex panes into Telegram topic
 Usage: rex-tg <command> [flags]
 
 Commands:
+  attach [--config F]     link this pane's agent session to a Telegram topic,
+                          or tell which topic it has
   open                    open the local Board in the default browser
   dashboard               open the local dashboard in the default browser
   login [--token-stdin]   store the bot token in the Keychain, check it, and pair
@@ -223,6 +225,8 @@ func run(ctx context.Context, args []string, env Env) int {
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
+	case "attach":
+		return attachCmd(ctx, rest, env)
 	case "open":
 		return openCmd(ctx, rest, env)
 	case "dashboard":

@@ -161,8 +161,9 @@ func (s *Store) DeleteBookmark(ctx context.Context, chatID, id int64) error {
 }
 
 // BookmarkExists reports whether this chat saved the exact Telegram message.
+// A negative messageID stands for an answer without a Telegram message.
 func (s *Store) BookmarkExists(ctx context.Context, chatID, messageID int64) (bool, error) {
-	if chatID <= 0 || messageID <= 0 {
+	if chatID <= 0 || messageID == 0 {
 		return false, errors.New("store: invalid bookmark message identity")
 	}
 	var exists bool

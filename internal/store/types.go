@@ -249,7 +249,7 @@ const (
 type Bookmark struct {
 	ID              int64
 	ChatID          int64
-	MessageID       int64
+	MessageID       int64 // negative: a saved answer without a Telegram message
 	MessageThreadID int64 // 0 is the main chat
 	SourceTopicName string
 	MessageDate     time.Time

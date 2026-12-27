@@ -380,7 +380,26 @@
     Array.prototype.find.call(annotateDoc.querySelectorAll(".drawer-sheet button"), function (button) {
       return button.textContent.trim() === "Cancel";
     }).click();
-    await waitFor(function () { return !noteDrawer.open; }, "closing Add a note");
+    await waitFor(function () { return !noteDrawer.open && !noteDrawer.isConnected; }, "closing Add a note");
+    var points = annotateDoc.querySelectorAll(".ans li[data-bk]");
+    var barButton = function (text) {
+      return Array.prototype.find.call(annotateDoc.querySelectorAll(".abar button"), function (button) { return button.textContent.trim() === text; });
+    };
+    var openDrawer = function () { return annotateDoc.querySelector(".drawer-sheet[data-open]"); };
+    report(points.length === 3, "each point of a list is its own note target");
+    points[0].click();
+    var pickMore = await waitFor(function () { return openDrawer() && openDrawer().querySelector(".pick-more"); }, "Select more lines in the note drawer");
+    pickMore.click();
+    await waitFor(function () { return !openDrawer() && points[0].classList.contains("picked"); }, "picking lines");
+    points[2].click();
+    report(annotateDoc.querySelectorAll(".ans .picked").length === 2 && annotateDoc.querySelector(".acount").textContent === "2 lines" && !openDrawer(),
+      "a tap adds a line while the reader picks lines");
+    barButton("Add note").click();
+    await waitFor(openDrawer, "the note drawer for the picked lines");
+    report(openDrawer().querySelector(".aquote").textContent === "Synthetic point one\nSynthetic point three",
+      "one note quotes every picked line on its own line");
+    Array.prototype.find.call(openDrawer().querySelectorAll("button"), function (button) { return button.textContent.trim() === "Cancel"; }).click();
+    await waitFor(function () { return !openDrawer() && !annotateDoc.querySelector(".ans .picked"); }, "closing the note on several lines");
     var annotateConfirmations = [];
     var annotateAgent = annotateDoc.defaultView.rexTgCreateUIAgent({
       allow: function (step) {

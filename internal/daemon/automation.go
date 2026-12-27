@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -181,7 +180,7 @@ func (d *daemon) piExecutable() string {
 	}
 	name := launch[0]
 	if filepath.IsAbs(name) {
-		if piExecutableFile(name) {
+		if executableFile(name) {
 			return name
 		}
 		return ""
@@ -198,14 +197,9 @@ func (d *daemon) piExecutable() string {
 		"/opt/homebrew/bin/pi",
 		"/usr/local/bin/pi",
 	} {
-		if piExecutableFile(candidate) {
+		if executableFile(candidate) {
 			return candidate
 		}
 	}
 	return ""
-}
-
-func piExecutableFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
 }

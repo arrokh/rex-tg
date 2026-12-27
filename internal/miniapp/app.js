@@ -4585,6 +4585,7 @@
       closing = true;
       quietClose = quiet === true;
       drawer.open = false;
+      finish(); // openchange does not fire for a change made by code
     }
     drawer.addEventListener("openchange", function (event) { if (!event.detail.value) { finish(); } });
     document.addEventListener("keydown", onKey);
@@ -4656,6 +4657,8 @@
       var cps = Array.from ? Array.from(q) : q.split("");
       return cps.length > 500 ? cps.slice(0, 500).join("") + "…" : q;
     }
+    // A note on several lines keeps them apart, and cuts each one alone.
+    function cutLines(n) { return n.parts ? n.parts.map(cut).join("\n") : cut(n.quote); }
     // scrub turns a half of a surrogate pair into U+FFFD, so the text can be encoded.
     function scrub(t) {
       var out = "";
@@ -4677,7 +4680,7 @@
           cur = n.item;
           parts.push(n.at ? "Notes on your answer from " + n.at + ":" : "Notes on your answer:");
         }
-        parts.push(cut(n.quote).split("\n").map(function (l) { return "> " + l; }).join("\n"));
+        parts.push(cutLines(n).split("\n").map(function (l) { return "> " + l; }).join("\n"));
         parts.push(n.note.trim());
       });
       return scrub(parts.join("\n\n"));
@@ -4720,8 +4723,11 @@
     review.appendChild(reviewKeys);
     bar.appendChild(count);
     bar.appendChild(navHint);
-    bar.appendChild(navHint);
     bar.appendChild(review);
+    var pickCancel = button("Cancel", "btn"), pickNote = button("Add note", "btn primary");
+    pickCancel.hidden = pickNote.hidden = true;
+    bar.appendChild(pickCancel);
+    bar.appendChild(pickNote);
     document.body.appendChild(bar);
     var pill = button("✍️ Note on selection", "selpill");
     pill.hidden = true;
@@ -4748,8 +4754,18 @@
       }
     }
     var oldest = 0, more = true, loading = false, failed = "", firstLoad = true, titleChecked = false;
+    var picked = null, pickBody = null, pickLast = null;
 
     function syncBar() {
+      var picking = !!picked;
+      bar.classList.toggle("picking", picking);
+      navHint.hidden = review.hidden = picking;
+      pickCancel.hidden = pickNote.hidden = !picking;
+      if (picking) {
+        pickNote.disabled = !picked.length;
+        count.textContent = picked.length + (picked.length === 1 ? " line" : " lines");
+        return;
+      }
       var n = notes.length;
       count.textContent = n + (n === 1 ? " note" : " notes");
       review.disabled = false;
@@ -4764,15 +4780,19 @@
         blocks[k].forEach(function (b) {
           b.classList.remove("noted", "noted-yes", "noted-no", "noted-comment");
           var host = badgeHost(b);
-          var old = host.querySelector(".nbadge");
-          if (old && old.parentNode === host) { host.removeChild(old); }
+          Array.prototype.slice.call(host.children).forEach(function (c) {
+            if (c.classList.contains("nbadge")) { host.removeChild(c); }
+          });
         });
       });
       sorted().forEach(function (n, i) {
-        (blocks[n.id] || []).forEach(function (b) {
-          var kind = noteKind(n);
-          b.classList.add("noted", "noted-" + kind);
-          badgeHost(b).appendChild(el("span", "nbadge " + kind, String(i + 1)));
+        (n.ids || [n.id]).forEach(function (bid) {
+          (blocks[bid] || []).forEach(function (b) {
+            var kind = noteKind(n);
+            b.classList.remove("noted-yes", "noted-no", "noted-comment");
+            b.classList.add("noted", "noted-" + kind);
+            badgeHost(b).appendChild(el("span", "nbadge " + kind, String(i + 1)));
+          });
         });
       });
       syncBar();
@@ -4791,9 +4811,16 @@
     }
 
     // --- the note sheet ---
-    // o: { id, item, at, ord, quote }; again runs after the sheet closes.
-    function noteSheet(o, again) {
+    // o: { id, item, at, ord, quote }, and for a note on several lines ids and
+    // parts (their blocks and texts); again runs after the sheet closes.
+    function noteSheet(o, again, block) {
       var existing = find(o.id);
+      function noteWith(text) {
+        var n = { id: o.id, item: o.item, at: o.at, ord: o.ord, quote: o.quote, note: text, ts: existing ? existing.ts : Date.now() };
+        if (o.ids) { n.ids = o.ids; n.parts = o.parts; }
+        return n;
+      }
+      var pickAfter = false;
       var scrollRoot = document.scrollingElement || document.documentElement;
       var pagePosition = { x: window.pageXOffset || scrollRoot.scrollLeft || 0, y: window.pageYOffset || scrollRoot.scrollTop || 0 };
       function restorePagePosition() {
@@ -4820,6 +4847,11 @@
           q.setAttribute("aria-expanded", on ? "true" : "false");
         });
         box.appendChild(q);
+        if (block && !existing) {
+          var moreLines = button("Select more lines", "btn small pick-more");
+          moreLines.addEventListener("click", function () { pickAfter = true; close(); });
+          box.appendChild(moreLines);
+        }
         var ta = el("textarea", "atxt");
         var lab = uiField("Your note", ta, "alabel");
         ta.rows = 4;
@@ -4831,7 +4863,7 @@
         quick.setAttribute("aria-label", "Quick annotation choices");
         function fillComment(text) { ta.value = text; ok(); }
         function saveQuick(text) {
-          setNote({ id: o.id, item: o.item, at: o.at, ord: o.ord, quote: o.quote, note: text, ts: existing ? existing.ts : Date.now() });
+          setNote(noteWith(text));
           hap("success");
           close();
         }
@@ -4867,7 +4899,7 @@
         ta.addEventListener("input", ok);
         sv.addEventListener("click", function () {
           if (!ta.value.trim()) { return; }
-          setNote({ id: o.id, item: o.item, at: o.at, ord: o.ord, quote: o.quote, note: ta.value.trim(), ts: existing ? existing.ts : Date.now() });
+          setNote(noteWith(ta.value.trim()));
           hap("success");
           close();
         });
@@ -4886,6 +4918,7 @@
         setTimeout(function () { try { ta.focus(); } catch (e) { /* none */ } }, 30);
       }, function () {
         if (!again) { restorePagePosition(); focusInitialBlock(true); }
+        if (pickAfter) { startPicking(block); }
         if (again) { again(); }
       });
     }
@@ -4915,7 +4948,7 @@
             main.appendChild(t);
             main.addEventListener("click", function () {
               close(true);
-              noteSheet({ id: n.id, item: n.item, at: n.at, ord: n.ord, quote: n.quote }, reviewSheet);
+              noteSheet({ id: n.id, item: n.item, at: n.at, ord: n.ord, quote: n.quote, ids: n.ids, parts: n.parts }, reviewSheet);
             });
             var x = button("✕", "fx", "Delete note " + (i + 1));
             x.addEventListener("click", function () {
@@ -5108,7 +5141,7 @@
       review.setAttribute("aria-keyshortcuts", shortcutAPI.ariaKeyshortcuts("mod+shift+enter"));
     } else { review.setAttribute("aria-keyshortcuts", "Meta+Shift+Enter Control+Shift+Enter"); }
     review.addEventListener("click", reviewSheet);
-    function openReviewShortcut() { review.click(); }
+    function openReviewShortcut() { if (!picked) { review.click(); } }
     if (shortcutAPI && shortcutAPI.registerShortcut) {
       var stopReviewShortcut = shortcutAPI.registerShortcut("mod+shift+enter", openReviewShortcut, {
         allowInInput: false, description: "Review notes", when: function () { return !externalAnswerMode && !hasOpenSheet(); }
@@ -5121,7 +5154,7 @@
         var target = ev.target;
         if (target.closest && target.closest("input,textarea,select,[contenteditable]:not([contenteditable='false'])")) { return; }
         ev.preventDefault();
-        review.click();
+        openReviewShortcut();
       });
     }
 
@@ -5237,8 +5270,20 @@
         e._bk = { id: nid, item: it.id, at: it.at, ord: ord, quote: q };
         e._bkRegistry = blocks;
         (blocks[nid] = blocks[nid] || []).push(e);
+        detachOldNotes(nid, q);
         ord++;
       }
+    }
+
+    // An older version can have numbered the lines of an answer differently. A
+    // saved note whose quote is not this line's text stays in Review, but
+    // marks no line.
+    function detachOldNotes(nid, quote) {
+      notes.forEach(function (n) {
+        if (n.id === nid && n.quote !== quote) { n.id = nid + ":old"; }
+        var at = n.ids && n.parts ? n.ids.indexOf(nid) : -1;
+        if (at >= 0 && n.parts[at] !== quote) { n.ids = []; }
+      });
     }
 
     function blockOf(node, body) {
@@ -5283,8 +5328,70 @@
 
     function openBlock(e) {
       var b = e._bk;
-      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote });
+      if (!find(b.id)) {
+        // The line is part of a note on several lines: edit that note.
+        var many = notes.filter(function (n) { return n.ids && n.ids.indexOf(b.id) >= 0; })[0];
+        if (many) { noteSheet(many); return; }
+      }
+      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote }, null, e);
     }
+
+    // --- one note on several lines of an answer ---
+    // picked is null, or the picked blocks while the reader picks lines.
+    // Shift adds all lines from the last picked one.
+    function setPicked(e, on) {
+      var i = picked.indexOf(e);
+      if (on && i < 0) { picked.push(e); } else if (!on && i >= 0) { picked.splice(i, 1); }
+      e.classList.toggle("picked", on);
+    }
+    function startPicking(e) {
+      stopPicking();
+      picked = [];
+      pickBody = e.closest(".ans");
+      pickLast = e;
+      setPicked(e, true);
+      syncBar();
+      try { e.focus({ preventScroll: true }); } catch (err) { /* focus is unavailable */ }
+    }
+    function stopPicking() {
+      if (!picked) { return; }
+      picked.forEach(function (e) { e.classList.remove("picked"); });
+      picked = pickBody = pickLast = null;
+      syncBar();
+    }
+    function pick(e, range) {
+      if (e.closest(".ans") !== pickBody) {
+        toast({ ok: false, message: "Pick lines of the same answer." });
+        return;
+      }
+      if (range && pickLast) {
+        var all = Array.prototype.slice.call(pickBody.querySelectorAll("[data-bk]"));
+        var from = all.indexOf(pickLast), to = all.indexOf(e);
+        all.slice(Math.min(from, to), Math.max(from, to) + 1).forEach(function (b) { setPicked(b, true); });
+      } else {
+        setPicked(e, picked.indexOf(e) < 0);
+      }
+      pickLast = e;
+      hap("light");
+      syncBar();
+    }
+    function notePicked() {
+      if (!picked || !picked.length) { return; }
+      var bs = picked.map(function (e) { return e._bk; }).sort(function (a, b) { return a.ord - b.ord; });
+      var first = picked.filter(function (e) { return e._bk === bs[0]; })[0];
+      stopPicking();
+      if (bs.length === 1) { openBlock(first); return; }
+      noteSheet({
+        id: bs[0].item + ":m" + bs.map(function (b) { return b.ord; }).join("-"), item: bs[0].item, at: bs[0].at, ord: bs[0].ord,
+        quote: bs.map(function (b) { return b.quote; }).join("\n"),
+        ids: bs.map(function (b) { return b.id; }), parts: bs.map(function (b) { return b.quote; })
+      });
+    }
+    pickCancel.addEventListener("click", stopPicking);
+    pickNote.addEventListener("click", notePicked);
+    document.addEventListener("keydown", function (ev) {
+      if (picked && ev.key === "Escape" && !ev.defaultPrevented && !hasOpenSheet()) { ev.preventDefault(); stopPicking(); }
+    });
 
     var bookmarkIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.75 3.75h10.5A1.75 1.75 0 0 1 19 5.5V21l-7-4.25L5 21V5.5a1.75 1.75 0 0 1 1.75-1.75Z"/></svg>';
     var savedBookmarkIcon = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.75 3.75h10.5A1.75 1.75 0 0 1 19 5.5V21l-7-4.25L5 21V5.5a1.75 1.75 0 0 1 1.75-1.75Z"/></svg>';
@@ -5344,14 +5451,23 @@
       body.addEventListener("click", function (ev) {
         if (ev.target.closest && ev.target.closest("a")) { return; }
         var s = window.getSelection && window.getSelection();
-        if (s && !s.isCollapsed && String(s).trim()) { return; } // the reader is selecting
+        if (!ev.shiftKey && s && !s.isCollapsed && String(s).trim()) { return; } // the reader is selecting
         var b = blockOf(ev.target, body);
-        if (b) { openBlock(b); }
+        if (!b) { return; }
+        if (ev.shiftKey && s) { s.removeAllRanges(); } // Shift+click also selects text
+        if (picked) { pick(b, ev.shiftKey); return; }
+        if (ev.shiftKey) { startPicking(b); return; }
+        openBlock(b);
       });
       body.addEventListener("keydown", function (ev) {
-        if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) { return; }
+        if (ev.metaKey || ev.ctrlKey || ev.altKey) { return; }
         if (ev.key !== "Enter" && ev.key !== " ") { return; }
-        if (ev.target._bk) { ev.preventDefault(); openBlock(ev.target); }
+        if (!ev.target._bk) { return; }
+        ev.preventDefault();
+        if (picked && ev.key === "Enter" && !ev.shiftKey) { notePicked(); return; }
+        if (picked) { pick(ev.target, false); return; }
+        if (ev.shiftKey) { startPicking(ev.target); return; }
+        openBlock(ev.target);
       });
       body._item = it;
     }

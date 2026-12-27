@@ -158,9 +158,9 @@ func (s *Server) renderAnnotateList(r *http.Request, p Page, before int64) (Anno
 	for _, it := range items {
 		body := ""
 		if it.Plain {
-			body = RenderPlain(it.Markdown)
+			body = RenderPlain(separateListPoints(it.Markdown))
 		} else {
-			body = RenderAnswer(it.Markdown)
+			body = RenderAnswer(separateListPoints(it.Markdown))
 		}
 		out.Items = append(out.Items, AnnotateItem{
 			ID: it.ID, At: it.At.Local().Format("Jan 2 15:04"), HTML: body,

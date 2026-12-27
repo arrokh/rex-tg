@@ -53,7 +53,7 @@ Send `/start <code>` to **the bot you created**, not to BotFather. The code expi
 | Start an agent remotely | `/new` in Telegram. Pick a runtime and a folder on your Mac. |
 | Start an agent locally | From its project folder, run `rex-tg new pi`, `rex-tg new claude`, or `rex-tg new codex`. Then open it with `/agents`. |
 | See what an agent is doing | `/info` for session details, `/screen` for the pane, `/interrupt` to interrupt its current turn. |
-| Post the latest answer held while working on the Mac | `/last` in the linked topic. |
+| Post the latest answer held while working on the Mac, and follow the Mac session in Telegram | `/last` in the linked topic; `/last off` stops following. |
 | Stop remote typing for a while | `/pause`; use `/unpause` to resume. Outgoing replies continue. |
 | Send an agent's slash command | Send `//help` to pass `/help` to the agent instead of opening the bot's help. |
 | Create a reminder or scheduled Pi task | Open Panel → Automations, save a draft, then review and approve it. |

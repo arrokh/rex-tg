@@ -396,7 +396,7 @@ For deeper behavior use [design.md](design.md); for exported APIs use [implement
 | Topic binding | A topic follows an agent session. A new session in the same pane can take it over; a resumed session can be found in another pane. |
 | Start from Telegram | `/new` offers agent and folder choices, or accepts both directly. Supported startup questions are forwarded with checked answer buttons. |
 | Start from your shell | `rex-tg new` starts in the current folder and shares the daemon's configured/remembered Rex session. Agent arguments pass through unchanged. |
-| Topic naming | Names follow agent/pane information. `/rename` can set topic, pane, and tab names; `/rename auto` clears the custom choice. |
+| Topic naming | Names follow agent/pane information. `/rename` can set topic, agent session, pane, and tab names, and makes a name when none is given; `/rename auto` clears the custom choice. |
 | Readiness and steering | Ordinary text joins a working turn by default; wait mode is configurable. Prompt guards still apply. Commands and prompt notes wait for idle. |
 | Agent controls | `/model` and `/effort` show current values or queue a validated setting command. Availability and choices are adapter/config-dependent. |
 | Global pause | `/pause` blocks typing and Telegram-driven agent starts, not outgoing replies or agents already running. `/unpause` clears it. The local `rex-tg new` CLI is a separate explicit start. |
@@ -435,7 +435,7 @@ Requires `[miniapp] url` and HTTPS via Tailscale Serve. Keep the listener on loo
 | Changes | Uncommitted, branch, and last-turn views; file tree, diffs, wrapping, next/previous files, and supported image previews. |
 | Whole answer | Large answer page with formatted text, tables, and code. A verified owner Tailscale login can open it in an external browser as a read-only page. Older pages without a session binding may be copy-only. |
 | Bookmarks | Global saved-message list, source-topic filter, and full-detail view. **Open in browser** serves the same page through the verified owner Tailscale login. Durable snapshots remain after source-topic or outbox cleanup. |
-| Annotate | Select text or paragraphs, add notes, and send them to the page's bound agent session; copy or prefill chat as alternatives. Keyboard launches need the verified owner Tailscale login; signed launches need fresh Telegram init data. |
+| Annotate | List the session's answers from its transcript, sent or not; select text, or one or several lines, add notes, and send them to the page's bound agent session; copy or prefill chat as alternatives. Keyboard launches need the verified owner Tailscale login; signed launches need fresh Telegram init data. |
 | Appearance | Per-device text scale and light/dark choice. |
 | Authorization | Telegram-signed owner data or a keyboard key with the configured tailnet login checks; external Bookmarks and Whole answers use only the verified owner Tailscale login. Keyed actions are page-bound and deduplicated; the key cannot unpause typing. |
 
@@ -463,6 +463,7 @@ Run these in a **Mac terminal**, not in Telegram. `rex-tg help` also lists the m
 | `rex-tg install [--only pi\|claude\|codex] [--no-load]` | Install hooks, skills, the pi extension, and launchd. `--only` limits agent integration changes; the Codex/Pi skill is shared. Launchd is still processed. `--no-load` writes the job without loading it. |
 | `rex-tg uninstall [--only pi\|claude\|codex] [--force] [--keep-launchd]` | Remove integrations and owned skills. `--only` leaves launchd; the shared Codex/Pi skill stays while either integration remains. `--keep-launchd` preserves it on a full removal. `--force` permits Codex hook removals that shift other hooks' trust positions. State/token are kept. |
 | `rex-tg daemon [--config F] [--log-stderr]` | Run foreground daemon; normally launchd starts it. `--log-stderr` also copies logs to stderr. Do not run alongside the installed daemon with the same token. |
+| `rex-tg attach [--config F]` | Tell which topic this Rex pane's agent session has, or create one. Uses `REX_BLOCK` and the running daemon; asks once. |
 | `rex-tg open [--config F]` | Start or wake rex-tg if needed, then open the loopback-only Agent Board in the Mac's default browser. |
 | `rex-tg hook <pi\|claude\|codex>` | Internal agent-hook entry point: reads JSON stdin, writes spool metadata, and intentionally returns silently. Not a user messaging command. |
 | `rex-tg status [--all] [--config F]` | Read local database status, topics, queues, alerts, and any active Telegram send hold. Closed-topic details need `--all`. |
@@ -530,7 +531,7 @@ An unlinked Threaded Mode topic acts as the main chat. These commands also work 
 | Command | Effect / restrictions |
 | --- | --- |
 | `/info` | Show session, pane, state, folder, and settings. |
-| `/last` | Post the newest answer held from the Mac in this topic, once. |
+| `/last`, `/last off` | Post the newest answer held from the Mac once, and show later Mac chats of this session in the topic; `off` stops that. |
 | `/bookmark`, `/b` | Save the message being replied to; repeated saves do not duplicate it. |
 | `/bookmarks` | Open the global saved-messages page in the Mini App. |
 | `/screen [lines]` | Send a redacted screen picture. Default 30 requested lines; maximum 80 requested, picture limited to 60 lines/200 columns. |
@@ -554,7 +555,8 @@ An unlinked Threaded Mode topic acts as the main chat. These commands also work 
 | `/at <time or delay> <text>` | New schedule creation is retired. Use Panel → Automations; existing `/at` schedules still run. |
 | `/at` | List existing schedules in this topic. |
 | `/at cancel <n>` | Cancel the schedule identified by the list. |
-| `/rename <name>` | Rename topic, Rex pane, and eligible tab; the response reports what succeeded. |
+| `/rename` | Make a short name from the conversation and use it as `/rename <name>` does. |
+| `/rename <name>` | Rename topic, agent session, Rex pane, and eligible tab; the response reports what succeeded. |
 | `/rename auto` | Clear manual naming and resume automatic naming. |
 | `/queue` | Show the linked topic’s waiting messages and offer Send now for the eligible messages at the front of the queue. |
 | `/recreate` | Restart an idle, managed Pi or direct Claude Code session in a new tab, preserving the exact session and Telegram topic. Unknown outcomes are not retried. |

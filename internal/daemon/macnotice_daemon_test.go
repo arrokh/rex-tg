@@ -3,6 +3,8 @@ package daemon_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -169,6 +171,7 @@ func TestLastCommandPostsHeldMacAnswerOnce(t *testing.T) {
 		return m.Markup != nil
 	})
 
+	m, _ := e.message(note.ID)
 	e.say(thread, "/last")
 	e.waitText(thread, "the latest answer")
 	if got := e.countText(thread, "the latest answer"); got != 1 {
@@ -178,14 +181,94 @@ func TestLastCommandPostsHeldMacAnswerOnce(t *testing.T) {
 		t.Fatalf("/last was sent to the agent: %q", e.pastes())
 	}
 
-	// The command and notice button share the held answer's idempotency key.
-	e.say(thread, "/last")
-	e.waitText(thread, "posted already")
-	m, _ := e.message(note.ID)
+	// The old notice's button cannot post the answer again.
+	e.waitText(thread, "now come here too")
 	e.pressButton(m, m.Markup.InlineKeyboard[0][0].CallbackData)
-	e.never("a duplicate from /last or the button", 400*time.Millisecond, func() bool {
+	e.never("a duplicate from the button", 400*time.Millisecond, func() bool {
 		return e.countText(thread, "the latest answer") > 1
 	})
+}
+
+// A held answer that cannot be queued is kept, for /last and for the button.
+func TestLastCommandKeepsTheAnswerItCannotQueue(t *testing.T) {
+	e, p, thread := macHoldTopic(t, "pi-mac-last-fails")
+	p.User("finish the fix")
+	note := e.waitText(thread, "In use on the Mac")
+	p.Final("the latest answer")
+	e.waitFor("the held answer button", func() bool {
+		m, _ := e.message(note.ID)
+		return m.Markup != nil
+	})
+	sqliteExec(t, e.cfg.DBPath(), `CREATE TRIGGER fail_answer BEFORE INSERT ON outbox
+		WHEN NEW.kind='answer' BEGIN SELECT RAISE(ABORT, 'forced answer failure'); END`)
+	e.say(thread, "/last")
+	e.waitText(thread, "It is kept. Send /last again.")
+	if m, _ := e.message(note.ID); m.Markup == nil {
+		t.Error("the notice lost its button")
+	}
+	sqliteExec(t, e.cfg.DBPath(), `DROP TRIGGER fail_answer`)
+	e.say(thread, "/last")
+	e.waitText(thread, "the latest answer")
+	e.waitText(thread, "now come here too")
+	if got := e.countText(thread, "the latest answer"); got != 1 {
+		t.Errorf("the answer was posted %d times, want 1", got)
+	}
+}
+
+// A file button that fails does not hold back the answer or the focus.
+func TestLastCommandPostsTheAnswerWithoutItsFileButton(t *testing.T) {
+	e, p, thread := macHoldTopic(t, "pi-mac-last-file")
+	path := filepath.Join(e.home, "report.pdf")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.User("write the report")
+	note := e.waitText(thread, "In use on the Mac")
+	p.Final("the report is in " + path)
+	e.waitFor("the held answer button", func() bool {
+		m, _ := e.message(note.ID)
+		return m.Markup != nil
+	})
+	sqliteExec(t, e.cfg.DBPath(), `CREATE TRIGGER fail_files BEFORE INSERT ON outbox
+		WHEN NEW.event_key LIKE '%:files' BEGIN SELECT RAISE(ABORT, 'forced file button failure'); END`)
+	e.say(thread, "/last")
+	e.waitText(thread, "the report is in")
+	e.waitText(thread, "now come here too")
+}
+
+// /last moves the focus: later Mac turns of the session show their prompts
+// and answers in the topic, also after a restart, until /last off.
+func TestLastCommandFollowsTheMacUntilOff(t *testing.T) {
+	e, p, thread := macHoldTopicSerial(t, "pi-mac-follow")
+	p.User("first on the mac")
+	e.waitText(thread, "In use on the Mac")
+
+	// The turn is still held and running: its answer comes too.
+	e.say(thread, "/last")
+	e.waitText(thread, "now come here too")
+	p.Final("first answer")
+	e.waitText(thread, "first answer")
+
+	p.User("second on the mac")
+	e.waitText(thread, "second on the mac")
+	p.Final("second answer")
+	e.waitText(thread, "second answer")
+
+	e.stop()
+	e.start()
+	p.User("third on the mac")
+	p.Final("third answer")
+	e.waitText(thread, "third answer")
+	if n := e.countText(thread, "In use on the Mac"); n != 1 {
+		t.Fatalf("notices while following = %d, want only the first", n)
+	}
+
+	e.say(thread, "/last off")
+	e.waitText(thread, "no longer move here")
+	p.User("fourth on the mac")
+	e.waitFor("the hold is back", func() bool { return e.countText(thread, "In use on the Mac") == 2 })
+	p.Final("fourth answer")
+	e.never("a held answer", 400*time.Millisecond, func() bool { return e.hasText(thread, "fourth answer") })
 }
 
 func TestLastCommandWithoutHeldAnswerStaysInTelegram(t *testing.T) {

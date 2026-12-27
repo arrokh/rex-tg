@@ -835,7 +835,7 @@ func (d *daemon) openTopic(paneID, replyThread int64, source string, answer func
 				answer("", false)
 				d.say(chat, replyThread, "⚠️ Telegram did not answer in time. If no new topic appeared, open the agent again from /agents.", nil)
 			case telegram.ClassNotSent:
-				answer("", false)
+				answer(topicNotSentText, false)
 				d.say(chat, replyThread, "⚠️ Could not reach Telegram. Open the agent again from /agents when the connection is back.", nil)
 			default:
 				answer("Could not create the topic. Is Threaded Mode on for the bot?", true)
@@ -865,10 +865,16 @@ func (d *daemon) openTopic(paneID, replyThread int64, source string, answer func
 			return
 		}
 		d.log.Info("topic linked", "source", source, "runtime", string(conv.Runtime))
-		answer("Topic created", false)
+		answer(topicCreatedText, false)
 		d.say(chat, replyThread, "🔗 Opened "+format.Escape(noAutoLink(name)), linkMarkup("Open topic", d.topicLink(ft.MessageThreadID)))
 	})
 }
+
+// topicCreatedText is openTopic's answer after it made and linked a topic.
+const topicCreatedText = "Topic created"
+
+// topicNotSentText is its answer when the request never left this Mac.
+const topicNotSentText = "Could not reach Telegram. No topic was made."
 
 type topicCheck int
 
