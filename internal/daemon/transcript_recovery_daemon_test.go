@@ -112,6 +112,18 @@ func TestBackfillFailureDoesNotAdvanceCursorAndRetries(t *testing.T) {
 // pane's idle state. The next start must not leave the agent "working": a
 // message from Telegram would wait for good.
 func TestRestartRestoresTheIdleStateOfAnEndedTurn(t *testing.T) {
+	t.Run("the prompt was saved", func(t *testing.T) {
+		restartAfterLostState(t, "working", `UPDATE pane SET state='working', state_at=state_at-1`)
+	})
+	t.Run("nothing was saved", func(t *testing.T) {
+		restartAfterLostState(t, "", `UPDATE pane SET state='', state_kind='', state_at=NULL`)
+	})
+}
+
+// restartAfterLostState ends a turn, sets the pane's saved state to the one a
+// stop left behind, and starts again.
+func restartAfterLostState(t *testing.T, lost, change string) {
+	t.Helper()
 	e, p, thread := piTopicCfgSerial(t, "pi-lost-idle", func(*env) {})
 	p.User("fix the login page")
 	p.Final("fixed the login page")
@@ -125,9 +137,8 @@ func TestRestartRestoresTheIdleStateOfAnEndedTurn(t *testing.T) {
 	}
 	e.waitFor("the idle pane", func() bool { return state() == "idle" })
 	e.stop()
-	// What the database holds after a stop between the two: the prompt's state.
-	sqliteExec(t, e.cfg.DBPath(), `UPDATE pane SET state='working', state_at=state_at-1`)
-	if got := state(); got != "working" {
+	sqliteExec(t, e.cfg.DBPath(), change)
+	if got := state(); got != lost {
 		t.Fatalf("state before the restart = %q", got)
 	}
 	e.start()

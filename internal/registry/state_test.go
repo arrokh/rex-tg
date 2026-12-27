@@ -284,11 +284,20 @@ func TestRestoreSignalFillsOnlyALostState(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// No state was saved yet: only a signal of this process counts.
 	e, id := stateEnv(t)
-	idle(e, e.at(5))
+	e.start[100] = e.at(5)
+	idle(e, e.at(4))
+	idle(e, e.at(6))
 	if got := e.paneState("b1"); got != "" {
-		t.Errorf("a pane without a state became %q", got)
+		t.Errorf("a signal from before the process set the state to %q", got)
 	}
+	idle(e, e.at(7))
+	if ok, why := e.ready(id, e.at(8)); !ok {
+		t.Errorf("not ready after the signal of this process: %s", why)
+	}
+
+	e, id = stateEnv(t)
 	e.status("b1", "working", "", e.at(10))
 	idle(e, e.at(9))
 	idle(e, e.at(10))
