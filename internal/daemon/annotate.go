@@ -557,7 +557,15 @@ func answerBookmarked(ctx context.Context, st *store.Store, row store.OutboxRow,
 			return exists, err
 		}
 	}
-	return false, nil
+	if row.Key == "" {
+		return false, nil
+	}
+	return st.BookmarkExists(ctx, chatID, unsentBookmarkID(answerEventKey(row.Key))) // saved before it was sent
+}
+
+// answerEventKey is the transcript key of an answer's outbox key.
+func answerEventKey(key string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(key, "held:"), "backfill:")
 }
 
 func outboxKeyBelongsToSession(key, session string) bool {

@@ -528,7 +528,7 @@ func (d *daemon) bookmarkForMessage(ctx context.Context, chatID, fallbackTopicID
 	if row != nil && row.Key != "" {
 		// Annotate can have saved this answer before it was sent. Its bookmark
 		// then stands for the message too.
-		unsent := unsentBookmarkID(strings.TrimPrefix(strings.TrimPrefix(row.Key, "held:"), "backfill:"))
+		unsent := unsentBookmarkID(answerEventKey(row.Key))
 		saved, err := d.st.BookmarkExists(ctx, chatID, unsent)
 		if err != nil {
 			return store.Bookmark{}, 0, err

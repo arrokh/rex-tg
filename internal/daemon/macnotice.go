@@ -445,14 +445,17 @@ func (d *daemon) applySettings(th store.Thread) {
 
 // queueHeldAnswer puts a held answer in the outbox with the same stable key
 // used by the notice button, so /last and a button tap cannot post duplicates.
-// queued is false when the answer was posted before.
+// queued is false when the answer was posted before. The error is about the
+// answer itself: a picture or a file button that fails does not hold it back.
 func (d *daemon) queueHeldAnswer(th store.Thread, a heldAnswer) (bool, error) {
 	queued := false
 	var failed error
 	for _, it := range d.work(th, []turn.Action{turn.Post{Key: "held:" + a.Key, Kind: "answer", Markdown: a.Markdown}}) {
 		if _, created, err := d.st.Enqueue(d.ctx, it); err != nil {
 			d.log.Warn("enqueue", "thread", th.ID, "kind", it.Kind, "err", err)
-			failed = err
+			if it.Key == "held:"+a.Key {
+				failed = err
+			}
 		} else if created {
 			queued = true
 		}

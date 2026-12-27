@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -439,4 +440,12 @@ func TestAnnotateShowsAnswersThatWereNotSent(t *testing.T) {
 	waitSentAnswer(t, e, storeThreadID(t, e), sent.ID)
 	e.tg.PushReply(chatID, thread, ownerID, sent.ID, "", "/bookmark")
 	e.waitText(thread, "already in Bookmarks")
+
+	// Without the transcript the list comes from the sent messages.
+	if err := os.Rename(p.Path, p.Path+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); got["id"] == first["id"] || got["bookmarked"] != true {
+		t.Fatalf("the list without the transcript = %v, want the saved answer", got)
+	}
 }

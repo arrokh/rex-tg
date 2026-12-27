@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"rex-tg/internal/agents"
 	"rex-tg/internal/registry"
+	"rex-tg/internal/sender"
+	"rex-tg/internal/store"
 )
 
 func TestSessionSlug(t *testing.T) {
@@ -152,5 +155,37 @@ func TestMacFollowEndsWithTheSession(t *testing.T) {
 	other.CurrentConversationID++
 	if f.d.followsMac(other) || f.d.followsMac(f.th) {
 		t.Error("the focus outlived the session")
+	}
+}
+
+// A restart takes back a queued /rename without a name, and says so once.
+func TestRestartTakesBackAQueuedAutoName(t *testing.T) {
+	f := newRenameFixture(t, false, false)
+	d := f.d
+	d.ctlPending = map[int64]ctlSet{}
+	d.snd = sender.New(d.st, nil, sender.Options{})
+	const row = -7
+	if _, err := d.st.InsertInbound(d.ctx, store.Inbound{
+		UpdateID: row, ChatID: 1, MessageThreadID: 5, FromID: 1, Kind: kindControl, Body: "/rename",
+		ThreadID: f.th.ID, State: store.InboundQueued, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !d.keepPending(row, ctlSet{conv: f.conv.ID}) {
+		t.Fatal("keepPending failed")
+	}
+	d.ctlPending = map[int64]ctlSet{} // the new process
+	d.loadPending(d.ctx)
+	d.loadPending(d.ctx)
+	if in, ok, err := d.st.InboundByID(d.ctx, row); err != nil || !ok || in.State != store.InboundDone {
+		t.Errorf("row = %+v, %v, %v, want done", in, ok, err)
+	}
+	if _, ok, _ := d.st.Get(d.ctx, ctlPendingKey(row)); ok || len(d.ctlPending) != 0 {
+		t.Error("the pending command is kept")
+	}
+	_, created, err := d.st.Enqueue(d.ctx, store.OutboxItem{ThreadID: f.th.ID, Key: "reply:autoname-restart:-7", Kind: "notice",
+		Parts: []store.PartContent{{Content: "x", Format: store.FormatHTML}}})
+	if err != nil || created {
+		t.Errorf("no notice was queued for the user (created %v, err %v)", created, err)
 	}
 }

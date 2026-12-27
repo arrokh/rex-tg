@@ -484,6 +484,8 @@ func (c *controlPanel) open(a miniapp.ControlAction) <-chan miniapp.ControlResul
 			return controlFail(x.text)
 		case x.text == "Opening…":
 			return controlFail("This pane is opening already. Look at the list in a moment.")
+		case x.text == topicNotSentText:
+			return controlFail(x.text)
 		}
 		// The core links a new topic before this barrier event.
 		bar := make(chan struct{})
