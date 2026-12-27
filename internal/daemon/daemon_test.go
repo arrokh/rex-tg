@@ -3723,6 +3723,8 @@ func TestTopicNameFollowsThePaneAndTheSession(t *testing.T) {
 	e := newEnv(t)
 	var skew atomic.Int64
 	opt := e.options()
+	logs := &transcriptLogCapture{}
+	opt.Logger = logs.logger()
 	opt.Now = func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
 	e.seedOwner()
 	p := e.newPi("pi-names")
@@ -3774,6 +3776,9 @@ func TestTopicNameFollowsThePaneAndTheSession(t *testing.T) {
 	calls := len(e.tg.Calls("editForumTopic"))
 	skew.Add(int64(31 * time.Second))
 	e.waitFor("the failed rename", func() bool { return len(e.tg.Calls("editForumTopic")) > calls })
+	// The daemon notes the failure, and the time of its next try, after the
+	// answer. Moving the clock before that would move the next try too.
+	e.waitFor("the noted failure", func() bool { return logs.contains("msg=editForumTopic") })
 	if got := name(); got == "api work" {
 		t.Fatalf("renamed although Telegram failed")
 	}

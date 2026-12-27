@@ -101,7 +101,8 @@ func TestEffortCommandIsTypedAndChecked(t *testing.T) {
 	// The card of a control with fixed values has buttons, and /info shows
 	// the values that the transcript gave.
 	p.write(fmt.Sprintf(`{"type":"thinking_level_change","id":"t1","timestamp":%q,"thinkingLevel":"medium"}`, now()))
-	e.waitFor("the level to be seen", func() bool { return len(e.controlsSeen()) > 0 })
+	// The typed command stored "high" already, so wait for the new value.
+	e.waitFor("the level to be seen", func() bool { return strings.Contains(e.controlsSeen(), `"medium"`) })
 	e.say(thread, "/info")
 	e.waitText(thread, "Thinking level: <code>medium</code>")
 
