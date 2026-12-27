@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -69,6 +70,10 @@ func TestDashboardBrowser(t *testing.T) {
 			return metrics.Report{}, errors.New("synthetic-private-failure")
 		}
 		return r, nil
+	})
+	history := syntheticHistory(t)
+	s.SetDashboardAnalysis(func(ctx context.Context, q metrics.AnalysisQuery) (metrics.Analysis, error) {
+		return history.Analyze(ctx, q, time.Now())
 	})
 	handler := s.Handler()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +162,11 @@ func TestDashboardBrowser(t *testing.T) {
 	ab(`if(document.activeElement.id!=="refresh-button")throw Error("Refresh could not receive keyboard focus");true`, "eval", "--stdin")
 	ab("", "press", "Space")
 	ab("", "wait", "--fn", "window.__dashboardTestFetchCount === 4")
+	compare, err := os.ReadFile("testdata/dashboard/compare.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log("comparison:", ab(string(compare), "eval", "--stdin"))
 	ab(`(async()=>{const before=window.__dashboardTestFetchCount;window.dispatchEvent(new Event("pagehide"));await window.__advance(180000);if(window.__dashboardTestFetchCount!==before)throw Error("closed page refreshed");window.__restoreDashboardTestFetch();return true})()`, "eval", "--stdin")
 	for _, view := range []struct{ name, width, height string }{{"desktop", "1280", "900"}, {"mobile", "390", "844"}} {
 		for _, theme := range []string{"light", "dark"} {
@@ -164,6 +174,7 @@ func TestDashboardBrowser(t *testing.T) {
 			ab("", "set", "viewport", view.width, view.height)
 			ab("", "open", server.URL+"/dashboard?local=1&theme="+theme)
 			ab("", "wait", "--fn", "document.querySelector('#attempts-value').textContent === '13'")
+			ab("", "wait", "--fn", "document.querySelectorAll('#heatmap-body tr').length === 7")
 			t.Log(label, ab(`if(document.documentElement.scrollWidth>innerWidth)throw Error("horizontal overflow");({width:innerWidth,theme:document.documentElement.dataset.theme})`, "eval", "--stdin"))
 			var icon struct {
 				Present    bool    `json:"present"`
@@ -223,6 +234,10 @@ func TestDashboardBrowser(t *testing.T) {
 				}
 			}
 			ab("", "screenshot", filepath.Join(artifacts, "dashboard-"+label+".png"), "--full")
+			ab(`document.querySelector("#compare").scrollIntoView();if(document.querySelector("#compare-title").getBoundingClientRect().top<document.querySelector(".section-nav").getBoundingClientRect().bottom)throw Error("navigation covers the heading");true`, "eval", "--stdin")
+			ab("", "screenshot", filepath.Join(artifacts, "compare-"+label+".png"))
+			ab(`document.querySelector("#heatmap-area").scrollIntoView();true`, "eval", "--stdin")
+			ab("", "screenshot", filepath.Join(artifacts, "heatmap-"+label+".png"))
 			audit := ab("", "a11y", "--json")
 			if err := os.WriteFile(filepath.Join(artifacts, "dashboard-a11y-"+label+".json"), []byte(audit), 0600); err != nil {
 				t.Fatal(err)
@@ -258,6 +273,7 @@ func TestDashboardBrowser(t *testing.T) {
 	s.localMu.Unlock()
 	ab("", "open", server.URL+"/dashboard?local=1")
 	ab("", "wait", "--fn", "document.querySelector('#refresh-button').disabled && document.querySelector('#request-status').textContent.includes('expired')")
+	ab("", "wait", "--fn", "document.querySelector('#compare-status').textContent.includes('expired') && document.querySelector('#export-csv').disabled")
 	refused := requests.Load()
 	ab("window.__advance(180000)", "eval", "--stdin")
 	if requests.Load() != refused {
@@ -268,6 +284,50 @@ func TestDashboardBrowser(t *testing.T) {
 		t.Fatalf("too few authenticated requests: %d", reads.Load())
 	}
 	t.Logf("authenticated reads=%d; artifacts=%s", reads.Load(), artifacts)
+}
+
+// syntheticHistory has two builds with unequal uptime, a gap, a quiet stretch
+// and an upgrade in the middle of a bucket.
+func syntheticHistory(t *testing.T) *metrics.Storage {
+	t.Helper()
+	db, err := metrics.OpenStorage(filepath.Join(t.TempDir(), "state", "metrics.db"), "Asia/Jakarta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	const bucket = 5 * time.Minute
+	end := time.Now().Truncate(bucket)
+	upgrade := end.Add(-20*time.Hour + 2*time.Minute)
+	add := func(version string, start, stop time.Time, attempts int64) {
+		covered := stop.Sub(start).Milliseconds()
+		b := metrics.Batch{
+			Key: strings.ToLower(hex.EncodeToString([]byte(start.Format("20060102150405")))), Version: version, PollMS: 30_000,
+			Start: start.UnixMilli(), End: stop.UnixMilli(), CoveredMS: covered,
+			Counts: metrics.Counts{
+				ActivityCoveredMS: covered, Attempts: attempts, Initial: attempts, Polls: attempts / 2,
+				Outcomes: map[string]int64{"success": attempts}, Sources: map[string]int64{"outbox.sendMessage": attempts},
+				Activity: map[string]metrics.RuntimeActivity{"pi": {Outcomes: map[string]int64{"final": attempts / 4}}},
+			},
+		}
+		if err := db.Write(t.Context(), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for at := end.Add(-46 * time.Hour); at.Before(end); at = at.Add(bucket) {
+		hours := int(end.Sub(at).Hours())
+		attempts := int64(at.Hour() % 7 * 2)
+		switch {
+		case hours >= 30 && hours < 34: // gap
+		case at.Before(upgrade) && at.Add(bucket).After(upgrade):
+			add("0.9.0", at, upgrade, 4)
+			add("0.10.0", upgrade, at.Add(bucket), 8)
+		case at.Before(upgrade):
+			add("0.9.0", at, at.Add(bucket), attempts)
+		default:
+			add("0.10.0", at, at.Add(bucket), attempts+2)
+		}
+	}
+	return db
 }
 
 func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }

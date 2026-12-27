@@ -22,7 +22,7 @@
   ensure(!location.hash, "one-use ticket remained in URL");
   ensure(document.querySelector("#series-table-body"), "chart lacks text table");
   var navigation = Array.from(document.querySelectorAll(".section-nav a"));
-  ensure(navigation.map(function (link) { return link.textContent.trim(); }).join(",") === "Overview,Traffic,Activity & efficiency,Incidents,Delivery,Rate limits,Network,Data quality", "dashboard section navigation changed");
+  ensure(navigation.map(function (link) { return link.textContent.trim(); }).join(",") === "Overview,Traffic,Activity & efficiency,Incidents,Delivery,Rate limits,Network,Data quality,Compare & export", "dashboard section navigation changed");
   ensure(navigation.every(function (link) { return document.querySelector(link.getAttribute("href")); }), "a dashboard link has no target");
   ensure(navigation.filter(function (link) { return link.getAttribute("aria-current") === "location"; }).length === 1 && navigation[0].getAttribute("aria-current") === "location", "overview is not the initial current section");
   navigation[1].click();

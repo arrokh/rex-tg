@@ -98,7 +98,7 @@ func (s *Server) localShellRequest(r *http.Request) bool {
 	}
 	switch r.URL.Path {
 	case "/app", "/app.js",
-		"/dashboard", "/dashboard.js", "/dashboard-auth.js",
+		"/dashboard", "/dashboard.js", "/dashboard-analysis.js", "/dashboard-auth.js",
 		"/ui-sdk-0.1.0-beta.24.js", "/ui-sdk-0.1.0-beta.24.css",
 		"/xterm-5.5.0.js", "/xterm-5.5.0.css", "/mermaid-12.0.0.min.js":
 		return true

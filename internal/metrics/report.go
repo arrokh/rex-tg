@@ -12,18 +12,24 @@ type window struct {
 	step       time.Duration
 }
 
+func parseDay(day string, zone *time.Location) (time.Time, error) {
+	// Noon exists on every day, midnight does not.
+	t, err := time.ParseInLocation(time.DateOnly+" 15", day+" 12", zone)
+	return localDay(t, 0), err
+}
+
 // dashboardRange bounds both the amount read and the number of points.
 // Day queries outside detail retention use one whole reporting day.
 func dashboardRange(now time.Time, zone *time.Location, period, day string) (window, error) {
 	local := now.In(zone)
-	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, zone)
+	today := localDay(local, 0)
 	if day != "" {
-		d, err := time.ParseInLocation(time.DateOnly, day, zone)
-		if err != nil || period != "" || d.After(today) || d.Before(today.AddDate(0, 0, -364)) {
+		d, err := parseDay(day, zone)
+		if err != nil || period != "" || d.After(today) || d.Before(localDay(today, -364)) {
 			return window{}, ErrRange
 		}
 		if !d.Equal(today) {
-			end := d.AddDate(0, 0, 1)
+			end := localDay(d, 1)
 			return window{d, end, d.Before(now.Add(-30 * 24 * time.Hour)), end.Sub(d)}, nil
 		}
 		period = "today"
