@@ -1024,10 +1024,11 @@ func TestReactionRetriesUnknownOutcome(t *testing.T) {
 	if n := len(e.srv.Calls("setMessageReaction")); n != 2 {
 		t.Fatalf("setMessageReaction calls = %d, want 2 after one lost answer", n)
 	}
-	pending, err := e.st.PendingReactions(ctx, t0.Add(-store.PendingReactionRetention))
-	if err != nil || len(pending) != 0 {
-		t.Fatalf("pending reactions after confirmed retry = %+v, err=%v", pending, err)
-	}
+	// The server counts the call before the sender has read its answer.
+	waitFor(t, "pending reaction cleared after confirmed retry", func() bool {
+		pending, err := e.st.PendingReactions(ctx, t0.Add(-store.PendingReactionRetention))
+		return err == nil && len(pending) == 0
+	})
 	trace := logs.String()
 	if strings.Count(trace, "[REACTION-TRACE-20261212] attempt") != 2 ||
 		strings.Count(trace, "[REACTION-TRACE-20261212] result") != 2 ||
