@@ -38,9 +38,12 @@ var pairingKeys = []string{"pairing_code_hash", "pairing_expires_at", "pairing_a
 // clears the owner and any pairing state, forgets the learned Mini App
 // logins, clears legacy scheduled messages, ends every live inbound row,
 // queued or typing (input from before unpair must not type afterwards,
-// not even if the same account pairs again once secured), and makes a new
-// keyboard-button key (the old buttons, which live in the old owner's
-// chat, stop working, and their key cannot teach a new login), all in one
+// not even if the same account pairs again once secured), ends the
+// pending parts of queued notices (rex-tg's own messages must not
+// deliver to the old owner's topics after the restart; mirrored agent
+// output stays), and makes a new keyboard-button key (the old buttons,
+// which live in the old owner's chat, stop working, and their key cannot
+// teach a new login), all in one
 // transaction. It reports whether an owner was paired.
 // A running daemon keeps the old owner in memory, so the caller must
 // restart it for the revocation to take effect at once.

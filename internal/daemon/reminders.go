@@ -113,8 +113,8 @@ func (d *daemon) tickReminders(now time.Time) {
 				continue
 			}
 			th, err := d.st.Thread(d.ctx, a.ThreadID)
-			if err != nil || th.Status != store.ThreadLive {
-				continue
+			if err != nil || th.Status != store.ThreadLive || !d.ownerTopic(d.ctx, th) {
+				continue // a previous owner's topic gets no reminder
 			}
 			r.n++
 			r.busy, r.prev, r.last = true, r.last, now
@@ -131,7 +131,11 @@ func (d *daemon) tickReminders(now time.Time) {
 			continue
 		}
 		th, err := d.st.Thread(d.ctx, a.ThreadID)
-		if err != nil || th.Status != store.ThreadLive {
+		if err != nil || th.Status != store.ThreadLive || !d.ownerTopic(d.ctx, th) {
+			// A previous owner's topic gets no reminder. The state is
+			// kept, not deleted: deleting it would reset the count, and
+			// the reminder would be sent again if the same account
+			// pairs again.
 			continue
 		}
 		oldChat, oldMsg := r.chat, r.msg
@@ -163,6 +167,15 @@ func (d *daemon) sendReminder(th store.Thread, a store.Alert, n int, now time.Ti
 	}
 	alert, chat, topic, reply, silent := a.ID, th.ChatID, th.MessageThreadID, a.TGMessageID, th.Muted
 	d.spawn(func() {
+		// The tick checked the stored owner before claiming, but an
+		// unpair can land between that check and this worker running.
+		// Recheck before deleting or sending anything: notSent gives
+		// the claim back, so the count is kept for a later try if the
+		// same account pairs again.
+		if !d.ownerTopic(d.ctx, th) {
+			d.emit(evReminder{alert: alert, notSent: true})
+			return
+		}
 		if oldMsg != 0 {
 			d.deleteMessage(oldChat, oldMsg)
 		}

@@ -206,6 +206,10 @@ func TestReadyTransitionClaimsOneOccurrenceAcrossRestart(t *testing.T) {
 
 func TestAutomationResultQueuesOnlyToTheExactOrigin(t *testing.T) {
 	s := newStore(t)
+	// The notice queues only while its owner is still paired. Seed the
+	// paired owner the way pairing writes it: both keys (topic chat 100).
+	noErr(t, s.Set(ctx, "owner_user_id", "1234"))
+	noErr(t, s.Set(ctx, "owner_chat_id", "100"))
 	th, origin := topic(t, s, 91)
 	def := automation.Definition{
 		ID: "origin-result", Owner: 1234, Thread: th.ID, Origin: origin.ID, Runtime: string(origin.Runtime),
@@ -255,6 +259,66 @@ func TestAutomationResultQueuesOnlyToTheExactOrigin(t *testing.T) {
 	inbox := must(s.AutomationInbox(ctx, def2.Owner, origin2.ID))
 	if len(inbox) != 1 || inbox[0].Result != "retained result" {
 		t.Fatalf("origin inbox lost relinked result: %+v", inbox)
+	}
+}
+
+// A run that finishes after its owner unpaired (or after a different
+// account paired) still saves its result, but queues no notice to the old
+// owner's topic. The same account pairing again queues as before.
+func TestAutomationResultAfterUnpairSavesWithoutNotice(t *testing.T) {
+	s := newStore(t)
+	th, origin := topic(t, s, 93)
+	def := automation.Definition{
+		ID: "unpaired-result", Owner: 1234, Thread: th.ID, Origin: origin.ID, Runtime: string(origin.Runtime),
+		Name: "Reminder", Action: automation.Reminder, Text: "Review",
+		Trigger: automation.Trigger{Kind: automation.Interval, At: t0, Minutes: 5}, Expires: t0.Add(time.Hour),
+	}
+	if !must(s.SaveAutomationDraft(ctx, def)) || !must(s.EnableAutomation(ctx, def.Owner, def.ID, 1, t0)) {
+		t.Fatal("could not enable reminder")
+	}
+	finish := func(at time.Duration, result string) (completed, queued bool) {
+		t.Helper()
+		run, claimed, err := s.ClaimClockRun(ctx, def.Owner, def.ID, 2, t0.Add(at))
+		noErr(t, err)
+		if !claimed || run.State != automation.Running {
+			t.Fatalf("run at %v = %+v claimed=%v", at, run, claimed)
+		}
+		notice := item(th.ID, "automation-result:"+run.ID, result)
+		completed, queued, err = s.CompleteAutomationRunForOrigin(ctx, def.Owner, run.ID, automation.Succeeded, result, &notice)
+		noErr(t, err)
+		if _, ok, err := s.OutboxIDByKey(ctx, th.ID, notice.Key); err != nil || ok != queued {
+			t.Fatalf("notice durable=%v, queued=%v, err=%v", ok, queued, err)
+		}
+		return completed, queued
+	}
+	// Nobody paired (unpair deleted the owner): saved, not queued.
+	if completed, queued := finish(5*time.Minute, "while unpaired"); !completed || queued {
+		t.Fatalf("unpaired completion = %v, queued %v, want saved without a notice", completed, queued)
+	}
+	// A different account paired: still not this owner's notice.
+	noErr(t, s.Set(ctx, "owner_user_id", "9999"))
+	noErr(t, s.Set(ctx, "owner_chat_id", "999"))
+	if completed, queued := finish(10*time.Minute, "for another owner"); !completed || queued {
+		t.Fatalf("other-owner completion = %v, queued %v, want saved without a notice", completed, queued)
+	}
+	// The same account pairs again: notices queue as before.
+	noErr(t, s.Set(ctx, "owner_user_id", "1234"))
+	noErr(t, s.Set(ctx, "owner_chat_id", "100"))
+	if completed, queued := finish(15*time.Minute, "paired again"); !completed || !queued {
+		t.Fatalf("re-paired completion = %v, queued %v, want both", completed, queued)
+	}
+	inbox := must(s.AutomationInbox(ctx, def.Owner, origin.ID))
+	if len(inbox) != 3 {
+		t.Fatalf("inbox = %+v, want all three results kept", inbox)
+	}
+	kept := map[string]bool{}
+	for _, run := range inbox {
+		kept[run.Result] = true
+	}
+	for _, want := range []string{"while unpaired", "for another owner", "paired again"} {
+		if !kept[want] {
+			t.Fatalf("inbox results = %v, want %q kept", kept, want)
+		}
 	}
 }
 

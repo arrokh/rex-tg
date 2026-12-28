@@ -89,21 +89,47 @@ func (d *daemon) annotateCommand(chat, topic int64) {
 // nobody is paired. Launch and the picker run on any goroutine, so they
 // read the store rather than the core's cached owner.
 func (d *daemon) storedOwnerChat(ctx context.Context) int64 {
+	chat, _ := d.storedOwnerChatErr(ctx)
+	return chat
+}
+
+// storedOwnerChatErr is storedOwnerChat with the read error kept: nobody
+// paired is (0, nil), while a store error or a corrupt stored value is an
+// error, not "no owner".
+func (d *daemon) storedOwnerChatErr(ctx context.Context) (int64, error) {
 	v, ok, err := d.st.Get(ctx, "owner_chat_id")
-	if err != nil || !ok {
-		return 0
+	if err != nil {
+		return 0, err
 	}
-	n, _ := strconv.ParseInt(v, 10, 64)
-	return n
+	if !ok {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("stored owner_chat_id %q: %w", v, err)
+	}
+	return n, nil
 }
 
 // ownerTopic reports whether th is a topic of the paired owner's chat.
 // Topics of a previous owner stay open after unpair; they are never a
 // destination for the new owner's pages, notes, or templates, because
-// the sent-note copy would go to the revoked chat.
+// the sent-note copy would go to the revoked chat. A read error fails
+// closed: the topic is treated as not the owner's.
 func (d *daemon) ownerTopic(ctx context.Context, th store.Thread) bool {
-	chat := d.storedOwnerChat(ctx)
-	return chat != 0 && th.ChatID == chat
+	owner, _ := d.ownerTopicErr(ctx, th)
+	return owner
+}
+
+// ownerTopicErr is ownerTopic with the read error kept, for callers whose
+// not-owner action is destructive: a transient store error must not be
+// mistaken for a previous owner's topic.
+func (d *daemon) ownerTopicErr(ctx context.Context, th store.Thread) (bool, error) {
+	chat, err := d.storedOwnerChatErr(ctx)
+	if err != nil {
+		return false, err
+	}
+	return chat != 0 && th.ChatID == chat, nil
 }
 
 // Launch returns the page that a keyboard button opens (any goroutine). It

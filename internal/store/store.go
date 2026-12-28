@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"rex-tg/internal/metrics"
+
 	_ "modernc.org/sqlite" // database/sql driver "sqlite"
 )
 
@@ -555,13 +557,16 @@ func (s *Store) UpdateKV(ctx context.Context, set map[string]string, deleteKeys 
 
 // UpdateKVAndRefuseLiveInput is UpdateKV, and in the same transaction it
 // ends every live inbound row -- queued or typing -- as refused with the
-// given reason. `rex-tg unpair` uses it: input from the old owner must
-// not survive the revocation and type later, not even if the same
-// account pairs again after being secured. Typing rows count too: one
-// whose typing then fails before anything is pasted would otherwise be
-// written back to queued by the retry path, after the sweep. One
-// transaction, so a crash cannot leave the owner revoked with live
-// input still eligible, or the input ended with the owner still paired.
+// given reason, and ends the pending parts of every queued notice (see
+// endPendingNotices). `rex-tg unpair` uses it: input from the old owner
+// must not survive the revocation and type later, not even if the same
+// account pairs again after being secured, and rex-tg's own queued
+// notices must not deliver to the old owner's topics after the restart.
+// Typing rows count too: one whose typing then fails before anything is
+// pasted would otherwise be written back to queued by the retry path,
+// after the sweep. One transaction, so a crash cannot leave the owner
+// revoked with live input still eligible, or the input ended with the
+// owner still paired.
 func (s *Store) UpdateKVAndRefuseLiveInput(ctx context.Context, set map[string]string, deleteKeys []string, reason string) error {
 	_, err := s.updateKV(ctx, "", "", set, deleteKeys, reason)
 	return err
@@ -579,9 +584,11 @@ func (s *Store) UpdateKVIf(ctx context.Context, condKey, condValue string, set m
 }
 
 // refuseLiveReason, when non-empty, ends every queued or typing inbound
-// row as refused with that reason, inside the same transaction.
+// row as refused with that reason and ends the pending notice parts,
+// inside the same transaction.
 func (s *Store) updateKV(ctx context.Context, condKey, condValue string, set map[string]string, deleteKeys []string, refuseLiveReason string) (bool, error) {
 	applied := true
+	var events []metrics.Event
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		if condKey != "" {
 			r, err := tx.ExecContext(ctx, `UPDATE kv SET value=value WHERE key=? AND value=?`, condKey, condValue)
@@ -608,8 +615,14 @@ func (s *Store) updateKV(ctx context.Context, condKey, condValue string, set map
 			if _, err := tx.ExecContext(ctx, `UPDATE inbound SET state='refused', reason=? WHERE state IN ('queued','typing')`, refuseLiveReason); err != nil {
 				return fmt.Errorf("store: refuse live inbound: %w", err)
 			}
+			if err := endPendingNotices(ctx, tx, s.now(), &events); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
+	if err == nil {
+		s.emitDeliveryMetrics(events)
+	}
 	return applied, err
 }

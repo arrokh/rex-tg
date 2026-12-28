@@ -260,8 +260,11 @@ func (s *Store) CompleteAutomationRun(ctx context.Context, id, state, result str
 }
 
 // CompleteAutomationRunForOrigin stores the result and, when the exact source
-// conversation still owns the target topic, enqueues its notice in the same
-// transaction. A relink never redirects the result to the replacement agent.
+// conversation still owns the target topic and that owner is still paired,
+// enqueues its notice in the same transaction. A relink never redirects the
+// result to the replacement agent, and a run that finishes after unpair (or
+// after a different account paired) saves its result without queueing a
+// notice to the old owner's topic.
 func (s *Store) CompleteAutomationRunForOrigin(ctx context.Context, owner int64, id, state, result string, notice *OutboxItem) (completed, queued bool, err error) {
 	if (state != automation.Succeeded && state != automation.Failed && state != automation.Unknown) || len(result) > 16000 {
 		return false, false, errors.New("invalid automation run result")
@@ -278,6 +281,14 @@ func (s *Store) CompleteAutomationRunForOrigin(ctx context.Context, owner int64,
 		}
 		completed = true
 		if notice == nil || owner == 0 || notice.ThreadID <= 0 {
+			return nil
+		}
+		var paired bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+SELECT 1 FROM kv WHERE key='owner_user_id' AND value=?)`, fmt.Sprint(owner)).Scan(&paired); err != nil {
+			return err
+		}
+		if !paired {
 			return nil
 		}
 		var current bool
