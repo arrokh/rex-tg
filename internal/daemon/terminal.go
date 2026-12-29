@@ -25,6 +25,7 @@ const (
 	terminalPromptTime = 2 * time.Minute
 
 	lockStopped = "The agent stopped. You can read the screen, but you cannot type."
+	lockSession = "The agent has a new session. Connecting to it…"
 	lockPaused  = "Typing is paused. Send /unpause in the chat."
 	lockUnknown = "Rex does not answer, so typing is off."
 )
@@ -133,7 +134,11 @@ func (t *paneTerminal) Release() {
 func (t *paneTerminal) Lock() string {
 	ctx, cancel := context.WithTimeout(t.d.ctx, terminalCall)
 	defer cancel()
-	return t.lock(ctx)
+	reason := t.lock(ctx)
+	if reason == lockSession {
+		t.Close() // the page connects again, to the new session
+	}
+	return reason
 }
 
 // lock is why nothing may be typed now, or "". The topic must still have the
@@ -143,12 +148,18 @@ func (t *paneTerminal) lock(ctx context.Context) string {
 		return lockPaused
 	}
 	th, err := t.d.st.Thread(ctx, t.thread)
-	if err != nil || th.Status != store.ThreadLive || th.CurrentConversationID != t.conv {
+	if err != nil || th.Status != store.ThreadLive {
 		return lockStopped
+	}
+	if th.CurrentConversationID != t.conv {
+		return lockSession // such as after /clear
 	}
 	pane, ok, err := t.d.st.PaneByConversation(ctx, t.conv)
 	if err != nil || !ok || !pane.GoneAt.IsZero() || pane.Block != t.pane.Block {
 		return lockStopped
+	}
+	if pane.Session != t.pane.Session {
+		return lockSession // its tab moved to another Rex session
 	}
 	proc, err := t.live.Process(ctx)
 	if err != nil {
@@ -174,6 +185,11 @@ func (t *paneTerminal) Input(data string) miniapp.InputResult {
 		return miniapp.InputRefused
 	}
 	defer unlock()
+	select {
+	case <-t.end: // the page went away while this waited
+		return miniapp.InputRefused
+	default:
+	}
 	if t.lock(ctx) != "" {
 		return miniapp.InputRefused
 	}

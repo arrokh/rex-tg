@@ -78,6 +78,18 @@ func TestTerminalTypesOnlyToTheAgent(t *testing.T) {
 	input("typing is paused", "a", miniapp.InputRefused)
 	f.d.paused.Store(false)
 	input("and on again", "a", miniapp.InputTyped, "a")
+	term.conv++ // as after /clear
+	if got := term.Lock(); got != lockSession {
+		t.Errorf("lock after a new session %q", got)
+	}
+	select {
+	case <-term.end: // so that the page connects again
+	default:
+		t.Error("the Terminal of the old session stays open")
+	}
+	term.conv--
+	input("the page is gone", "a", miniapp.InputRefused)
+	term = newPaneTerminal(f.d, f.th, f.pane, pane)
 	if err := f.d.st.SetThreadStatus(f.d.ctx, f.th.ID, store.ThreadClosed); err != nil {
 		t.Fatal(err)
 	}

@@ -35,6 +35,9 @@ type Switcher interface {
 // are plain functions of it. The caller checks before every key that the agent
 // is still in front.
 type Switch interface {
+	// Before gets the screen from before the text was typed, so that an answer
+	// to an earlier change is not taken for the answer to this one.
+	Before(screen string)
 	Step(screen string) SwitchStep
 	// Cancel is the key that closes what the change left open, or "".
 	Cancel(screen string) string

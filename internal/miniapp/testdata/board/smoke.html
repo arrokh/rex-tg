@@ -383,6 +383,12 @@
       return button.textContent.trim() === "Cancel";
     }).click();
     await waitFor(function () { return !noteDrawer.open && !noteDrawer.isConnected; }, "closing Add a note");
+    answerBlock.click();
+    await waitFor(function () { return annotateDoc.querySelector(".drawer-sheet .sr-only"); }, "the button for screen readers");
+    annotateDoc.querySelector(".drawer-sheet .sr-only").click();
+    report(annotateDoc.querySelectorAll(".ans .picked").length === 1 && !!annotateDoc.querySelector(".pickpop:not([hidden])"),
+      "a screen reader can start to pick lines from the note");
+    Array.prototype.find.call(annotateDoc.querySelectorAll(".pickpop button"), function (button) { return button.textContent.trim() === "Cancel"; }).click();
     var points = annotateDoc.querySelectorAll(".ans li[data-bk]");
     var barButton = function (text) {
       return Array.prototype.find.call(annotateDoc.querySelectorAll(".abar button"), function (button) { return button.textContent.trim() === text; });

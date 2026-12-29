@@ -57,6 +57,7 @@ const (
 	terminalTicketTime = 30 * time.Second
 	terminalTick       = time.Second
 	terminalWrite      = 10 * time.Second
+	terminalPing       = 5 * time.Second
 	maxTerminals       = 6
 	maxTerminalInput   = 64 << 10
 )
@@ -247,6 +248,24 @@ func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	// A phone that loses its network does not say goodbye. Without this the pane
+	// would keep the phone's size.
+	go func() {
+		defer cancel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(s.pingEvery()):
+			}
+			c, stop := context.WithTimeout(ctx, 2*s.pingEvery())
+			err := web.Ping(c)
+			stop()
+			if err != nil {
+				return
+			}
+		}
+	}()
 	lock := "unknown"
 	checkLock := func() {
 		if l := t.Lock(); l != lock {
@@ -268,6 +287,9 @@ func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			checkLock()
 		case m := <-in:
+			if ctx.Err() != nil {
+				return // the page is gone: what it typed last is not typed later
+			}
 			if m.typed {
 				res := InputRefused
 				if ticket.ok() {
@@ -291,4 +313,11 @@ func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func (s *Server) pingEvery() time.Duration {
+	if s.terminalPing > 0 {
+		return s.terminalPing // tests
+	}
+	return terminalPing
 }

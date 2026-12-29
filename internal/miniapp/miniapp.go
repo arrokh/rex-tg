@@ -130,6 +130,7 @@ type Server struct {
 	terminalMu      sync.Mutex
 	terminalTickets map[string]terminalTicket
 	openTerminals   atomic.Int32
+	terminalPing    time.Duration // 0 means the constant
 }
 
 // New makes a server. botToken is used only to derive the key that checks

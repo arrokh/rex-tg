@@ -508,6 +508,9 @@ func (d *daemon) answerNote(th store.Thread, msg int64, key, hash string) (text 
 		}
 		err = d.pressNote(th, pane, key, label)
 	}
+	if errors.Is(err, errNoteUnread) {
+		return "Not confirmed: " + err.Error() + ".", true
+	}
 	if err != nil {
 		return "Not sent: " + err.Error() + ".", true
 	}
@@ -520,6 +523,7 @@ func (d *daemon) answerNote(th store.Thread, msg int64, key, hash string) (text 
 
 var (
 	errNoteSwallowed = errors.New("the agent did not take the key")
+	errNoteUnread    = errors.New("the key was pressed, but the screen could not be read. Look at the pane")
 	errNoteNotTaken  = errors.New("the note did not take the answer")
 )
 
@@ -542,7 +546,7 @@ func (d *daemon) pressNote(th store.Thread, pane store.Pane, key, label string) 
 	if err := d.noteKeyPress(th, pane, key); err != nil {
 		return err
 	}
-	input := ""
+	input, read := "", false
 	for deadline := time.Now().Add(d.timing.NoteKeyWait); time.Now().Before(deadline); {
 		if !sleepCtx(d.ctx, d.timing.VimPoll) {
 			return errors.New("rex-tg is stopping")
@@ -556,6 +560,10 @@ func (d *daemon) pressNote(th store.Thread, pane store.Pane, key, label string) 
 		}
 		lines := strings.Split(strings.TrimRight(screen, " \t\n"), "\n")
 		input = strings.TrimSpace(strings.TrimPrefix(lines[noteInput(lines)], "❯"))
+		read = true
+	}
+	if !read { // the digit may have worked: press nothing more
+		return errNoteUnread
 	}
 	switch input {
 	case "":

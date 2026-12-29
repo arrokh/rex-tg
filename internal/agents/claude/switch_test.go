@@ -253,4 +253,30 @@ func TestSwitchIgnoresOldText(t *testing.T) {
 	if key := sw.Cancel(newPicker().screen()); key != "escape" {
 		t.Errorf("Cancel = %q with a picker", key)
 	}
+	low := strings.Split(newPicker().screen(), "\n")
+	if key := sw.Cancel(strings.Join(low[len(low)-4:], "\n")); key != "escape" {
+		t.Errorf("Cancel = %q with a picker whose head is off the screen", key)
+	}
+}
+
+// The picker closed, but its answer is not drawn yet: an older answer above
+// belongs to an older change.
+func TestSwitchWaitsForItsOwnAnswer(t *testing.T) {
+	old := "❯ /model\n  ⎿  Set model to Opus 5.6 for this session only\n\n────\n❯ \n────\n"
+	sw := newSwitch(t, "model", "claude-haiku-5-5")
+	sw.Before(old)
+	p := newPicker()
+	for range 20 {
+		step := sw.Step(p.screen())
+		if step.Key == "" {
+			break
+		}
+		p.press(step.Key)
+	}
+	if step := sw.Step(old); !reflect.DeepEqual(step, agents.SwitchStep{}) {
+		t.Errorf("an old answer: %+v", step)
+	}
+	if step := sw.Step("❯ /model\n  ⎿  Set model to Haiku 5.5 for this session only\n\n" + "────\n❯ \n"); !step.Done {
+		t.Errorf("the new answer: %+v", step)
+	}
 }
