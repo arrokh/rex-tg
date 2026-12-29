@@ -465,8 +465,7 @@ func TestExternalBookmarksUIUsesTailnetRouteWithoutMiniAppCredentials(t *testing
 		`var keyMode = !externalMode && !localBrowserMode && !initData && !!key;`,
 		`{ "X-Rex-External-Bookmarks": "1" }`,
 		`new URL("/external/bookmarks", window.location.href).href`,
-		`openBrowser.hidden = !canOpenExternalBookmarks || externalBookmarksMode;`,
-		`button("Open in browser", "btn wide")`,
+		`if (canOpenExternalBookmarks && !externalBookmarksMode) { menuItem(openIcon, "Open in browser", openExternalBookmarksPage); }`,
 		`canOpenExternalBookmarks = p.can_open_external_bookmarks === true;`,
 	} {
 		if !strings.Contains(js, want) {
