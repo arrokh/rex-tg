@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -145,6 +146,78 @@ func (s *Store) Enqueue(ctx context.Context, item OutboxItem) (int64, bool, erro
 	}
 	s.emitDeliveryMetrics(events)
 	return id, ok, nil
+}
+
+// ownerChatStillPaired reports whether chatID is still the paired owner's
+// chat, taking the write lock first (the no-op UPDATE) so the answer and
+// the insert that follows it serialize against the unpair transaction:
+// either the insert commits before unpair and its sweep ends the pending
+// notice, or unpair commits first and this reports false. A plain read
+// before a separate insert would leave a window where a fresh notice
+// queues behind the sweep.
+func ownerChatStillPaired(ctx context.Context, tx *sql.Tx, chatID int64) (bool, error) {
+	res, err := tx.ExecContext(ctx, `UPDATE kv SET value=value WHERE key='owner_chat_id' AND value=?`,
+		strconv.FormatInt(chatID, 10))
+	if err != nil {
+		return false, fmt.Errorf("store: check paired owner: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// EnqueueIfOwnerChat is Enqueue, but only while chatID is still the paired
+// owner's chat, checked in the same transaction as the insert. owner is
+// false when that chat is no longer paired (unpaired, or a different
+// account paired since): nothing is inserted. inserted is as in Enqueue.
+func (s *Store) EnqueueIfOwnerChat(ctx context.Context, item OutboxItem, chatID int64) (id int64, inserted, owner bool, err error) {
+	var events []metrics.Event
+	now := s.now()
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if owner, err = ownerChatStillPaired(ctx, tx, chatID); err != nil || !owner {
+			return err
+		}
+		id, inserted, err = insertItem(ctx, tx, item, now, s.schemaVersion >= 7, &events)
+		return err
+	})
+	if err != nil {
+		return 0, false, false, err
+	}
+	s.emitDeliveryMetrics(events)
+	return id, inserted, owner, nil
+}
+
+// EnqueueWithInboundBodyIfOwnerChat is EnqueueWithInboundBody, but only
+// while chatID is still the paired owner's chat, checked in the same
+// transaction. When owner is false nothing changes: no notice is queued
+// and the inbound body is left as it was, so the caller decides what
+// happens to the marker.
+func (s *Store) EnqueueWithInboundBodyIfOwnerChat(ctx context.Context, updateID int64, body string, item OutboxItem, chatID int64) (id int64, inserted, owner bool, err error) {
+	var events []metrics.Event
+	now := s.now()
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if owner, err = ownerChatStillPaired(ctx, tx, chatID); err != nil || !owner {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE inbound SET body=? WHERE update_id=?`, body, updateID)
+		if err != nil {
+			return fmt.Errorf("store: set inbound body: %w", err)
+		}
+		if err := affected(res, fmt.Sprintf("store: inbound %d", updateID)); err != nil {
+			return err
+		}
+		id, inserted, err = insertItem(ctx, tx, item, now, s.schemaVersion >= 7, &events)
+		return err
+	})
+	if err != nil {
+		return 0, false, false, err
+	}
+	s.emitDeliveryMetrics(events)
+	return id, inserted, owner, nil
 }
 
 // EnqueueWithInboundBody stores retry metadata and its notice in one
