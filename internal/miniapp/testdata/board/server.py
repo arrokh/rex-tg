@@ -69,6 +69,8 @@ class FixtureServer(ThreadingHTTPServer):
         self.benchmark_replaced = False
         self.automation_history = False
         self.control_reads = 0
+        self.open_wait = 0.0
+        self.open_fail = 0
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -88,7 +90,36 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_json(self, payload, status=200, headers=None):
-        self.send_bytes(json.dumps(payload).encode(), "application/json; charset=utf-8", status, headers)
+        if getattr(self, "part", None) is not None:
+            self.part.append((status, payload))
+            return
+        # rex-tg never lets a browser keep data; a Back navigation would show it.
+        self.send_bytes(json.dumps(payload).encode(), "application/json; charset=utf-8", status, {"Cache-Control": "no-store", **(headers or {})})
+
+    def ask_part(self, path):
+        self.path, self.part = path, []
+        self.do_GET()
+        answer, self.part = self.part[0], None
+        return answer
+
+    def open_page(self, query):
+        """What /api/open of rex-tg does: the page and its first data in one answer."""
+        page_id = query.get("id", [""])[0]
+        if not page_id:
+            status, launch = self.ask_part("/api/launch?" + urlsplit(self.path).query)
+            if status != 200 or "page" not in launch:
+                return (launch, status) if status != 200 else ({"launch": launch}, 200)
+            page_id = launch["page"]
+        status, page = self.ask_part("/api/page?id=" + page_id)
+        if status != 200:
+            return page, status
+        first = {"control": "api/control?id=%s", "annotate": "api/annotate?id=%s"}.get(page["kind"])
+        out = {"id": page_id, "page": page}
+        if first:
+            status, data = self.ask_part("/" + first % page_id)
+            if status == 200:
+                out.update(path=first % page_id, data=data)
+        return out, 200
 
     def do_GET(self):
         request = urlsplit(self.path)
@@ -226,6 +257,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/ui-sdk-0.1.0-beta.24.css":
             self.send_bytes((ROOT / "third_party/ui-sdk-0.1.0-beta.24.css").read_bytes(), "text/css; charset=utf-8", headers={"Cache-Control": "public, max-age=604800, immutable"})
+            return
+        if path == "/test/state/open":
+            self.server.open_wait = float(query.get("wait", ["0"])[0])
+            self.server.open_fail = int(query.get("fail", ["0"])[0])
+            self.send_json({"ok": True})
+            return
+        if path == "/api/open":
+            time.sleep(self.server.open_wait)
+            if self.server.open_fail:
+                self.send_json({"error": "Synthetic refusal."}, self.server.open_fail)
+                return
+            self.send_json(*self.open_page(query))
             return
         if path == "/api/page":
             page_id = query.get("id", [""])[0]

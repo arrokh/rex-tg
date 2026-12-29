@@ -730,9 +730,6 @@ func (d *daemon) finishCloseThread(th store.Thread) {
 		dl.cancel()
 	}
 	d.forgetMac(threadID)
-	if err := d.forgetMacFollow(threadID); err != nil {
-		d.log.Warn("close topic: mac follow", "err", err)
-	}
 	if err := d.st.Delete(d.ctx, lastTurnKey(threadID)); err != nil {
 		d.log.Warn("close topic: last turn", "err", err)
 	}

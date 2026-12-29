@@ -178,13 +178,12 @@ type Tracker struct {
 	lastHTML          string // last HTML recorded for the progress message
 
 	// The hold of turns that start on the Mac (Settings.MacNotice). onMac,
-	// macPrompt, and macNote last across turns; quiet and fromTG belong to
-	// one turn.
+	// macPrompt, and macNote last across turns; quiet belongs to one
+	// turn.
 	onMac     bool   // the last prompt that a person typed came from the Mac
 	macPrompt string // that prompt, redacted and cut
 	macNote   string // the last notice HTML asked for
 	quiet     bool   // this turn is held: nothing of it is posted
-	fromTG    bool   // a message from Telegram is part of this turn
 
 	replyPosted         bool // text already queued for this turn; do not add a late Working
 	awaitingPromptReply bool // a steered Telegram prompt needs a separate reply message
@@ -266,12 +265,14 @@ func (t *Tracker) SteeredPrompt() {
 	t.commentary, t.commentaryKey, t.commentaryPending = "", "", false
 }
 
-// KeepShown lets the running turn end in Telegram, also when a prompt typed on
-// the Mac joins it. The turns after it are held as usual.
-func (t *Tracker) KeepShown() {
-	if t.ph == phActive {
-		t.fromTG = true
+// ToTelegram ends a hold as a message from Telegram does, without a prompt
+// (/last): a turn that still runs is shown.
+func (t *Tracker) ToTelegram() []Action {
+	if !t.onMac && !t.quiet {
+		return nil
 	}
+	t.onMac, t.quiet, t.macNote = false, false, ""
+	return []Action{MacBack{}}
 }
 
 // TerminalPrompt says that the prompt of the next event was typed in the Mini
@@ -305,10 +306,14 @@ func (t *Tracker) Event(ev agents.Event, echo bool, now time.Time) []Action {
 			t.startTurn(now)
 		}
 		if echo || remote {
-			t.fromTG, t.quiet = true, false // the rest of this turn is shown
+			t.quiet = false // the rest of this turn is shown
 		}
-		if hold && !t.shown && !t.fromTG {
-			t.quiet = true // a turn that Telegram already sees stays shown
+		if hold { // also a turn that Telegram saw so far: the newest prompt decides
+			t.quiet, t.awaitingPromptReply = true, false
+			if t.shown {
+				t.shown, t.lastHTML = false, ""
+				out = append(out, RemoveProgress{})
+			}
 		}
 		switch {
 		case hold:
@@ -460,7 +465,7 @@ func (t *Tracker) answer(out []Action, ev agents.Event, now time.Time) []Action 
 		}
 	}
 	if t.quiet || t.OnMac() {
-		out = t.macNotice(out) // also a shown turn that a Mac prompt joined
+		out = t.macNotice(out)
 	}
 	return out
 }
@@ -516,7 +521,7 @@ func (t *Tracker) finalize(out []Action, now time.Time) []Action {
 		out = t.finish(out)
 	}
 	if t.quiet || t.OnMac() {
-		out = t.macNotice(out) // also a shown turn that a Mac prompt joined
+		out = t.macNotice(out)
 	}
 	return out
 }
@@ -662,7 +667,6 @@ type Snapshot struct {
 	MacPrompt           string         `json:"mac_prompt,omitempty"`
 	MacNote             string         `json:"mac_note,omitempty"`
 	Quiet               bool           `json:"quiet,omitempty"`
-	FromTG              bool           `json:"from_tg,omitempty"`
 	AwaitingPromptReply bool           `json:"awaiting_prompt_reply,omitempty"`
 }
 
@@ -677,7 +681,7 @@ func (t *Tracker) Snapshot() Snapshot {
 		CommentaryPending: t.commentaryPending, CommentarySeen: t.commentarySeen,
 		Answered: t.answered, ReplyPosted: t.replyPosted, ErrText: t.errText,
 		Shown: t.shown, FinishHeld: t.finishHeld, LastHTML: t.lastHTML,
-		OnMac: t.onMac, MacPrompt: t.macPrompt, MacNote: t.macNote, Quiet: t.quiet, FromTG: t.fromTG,
+		OnMac: t.onMac, MacPrompt: t.macPrompt, MacNote: t.macNote, Quiet: t.quiet,
 		AwaitingPromptReply: t.awaitingPromptReply,
 	}
 	for _, c := range t.calls {
@@ -697,7 +701,7 @@ func Restore(cfg Config, s Settings, snap Snapshot) *Tracker {
 	t.replyPosted = snap.ReplyPosted
 	t.shown, t.finishHeld = snap.Shown, snap.FinishHeld
 	t.lastHTML = snap.LastHTML
-	t.onMac, t.macPrompt, t.macNote, t.quiet, t.fromTG = snap.OnMac, snap.MacPrompt, snap.MacNote, snap.Quiet, snap.FromTG
+	t.onMac, t.macPrompt, t.macNote, t.quiet = snap.OnMac, snap.MacPrompt, snap.MacNote, snap.Quiet
 	t.awaitingPromptReply = snap.AwaitingPromptReply
 	t.normalizeProgress = t.ph == phActive && t.shown && t.lastHTML != t.progressHTML()
 	t.dropHoldIfOff()

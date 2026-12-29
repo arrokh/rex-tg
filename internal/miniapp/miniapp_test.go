@@ -259,7 +259,7 @@ func TestSplitChangesViewStartsWithTheFullListAndReadableControls(t *testing.T) 
 func TestTopBarHasOneMenuAndNoCloseButton(t *testing.T) {
 	js, html := string(appJS), string(appHTML)
 	for _, want := range []string{
-		"} else if (fromKb && inTelegram) {\n        rootBack = closeMiniApp;",
+		"} else if (fromKb && inTelegram) {\n      rootBack = closeMiniApp;",
 		"else { topBack.hidden = !rootBack; }",
 		`menuItem(openIcon, "Open in browser", function () { openExternalFile(shownFile); })`,
 	} {

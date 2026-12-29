@@ -46,7 +46,7 @@ func (s *Server) dashboardShell(w http.ResponseWriter, r *http.Request) {
 		}
 		shell = localDashboardShell(w)
 	} else {
-		writeUnlessKnown(w, r, dashboardPage, version(dashboardPage))
+		writeUnlessKnown(w, r, dashboardPage, version(dashboardPage), "no-cache")
 		return
 	}
 	_, _ = w.Write(shell)

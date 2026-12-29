@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -16,7 +17,8 @@ import (
 
 // The page shells and their scripts are the same for everyone and hold no
 // data. A script has its version in its address, so a phone can keep it. The
-// phone asks for the shell each time, and gets it again only when it changed.
+// phone keeps the shell for a day. Every answer names the version of the
+// script, and a page with an older one loads itself again.
 
 var (
 	appShell       = versioned(appHTML, map[string][]byte{"/app.js": appJS})
@@ -24,6 +26,10 @@ var (
 	gzipWriters    = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
 	timingViewName = regexp.MustCompile(`^[a-z]{1,16}$`)
 )
+
+const appVersionHeader = "X-Rex-App"
+
+var appVersion = version(appJS)
 
 func version(b []byte) string { return fmt.Sprintf("%.12x", sha256.Sum256(b)) }
 
@@ -45,14 +51,14 @@ func (s *Server) script(js []byte) http.HandlerFunc {
 			_, _ = w.Write(js)
 			return
 		}
-		writeUnlessKnown(w, r, js, v)
+		writeUnlessKnown(w, r, js, v, "no-cache")
 	}
 }
 
 // writeUnlessKnown sends b, or only "not modified" when the browser has it.
-func writeUnlessKnown(w http.ResponseWriter, r *http.Request, b []byte, v string) {
+func writeUnlessKnown(w http.ResponseWriter, r *http.Request, b []byte, v, keep string) {
 	etag := `W/"` + v + `"`
-	w.Header().Set("Cache-Control", "no-cache") // keep it, but ask each time
+	w.Header().Set("Cache-Control", keep)
 	w.Header().Set("ETag", etag)
 	for _, known := range strings.Split(r.Header.Get("If-None-Match"), ",") {
 		if strings.TrimSpace(known) == etag {
@@ -123,6 +129,7 @@ func (g *gzipResponse) begin(b []byte) {
 	if h.Get("Content-Type") == "" && len(b) > 0 {
 		h.Set("Content-Type", http.DetectContentType(b))
 	}
+	h.Set(appVersionHeader, appVersion)
 	h.Set("Server-Timing", fmt.Sprintf("app;dur=%.1f", float64(time.Since(g.start).Microseconds())/1000))
 	if compressible(h.Get("Content-Type")) && h.Get("Content-Encoding") == "" && h.Get("Content-Range") == "" && g.code != http.StatusPartialContent {
 		h.Add("Vary", "Accept-Encoding")
@@ -175,7 +182,8 @@ type pageTiming struct {
 	Shell  int    `json:"shell"`  // the shell arrived
 	Script int    `json:"script"` // the scripts ran
 	Shown  int    `json:"shown"`  // the content is on the screen
-	Total  int    `json:"total"`  // the same, from the first load of a keyboard button
+	Last   bool   `json:"last"`   // that content was the last known one
+	Fresh  int    `json:"fresh"`  // the Mac's answer arrived; 0: not yet
 }
 
 const maxTiming = 10 * 60 * 1000
@@ -186,7 +194,7 @@ func (s *Server) timing(w http.ResponseWriter, r *http.Request) {
 	}
 	var t pageTiming
 	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512)).Decode(&t)
-	for _, ms := range []int{t.Shell, t.Script, t.Shown, t.Total} {
+	for _, ms := range []int{t.Shell, t.Script, t.Shown, t.Fresh} {
 		if ms < 0 || ms > maxTiming {
 			err = io.ErrUnexpectedEOF
 		}
@@ -196,7 +204,95 @@ func (s *Server) timing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.log != nil {
-		s.log.Info("mini app: page shown", "view", t.View, "script_cached", t.Cached, "shell_ms", t.Shell, "script_ms", t.Script, "shown_ms", t.Shown, "total_ms", t.Total)
+		s.log.Info("mini app: page shown", "view", t.View, "script_cached", t.Cached, "shell_ms", t.Shell, "script_ms", t.Script, "shown_ms", t.Shown, "last_known", t.Last, "fresh_ms", t.Fresh)
 	}
 	_, _ = io.WriteString(w, `{"ok":true}`)
+}
+
+// opened is one answer with everything that a page needs to show itself, so
+// a page opens with one trip to the Mac.
+type opened struct {
+	Launch json.RawMessage `json:"launch,omitempty"` // a keyboard button that opens no page: a picker or an error
+	ID     string          `json:"id,omitempty"`
+	Page   json.RawMessage `json:"page,omitempty"` // the answer of /api/page
+	Path   string          `json:"path,omitempty"` // the page's first request,
+	Data   json.RawMessage `json:"data,omitempty"` // and its answer
+}
+
+// firstRequest is what a page of this kind asks for first. Slow answers are
+// left out, as they would hold back the page.
+var firstRequest = map[string]string{
+	KindControl: "api/control?id=%s", KindAnnotate: "api/annotate?id=%s", KindConfig: "api/config?id=%s",
+	KindTemplates: "api/templates?id=%s", KindBookmarks: "api/bookmarks?id=%s",
+	KindFiles: "api/files?id=%s&path=", KindProject: "api/files?id=%s&path=",
+}
+
+// open answers /api/open?id=… and /api/open?go=…[&t=…][&conv=…]. Each part comes from
+// its own handler, with this request's identity, so each makes its own checks.
+func (s *Server) open(handler http.Handler) http.HandlerFunc {
+	ask := func(r *http.Request, path string) *partAnswer {
+		part := r.Clone(r.Context())
+		u, err := url.Parse("/" + path)
+		if err != nil {
+			return &partAnswer{header: http.Header{}, code: http.StatusBadRequest}
+		}
+		part.URL, part.RequestURI = u, u.RequestURI()
+		a := &partAnswer{header: http.Header{}, code: http.StatusOK}
+		handler.ServeHTTP(a, part)
+		return a
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.allowed(w, r) {
+			return
+		}
+		q := r.URL.Query()
+		out := opened{ID: q.Get("id")}
+		if out.ID == "" {
+			a := ask(r, "api/launch?"+r.URL.RawQuery)
+			var l LaunchResult
+			if a.code != http.StatusOK || json.Unmarshal(a.body.Bytes(), &l) != nil {
+				a.copyTo(w)
+				return
+			}
+			if l.Page == "" {
+				_ = json.NewEncoder(w).Encode(opened{Launch: a.body.Bytes()})
+				return
+			}
+			out.ID = l.Page
+		}
+		id := url.QueryEscape(out.ID)
+		page := ask(r, "api/page?id="+id)
+		var p struct {
+			Kind string `json:"kind"`
+		}
+		if page.code != http.StatusOK || json.Unmarshal(page.body.Bytes(), &p) != nil {
+			page.copyTo(w)
+			return
+		}
+		out.Page = page.body.Bytes()
+		if first := firstRequest[p.Kind]; first != "" {
+			// Without this part the page asks by itself, and shows the problem.
+			first = fmt.Sprintf(first, id)
+			if a := ask(r, first); a.code == http.StatusOK && json.Valid(a.body.Bytes()) {
+				out.Path, out.Data = first, a.body.Bytes()
+			}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}
+}
+
+// partAnswer keeps the answer of one handler in memory.
+type partAnswer struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (a *partAnswer) Header() http.Header         { return a.header }
+func (a *partAnswer) WriteHeader(code int)        { a.code = code }
+func (a *partAnswer) Write(b []byte) (int, error) { return a.body.Write(b) }
+
+func (a *partAnswer) copyTo(w http.ResponseWriter) {
+	w.WriteHeader(a.code)
+	_, _ = w.Write(a.body.Bytes())
 }

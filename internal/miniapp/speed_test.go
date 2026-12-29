@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -44,7 +45,7 @@ func TestPageOpensAgainFromTheCache(t *testing.T) {
 	zip := map[string]string{"Accept-Encoding": "gzip, br"}
 	shell := rawGet(t, h, "/app?p=a1", zip)
 	html := unzip(t, shell.Body.Bytes())
-	if shell.Header().Get("Cache-Control") != "no-cache" || shell.Header().Get("Vary") != "Accept-Encoding" || !bytes.Equal(html, appShell) {
+	if shell.Header().Get("Cache-Control") != "private, max-age=86400" || shell.Header().Get("Vary") != "Accept-Encoding" || !bytes.Equal(html, appShell) {
 		t.Fatalf("shell: %v", shell.Header())
 	}
 	script := regexp.MustCompile(`/app\.js\?v=[0-9a-f]{24}`).Find(html)
@@ -129,17 +130,52 @@ func TestPageTiming(t *testing.T) {
 	defer srv.Close()
 	c := caller{t, srv.URL}
 	key := map[string]string{"X-Rex-Key": testKey}
-	const good = `{"view":"annotate","cached":true,"shell":40,"script":90,"shown":200,"total":450}`
+	const good = `{"view":"annotate","cached":true,"shell":40,"script":90,"shown":200,"last":true,"fresh":450}`
 	if code, _ := c.do("POST", "/api/timing", nil, good); code == http.StatusOK || log.Len() > 0 && strings.Contains(log.String(), "page shown") {
 		t.Errorf("without a login: %d, %s", code, log.String())
 	}
 	if code, _ := c.do("POST", "/api/timing", key, good); code != http.StatusOK ||
-		!strings.Contains(log.String(), "view=annotate script_cached=true shell_ms=40 script_ms=90 shown_ms=200 total_ms=450") {
+		!strings.Contains(log.String(), "view=annotate script_cached=true shell_ms=40 script_ms=90 shown_ms=200 last_known=true fresh_ms=450") {
 		t.Errorf("code %d, log %s", code, log.String())
 	}
 	for _, bad := range []string{`{"view":"a b"}`, `{"view":"annotate","shown":-1}`, `{"view":"annotate","shown":99999999}`, `x`} {
 		if code, _ := c.do("POST", "/api/timing", key, bad); code != http.StatusBadRequest {
 			t.Errorf("%s: %d", bad, code)
+		}
+	}
+}
+
+// One request opens a page, also from a keyboard button, and each part keeps
+// its own checks.
+func TestOpenAnswersInOneTrip(t *testing.T) {
+	s, _, _, _ := newKeyServer(t)
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	c := caller{t, srv.URL}
+	key := map[string]string{"X-Rex-Key": testKey}
+	for _, path := range []string{"/api/open?id=an1", "/api/open?go=annotate&t=7"} {
+		code, got := c.do("GET", path, key, "")
+		page, _ := got["page"].(map[string]any)
+		data, _ := got["data"].(map[string]any)
+		if code != http.StatusOK || got["id"] != "an1" || page["kind"] != "annotate" || got["path"] != "api/annotate?id=an1" || len(data["items"].([]any)) != 2 {
+			t.Fatalf("%s: %d %v", path, code, got)
+		}
+		_, alone := c.do("GET", "/api/annotate?id=an1", key, "")
+		if !reflect.DeepEqual(data, alone) {
+			t.Errorf("%s: the data differs from its own request", path)
+		}
+	}
+	if code, got := c.do("GET", "/api/open?go=annotate", key, ""); code != http.StatusOK || got["page"] != nil || got["launch"].(map[string]any)["pick"] == nil {
+		t.Errorf("a button without a topic: %d %v", code, got)
+	}
+	for path, want := range map[string]int{"/api/open?id=none": http.StatusNotFound, "/api/open?go=nothing": http.StatusBadRequest} {
+		if code, got := c.do("GET", path, key, ""); code != want || got["error"] == nil {
+			t.Errorf("%s: %d %v, want %d", path, code, got, want)
+		}
+	}
+	for _, bad := range []map[string]string{nil, {"X-Rex-Key": "wrong"}} {
+		if code, got := c.do("GET", "/api/open?id=an1", bad, ""); code == http.StatusOK || got["page"] != nil {
+			t.Errorf("refused login: %d %v", code, got)
 		}
 	}
 }

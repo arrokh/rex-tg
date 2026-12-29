@@ -264,34 +264,91 @@
   // api reads path; with a body it posts it as JSON. A read (no body) with
   // wait stops after wait ms; a post is never stopped, so an action does not
   // look failed while it runs.
+  // The last panel and the last answers of a topic stay on this phone, so a
+  // page shows them at once. Nothing on it can be used until the Mac's answer
+  // is here (stale). Terminal, screen, and Peek are never kept.
+  var stale = false, ready = {}, onFresh = null;
+  var snapPrefix = "rex-tg.last.", snapMax = 8, snapAge = 7 * 24 * 3600 * 1000, snapSize = 400000;
+  var keepsLast = !(localBrowserMode || externalBookmarksMode || externalAnswerMode || externalAnnotateMode);
+  function snapNames() {
+    var names = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        if (localStorage.key(i).indexOf(snapPrefix) === 0) { names.push(localStorage.key(i)); }
+      }
+    } catch (e) { /* no storage */ }
+    return names;
+  }
+  function snapRead(name) {
+    if (!keepsLast) { return null; }
+    try {
+      var s = JSON.parse(load(name) || "null");
+      return s && Date.now() - s.at < snapAge && s.open && s.open.page && s.open.data ? s : null;
+    } catch (e) { return null; }
+  }
+  function forgetLast() { snapNames().forEach(function (n) { save(n, null); }); }
+  function snapKeep(name, open) {
+    if (!keepsLast || !open.data || (open.page.kind !== "control" && open.page.kind !== "annotate")) { return; }
+    var text = JSON.stringify({ at: Date.now(), open: open });
+    if (text.length > snapSize) { save(name, null); return; }
+    save(name, text);
+    var old = snapNames().map(function (n) {
+      var at = 0;
+      try { at = JSON.parse(load(n)).at || 0; } catch (e) { /* the oldest */ }
+      return { name: n, at: at };
+    }).sort(function (a, b) { return b.at - a.at; });
+    old.slice(snapMax).forEach(function (x) { save(x.name, null); });
+  }
+
   // How long the page took to open goes to rex-tg's log on the Mac: numbers
   // only. viewKind is set once the kind of the page is known.
-  var viewKind = "", openedAt = 0;
+  var viewKind = "", freshAt = 0;
   function shownSoon() {
     var view = viewKind;
     viewKind = "";
+    var last = stale;
     if (!view || localBrowserMode || externalBookmarksMode || externalAnswerMode || externalAnnotateMode) { return; }
     // The next frame has the content; the timeout after it runs once it is drawn.
     requestAnimationFrame(function () {
       setTimeout(function () {
         var shown = Math.round(performance.now());
-        setTimeout(function () { sendTiming(view, shown); }, 1500);
+        setTimeout(function () { sendTiming(view, shown, last); }, 1500);
       }, 0);
     });
   }
-  function sendTiming(view, shown) {
+  function sendTiming(view, shown, last) {
     try {
       var nav = performance.getEntriesByType("navigation")[0];
       var script = performance.getEntriesByType("resource").filter(function (e) { return /\/app\.js/.test(e.name); })[0];
       api("api/timing", {
-        view: view, shown: shown, total: openedAt ? Math.round(performance.timeOrigin + shown - openedAt) : shown,
+        view: view, shown: shown, last: last, fresh: freshAt,
         shell: nav ? Math.round(nav.responseEnd) : 0, script: scriptAt,
         cached: !!script && script.transferSize === 0 && script.decodedBodySize > 0
       }).catch(function () {});
     } catch (e) { /* no timings here */ }
   }
 
+  // A page kept from an older rex-tg loads itself again, once for each version.
+  var ownVersion = ((document.currentScript && document.currentScript.src || "").match(/[?&]v=([0-9a-f]+)/) || [])[1];
+  function checkVersion(now) {
+    if (!now || !ownVersion || now === ownVersion) { return; }
+    try {
+      if (sessionStorage.getItem("rex-tg.version") === now) { return; }
+      sessionStorage.setItem("rex-tg.version", now);
+    } catch (e) { return; }
+    location.reload();
+  }
+
   function api(path, body, wait) {
+    if (body === undefined && ready[path]) {
+      var known = ready[path];
+      delete ready[path];
+      if (viewKind) { shownSoon(); }
+      return Promise.resolve(known);
+    }
+    if (body !== undefined && stale && path !== "api/timing") {
+      return Promise.reject(new Error("The page is still updating. Try again in a moment."));
+    }
     var headers;
     if (externalBookmarksMode) { headers = { "X-Rex-External-Bookmarks": "1" }; }
     else if (externalAnswerMode) { headers = { "X-Rex-External-Answer": "1" }; }
@@ -332,7 +389,7 @@
       });
     }).then(function (answer) {
       clearTimeout(timer);
-      if (viewKind && body === undefined) { shownSoon(); }
+      if (viewKind && body === undefined && path.indexOf("api/open?") !== 0) { shownSoon(); }
       return answer;
     }, function (e) {
       clearTimeout(timer);
@@ -4946,7 +5003,7 @@
           render();
           boardRefreshStatus(boardCheckingLink ? "Board refreshed. Choose an available session card." : "", false, false);
           boardCheckingLink = false;
-          restoreBoardReturn();
+          if (!stale) { restoreBoardReturn(); } // it moves the focus, once
         })
         .catch(function (e) {
           if (mine !== asked) { return; }
@@ -4972,6 +5029,7 @@
     window.addEventListener("online", function () { boardRetryDelay = 5000; refresh(true); });
     setTab(tab);
     refresh();
+    onFresh = function () { refresh(); };
   }
 
   // --- the keyboard's buttons: launch ---
@@ -4994,24 +5052,13 @@
     setBack(null);
     setTitle(viewName[go] || "rex-tg");
     setSubtitle("");
-    skeletons(3);
-    api("api/launch?go=" + encodeURIComponent(go) + (thread ? "&t=" + encodeURIComponent(thread) : ""))
-      .then(function (r) {
-        if (r.page) {
-          try { sessionStorage.setItem("rex-tg.opened", String(performance.timeOrigin)); } catch (e) { /* only for the timing */ }
-          location.replace(appURL({ p: r.page, from: "kb" }));
-          return;
-        }
-        page.removeAttribute("style");
-        page.className = "";
-        page.textContent = "";
-        if (r.pick) { picker(go, r.pick); return; }
-        launchError(r.error || "This page could not be opened.");
-      })
-      .catch(function (e) {
-        page.removeAttribute("style");
-        launchError(e.message || "This page could not be opened.");
-      });
+    openPage("go=" + encodeURIComponent(go) + (thread ? "&t=" + encodeURIComponent(thread) : ""), thread || go === "panel" ? go + ":" + thread : "", function (r) {
+      page.removeAttribute("style");
+      page.className = "";
+      page.textContent = "";
+      if (r.pick) { picker(go, r.pick); return; }
+      launchError(r.error || "This page could not be opened.");
+    });
   }
 
   function launchError(msg) {
@@ -5245,6 +5292,7 @@
     // A Mini App may open with body focused. Focus the first answer after it is rendered.
     // After a sheet closes, defer only while its opener remains focused.
     function focusInitialBlock(afterSheet) {
+      if (stale) { return; } // onFresh does it
       if (!initialFocusPending) { return; }
       if (hasOpenSheet()) { return; }
       var active = document.activeElement;
@@ -6078,14 +6126,29 @@
       }
     }
 
+    var firstItems = "";
+    if (!whole && !initial) {
+      // The kept answers give way to the Mac's, when these are different.
+      onFresh = function () {
+        var path = "api/annotate?id=" + encodeURIComponent(id);
+        if (ready[path] && JSON.stringify(ready[path]) === firstItems) { delete ready[path]; focusInitialBlock(); return; }
+        stopPicking();
+        list.textContent = "";
+        oldest = 0;
+        more = firstLoad = true;
+        failed = "";
+        loadMore();
+      };
+    }
     function loadMore() {
-      if (loading || (!more && !failed)) { return; }
+      if (loading || (!more && !failed) || (stale && !firstLoad)) { return; }
       loading = true;
       failed = "";
       drawFoot();
       api("api/annotate?id=" + encodeURIComponent(id) + (oldest ? "&before=" + encodeURIComponent(oldest) : ""))
         .then(function (r) {
           if (r.title && firstLoad) { pageHead("annotate", r.title); }
+          if (firstLoad) { firstItems = JSON.stringify(r); }
           firstLoad = false;
           (r.items || []).forEach(function (it) {
             list.appendChild(card(it));
@@ -6867,45 +6930,114 @@
     launch(goView, params.get("t") || "");
     return;
   }
-  try {
-    openedAt = fromKb ? Number(sessionStorage.getItem("rex-tg.opened")) || 0 : 0;
-    sessionStorage.removeItem("rex-tg.opened");
-  } catch (e) { /* only for the timing */ }
-  api("api/page?id=" + encodeURIComponent(id))
-    .then(function (p) {
-      viewKind = p.kind;
-      pageHead(p.kind, p.title);
-      canOpenExternalHTML = p.can_open_external_html === true;
-      canOpenExternalVideo = p.can_open_external_video === true;
-      canOpenExternalPDF = p.can_open_external_pdf === true;
-      canOpenExternalBookmarks = p.can_open_external_bookmarks === true;
-      canOpenExternalAnswer = p.can_open_external_answer === true;
-      var from = params.get("from");
-      if (p.kind !== "control" && from === "board") {
-        rootBack = backToBoard;
-      } else if (p.kind !== "control" && from === "panel") {
-        rootBack = backToPanel;
-      } else if (fromKb && inTelegram) {
-        rootBack = closeMiniApp;
-      }
-      setBack(null);
-      if (p.kind === "screen") { liveScreen(); return; }
-      if (p.kind === "files") { fileBrowser(p.title || "Files", null, p.initial_file); return; }
-      if (p.kind === "changes") { changesView(); return; }
-      if (p.kind === "project") { projectView(p); return; }
-      if (p.kind === "config") { configPage(); return; }
-      if (p.kind === "control") { controlPanel(); return; }
-      if (p.kind === "annotate") { annotatePage(p, false); return; }
-      if (p.kind === "templates") { templatesPage(p); return; }
-      if (p.kind === "bookmarks") { bookmarksView(); return; }
-      page.className = "";
-      page.innerHTML = p.html; // rendered and escaped by rex-tg
-      scrollTables(page);
-      if (p.kind === "answer") { annotatePage(p, true); }
-      renderMermaid(page);
-      shownSoon();
-    })
-    .catch(function (e) {
-      note(e.message || "This page could not be loaded.");
-    });
+  openPage("id=" + encodeURIComponent(id), id, null);
+
+  // openPage shows what this phone kept of the page, if anything, and then what
+  // the Mac answers. noPage gets the answer of a button that opens no page.
+  function openPage(query, name, noPage) {
+    var key = name ? snapPrefix + name : "", kept = key ? snapRead(key) : null;
+    if (kept) {
+      stale = true;
+      use(kept.open);
+      page.inert = true;
+      page.setAttribute("aria-busy", "true");
+    } else if (noPage) { skeletons(3); }
+    ask();
+
+    function ask() {
+      api("api/open?" + query).then(function (r) {
+        freshAt = Math.round(performance.now());
+        if (!r.page) {
+          if (kept) { save(key, null); location.reload(); return; }
+          noPage(r.launch || {});
+          return;
+        }
+        if (!kept) { use(r); }
+        else if (!refreshKept(r)) { save(key, null); location.reload(); return; }
+        if (key) { snapKeep(key, r); }
+      }).catch(function (e) {
+        if (e.status === 401 || e.status === 403) { forgetLast(); }
+        if (kept && (!e.status || e.status >= 500)) { waiting(true); setTimeout(ask, 5000); return; }
+        if (kept) { save(key, null); location.reload(); return; }
+        page.removeAttribute("style");
+        if (noPage) { launchError(e.message || "This page could not be opened."); }
+        else { note(e.message || "This page could not be loaded."); }
+      });
+    }
+    // A page of another session or kind is not an update of the kept one.
+    function refreshKept(r) {
+      var a = kept.open.page, b = r.page;
+      if (r.id !== kept.open.id || a.kind !== b.kind || a.thread !== b.thread || a.conv !== b.conv || !onFresh) { return false; }
+      stale = false;
+      waiting(false);
+      page.inert = false;
+      page.removeAttribute("aria-busy");
+      Object.keys(b).forEach(function (k) { a[k] = b[k]; }); // the view holds this object
+      setLinks(b);
+      if (r.data) { ready[r.path] = r.data; }
+      onFresh();
+      return true;
+    }
+    function waiting(on) {
+      var line = document.getElementById("kept-note");
+      if (!on) { if (line) { line.remove(); } return; }
+      if (line) { return; }
+      line = el("p", "kept-note", "The Mac does not answer. These are the last known data.");
+      line.id = "kept-note";
+      line.setAttribute("role", "status");
+      page.parentNode.insertBefore(line, page);
+    }
+  }
+
+  function setLinks(p) {
+    canOpenExternalHTML = p.can_open_external_html === true;
+    canOpenExternalVideo = p.can_open_external_video === true;
+    canOpenExternalPDF = p.can_open_external_pdf === true;
+    canOpenExternalBookmarks = p.can_open_external_bookmarks === true;
+    canOpenExternalAnswer = p.can_open_external_answer === true;
+  }
+
+  function use(r) {
+    if (r.id !== id) { // from a keyboard button: a reload opens the page itself
+      id = r.id;
+      fromKb = true;
+      try { history.replaceState(history.state, "", appURL({ p: id, from: "kb" })); } catch (e) { /* the address stays */ }
+      params = new URLSearchParams(location.search);
+      page.removeAttribute("style");
+    }
+    page.className = "";
+    page.textContent = "";
+    if (r.data) { ready[r.path] = r.data; }
+    showPage(r.page);
+  }
+
+  function showPage(p) {
+    viewKind = p.kind;
+    pageHead(p.kind, p.title);
+    setLinks(p);
+    var from = params.get("from");
+    if (p.kind !== "control" && from === "board") {
+      rootBack = backToBoard;
+    } else if (p.kind !== "control" && from === "panel") {
+      rootBack = backToPanel;
+    } else if (fromKb && inTelegram) {
+      rootBack = closeMiniApp;
+    }
+    setBack(null);
+    if (p.kind === "screen") { liveScreen(); return; }
+    if (p.kind === "files") { fileBrowser(p.title || "Files", null, p.initial_file); return; }
+    if (p.kind === "changes") { changesView(); return; }
+    if (p.kind === "project") { projectView(p); return; }
+    if (p.kind === "config") { configPage(); return; }
+    if (p.kind === "control") { controlPanel(); return; }
+    if (p.kind === "annotate") { annotatePage(p, false); return; }
+    if (p.kind === "templates") { templatesPage(p); return; }
+    if (p.kind === "bookmarks") { bookmarksView(); return; }
+    page.className = "";
+    page.innerHTML = p.html; // rendered and escaped by rex-tg
+    scrollTables(page);
+    if (p.kind === "answer") { annotatePage(p, true); }
+    renderMermaid(page);
+    shownSoon();
+  }
 })();

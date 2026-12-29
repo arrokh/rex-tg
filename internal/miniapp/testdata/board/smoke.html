@@ -975,6 +975,28 @@
     report(newAgentErrors.length === 0 && folderList.firstElementChild.getAttribute("role") === "listitem",
       "New agent handles an empty folder list without errors");
 
+    // The last known page: at once, not usable, and then the Mac's answer.
+    var openAnnotate = async function (state) {
+      await fetch("/test/state/open?" + state);
+      frame.src = "/app?p=fixture-annotate-505&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key") + "&n=" + state;
+    };
+    var lastPage = function () { var d = appDocument(), p = d && d.getElementById("page"); return currentQuery().get("n") && p ? p : null; };
+    var kept = function () { return Object.keys(localStorage).filter(function (k) { return k.indexOf("rex-tg.last.") === 0; }); };
+    await openAnnotate("wait=0");
+    await waitFor(function () { return currentQuery().get("n") === "wait=0" && lastPage() && lastPage().querySelector(".ans") && !lastPage().inert && kept().indexOf("rex-tg.last.fixture-annotate-505") >= 0; }, "the page that is kept");
+    await openAnnotate("wait=1.5");
+    await waitFor(function () { return currentQuery().get("n") === "wait=1.5" && lastPage() && lastPage().querySelector(".ans"); }, "the last known answers");
+    report(lastPage().inert && lastPage().getAttribute("aria-busy") === "true", "the last known answers show before the Mac answers, and cannot be used yet");
+    await waitFor(function () { return !lastPage().inert; }, "the Mac's answer");
+    report(lastPage().querySelectorAll(".ans-card").length === 1 && !lastPage().hasAttribute("aria-busy"), "the Mac's answer takes over without doubling the answers");
+    await openAnnotate("fail=503");
+    await waitFor(function () { return currentQuery().get("n") === "fail=503" && lastPage() && appDocument().getElementById("kept-note"); }, "the note about old data");
+    report(lastPage().inert && !!lastPage().querySelector(".ans"), "without the Mac the last known answers stay, with a note, and cannot be used");
+    await openAnnotate("fail=403");
+    await waitFor(function () { return currentQuery().get("n") === "fail=403" && lastPage() && lastPage().textContent.indexOf("Synthetic refusal.") >= 0; }, "the refusal");
+    report(kept().length === 0 && !lastPage().querySelector(".ans"), "a refusal removes everything that the phone kept");
+    await fetch("/test/state/open?");
+
     result.dataset.result = "passed";
     result.textContent = "PASS — synthetic Board browser checks completed.";
   }

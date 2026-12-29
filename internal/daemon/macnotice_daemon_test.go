@@ -261,39 +261,25 @@ func TestLastCommandHoldsAgainWhenTheMacIsUsed(t *testing.T) {
 	e.never("a chat of the Mac", 400*time.Millisecond, func() bool {
 		return e.hasText(thread, "second answer") || e.hasText(thread, "third answer") || e.hasText(thread, "You (on Mac)")
 	})
-	e.say(thread, "/last off")
-	e.waitText(thread, "Nothing to stop")
 }
 
-// A prompt typed on the Mac while the turn of /last still runs joins it. The
-// answer that /last promised still comes; the next turn is held.
-func TestLastCommandKeepsTheAnswerOfAJoinedTurn(t *testing.T) {
+// The newest prompt decides, also inside one turn: a Mac prompt that joins a
+// turn from Telegram holds its answer, and its progress message goes.
+func TestNewestPromptDecidesInsideATurn(t *testing.T) {
 	e, p, thread := macHoldTopic(t, "pi-mac-joined")
-	p.User("a long task on the mac")
+	e.say(thread, "a long task from the phone")
+	e.waitFor("the paste", func() bool { return len(e.pastes()) == 1 })
+	p.User("a long task from the phone")
+	p.ToolCall("c1", "make test")
+	e.waitFor("the progress message", func() bool { return e.hasText(thread, "Working") })
+	p.User("one more thing, on the mac")
 	e.waitText(thread, "In use on the Mac")
-	e.say(thread, "/last")
-	e.waitText(thread, "come here until you type on the Mac")
-	time.Sleep(5 * time.Millisecond) // later than /last
-	p.User("one more thing")
-	p.Final("the answer that was promised")
-	e.waitText(thread, "the answer that was promised")
-	p.User("the next task")
+	e.waitFor("no progress message", func() bool { return !e.hasText(thread, "Working") })
+	p.ToolResult("c1")
 	p.Final("an answer for the mac")
 	e.never("a chat of the Mac", 400*time.Millisecond, func() bool { return e.hasText(thread, "an answer for the mac") })
-}
-
-// A prompt from Telegram keeps the focus of /last, and /last off ends it.
-func TestLastCommandKeepsTheFocusForTelegram(t *testing.T) {
-	e, p, thread := macHoldTopic(t, "pi-mac-focus")
 	e.say(thread, "/last")
-	e.waitText(thread, "come here until you type on the Mac")
-	e.say(thread, "from the phone")
-	e.waitFor("the paste", func() bool { return len(e.pastes()) == 1 })
-	p.User("from the phone")
-	p.Final("answer for the phone")
-	e.waitText(thread, "answer for the phone")
-	e.say(thread, "/last off")
-	e.waitText(thread, "no longer move here")
+	e.waitText(thread, "an answer for the mac")
 }
 
 // Without a hold, /last reads the session's transcript. It sends the answer

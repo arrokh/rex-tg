@@ -348,13 +348,14 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
 			shell = bytes.Replace(appShell, []byte(telegramWebAppScript), nil, 1)
 		} else {
-			writeUnlessKnown(w, r, appShell, version(appShell))
+			writeUnlessKnown(w, r, appShell, version(appShell), "private, max-age=86400")
 			return
 		}
 		_, _ = w.Write(shell)
 	})
 	mux.HandleFunc("GET /app.js", s.script(appJS))
 	mux.HandleFunc("POST /api/timing", s.timing)
+	mux.HandleFunc("GET /api/open", s.open(mux))
 	mux.HandleFunc("GET /dashboard", s.dashboardShell)
 	mux.HandleFunc("GET /dashboard.js", s.script(dashboardJS))
 	mux.HandleFunc("GET /dashboard-analysis.js", s.script(dashboardAnalysisJS))
