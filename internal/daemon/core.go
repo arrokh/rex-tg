@@ -170,6 +170,7 @@ type daemon struct {
 	holdMu         sync.Mutex                    // orders noteHold and checkHoldEnd
 	paneNames      rexPaneNameCache              // Rex session, tab, and terminal-title labels
 	tabMu          sync.Mutex                    // serializes the choice of tab names (syncTab), and guards the two below
+	tabMarks       struct{ running, dirty bool } // the check of the tab marks, under topicLockMu
 	tabSessions    []rex.Session                 // the Rex sessions, cached for syncTab
 	tabSessionsAt  time.Time
 	topicLockMu    sync.Mutex
@@ -755,6 +756,7 @@ func (d *daemon) finishCloseThread(th store.Thread) {
 			delete(d.extra, q.UpdateID)
 		}
 	}
+	d.checkTabMarks()
 	delete(d.trackers, threadID)
 	delete(d.snaps, threadID)
 	delete(d.shown, threadID)

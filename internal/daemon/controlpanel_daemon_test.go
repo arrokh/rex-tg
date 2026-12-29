@@ -243,7 +243,7 @@ func TestControlPanel(t *testing.T) {
 	if got := e.fake.BlockLabels()[rexBlock]; got != "Billing API" || e.countRex("block", "rename") != 1 {
 		t.Errorf("block label %q after %d renames", got, e.countRex("block", "rename"))
 	}
-	if got := e.tabRenames(); !slices.Equal(got, []string{"Billing API"}) {
+	if got := e.tabRenames(); !slices.Equal(got, []string{"Billing API · rex-tg"}) {
 		t.Errorf("tab renames %q, want one", got)
 	}
 	e.setTab("Billing API")

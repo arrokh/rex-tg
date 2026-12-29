@@ -201,6 +201,16 @@ func TestNewWindow(t *testing.T) {
 	}
 }
 
+func TestWindowsKeepTheOrderOfTheLayout(t *testing.T) {
+	f := rextest.New(t)
+	f.On([]string{"window", "ls"}, `{"windows":[{"window_id":"W2","label":"api","layers":[{"blocks":[{"block_id":"B3"},{"block_id":"B1"}]},{"blocks":[{"block_id":"B2"}]}]},{"window_id":"W1","label":"docs"}]}`, 0)
+	got, err := rex.New(f.Bin()).Windows(context.Background(), "S1")
+	want := []rex.Window{{ID: "W2", Label: "api", Blocks: []string{"B3", "B1", "B2"}}, {ID: "W1", Label: "docs"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Windows = %+v, %v; want %+v", got, err, want)
+	}
+}
+
 func TestRenameWindow(t *testing.T) {
 	c, f := newClient(t)
 	f.On([]string{"window", "rename"}, "", 0)

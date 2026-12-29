@@ -56,12 +56,12 @@ func TestTabFollowsTheTopicName(t *testing.T) {
 	e.waitText(thread, "ready")
 
 	e.waitFor("the tab takes the topic's name at link time", func() bool {
-		return slices.Equal(e.tabRenames(), []string{"pane one"})
+		return slices.Equal(e.tabRenames(), []string{"pane one · rex-tg"})
 	})
 
 	// With the right label, a check renames nothing.
 	lists := e.countRex("window", "ls")
-	e.setTab("pane one")
+	e.setTab("pane one · rex-tg")
 	skew.Add(int64(31 * time.Second))
 	e.waitFor("a name check", func() bool { return e.countRex("window", "ls") > lists })
 	if got := e.tabRenames(); len(got) != 1 {
@@ -70,7 +70,7 @@ func TestTabFollowsTheTopicName(t *testing.T) {
 
 	// Someone renames the tab (you, or an agent with rex window rename): the
 	// name stays, and the topic takes it.
-	e.setTab("[x] preps")
+	e.setTab("[x] preps · rex-tg")
 	skew.Add(int64(31 * time.Second))
 	topic := func() string {
 		for _, tp := range e.tg.Topics(chatID) {
@@ -102,7 +102,7 @@ func TestTabFollowsTheTopicName(t *testing.T) {
 	e.waitFor("the tab named after the topic again", func() bool {
 		// The fake keeps the old label, so more renames may follow.
 		r := e.tabRenames()
-		return len(r) >= 2 && r[1] == "pane one"
+		return len(r) >= 2 && r[1] == "pane one · rex-tg"
 	})
 }
 
@@ -172,7 +172,7 @@ func TestRenamedNewSessionIsNamedBack(t *testing.T) {
 	e.hookPi(p, "startup")
 	thread := e.openTopic()
 	e.waitText(thread, "ready")
-	e.waitFor("the tab takes the topic's name", func() bool { return slices.Equal(e.tabRenames(), []string{"pane one"}) })
+	e.waitFor("the tab takes the topic's name", func() bool { return slices.Equal(e.tabRenames(), []string{"pane one · rex-tg"}) })
 
 	e.fake.On([]string{"ls"}, fmt.Sprintf(`{"sessions":[{"session_id":%q,"label":"lovoice-handoff-status"}]}`, rexSess), 0)
 	e.setTab("stale")
@@ -225,7 +225,7 @@ func TestRenameCommandNamesTheTopicAndItsTab(t *testing.T) {
 	e.waitFor("the topic renamed", func() bool { return topic() == "explore lovina" })
 	e.waitFor("the tab renamed", func() bool {
 		r := e.tabRenames()
-		return len(r) > 0 && r[len(r)-1] == "explore lovina"
+		return len(r) > 0 && r[len(r)-1] == "explore lovina · rex-tg"
 	})
 	e.waitText(thread, "Renamed the topic, its Rex pane, and its tab to explore lovina")
 	// The agent's own session gets the name too, with its own command.
@@ -238,7 +238,7 @@ func TestRenameCommandNamesTheTopicAndItsTab(t *testing.T) {
 	if got := e.fake.BlockLabels()[rexBlock]; got != "explore lovina" {
 		t.Errorf("pane label %q", got)
 	}
-	if got := e.tabRenames(); !slices.Equal(got, []string{"explore lovina"}) {
+	if got := e.tabRenames(); !slices.Equal(got, []string{"explore lovina · rex-tg"}) {
 		t.Errorf("tab renames %q, want one", got)
 	}
 
