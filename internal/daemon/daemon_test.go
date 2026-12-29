@@ -2129,7 +2129,7 @@ func TestReplyKeyboard(t *testing.T) {
 	e.say(thread, "/help")
 	help := e.waitText(thread, "In a topic")
 	wantKeyboard(help)
-	if !strings.Contains(help.Text, "/last - post the newest answer held from the Mac") {
+	if !strings.Contains(help.Text, "/last - post the agent's last finished answer") {
 		t.Errorf("topic help does not list /last: %q", help.Text)
 	}
 	e.say(0, "/help")

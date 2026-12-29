@@ -590,6 +590,8 @@ func (d *daemon) handle(ev any) {
 		d.dirty[e.threadID] = true
 	case evAlertDone:
 		d.alertDone(e.threadID)
+	case evLastAnswer:
+		d.onLastAnswer(e)
 	case evAlertStale:
 		d.reopenAlert(e.threadID)
 	case evFatal:
