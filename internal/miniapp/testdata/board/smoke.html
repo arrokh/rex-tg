@@ -981,6 +981,7 @@
       frame.src = "/app?p=fixture-annotate-505&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key") + "&n=" + state;
     };
     var lastPage = function () { var d = appDocument(), p = d && d.getElementById("page"); return currentQuery().get("n") && p ? p : null; };
+    var lastPage0 = function () { var d = appDocument(), p = d && d.getElementById("page"); return p && !p.inert && p.querySelector(".ans") ? p : null; };
     var kept = function () { return Object.keys(localStorage).filter(function (k) { return k.indexOf("rex-tg.last.") === 0; }); };
     await openAnnotate("wait=0");
     await waitFor(function () { return currentQuery().get("n") === "wait=0" && lastPage() && lastPage().querySelector(".ans") && !lastPage().inert && kept().indexOf("rex-tg.last.fixture-annotate-505") >= 0; }, "the page that is kept");
@@ -989,6 +990,21 @@
     report(lastPage().inert && lastPage().getAttribute("aria-busy") === "true", "the last known answers show before the Mac answers, and cannot be used yet");
     await waitFor(function () { return !lastPage().inert; }, "the Mac's answer");
     report(lastPage().querySelectorAll(".ans-card").length === 1 && !lastPage().hasAttribute("aria-busy"), "the Mac's answer takes over without doubling the answers");
+    // A keyboard button whose topic has a new session since the last time.
+    var button = "/app?go=annotate&t=9105&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
+    frame.src = button;
+    await waitFor(function () { return currentQuery().get("p") === "fixture-annotate-505" && lastPage0() && kept().indexOf("rex-tg.last.annotate:9105") >= 0; }, "the page of a keyboard button, without a second load");
+    await fetch("/test/state/open?as=fixture-annotate-506");
+    frame.src = button + "&again=1";
+    await waitFor(function () { return currentQuery().get("p") === "fixture-annotate-506" && lastPage0() && lastPage0().textContent.indexOf("session 506") >= 0; }, "the new session of the topic");
+    report(lastPage0().textContent.indexOf("session 505") < 0, "a keyboard button never ends on the old session");
+    // A page kept from an older rex-tg loads itself again, once.
+    await fetch("/test/state/open?version=abc123");
+    frame.src = "/app?p=fixture-annotate-505&mock_tg=1&k=x&n=version";
+    await waitFor(function () { return currentQuery().get("n") === "version" && frame.contentWindow.sessionStorage.getItem("rex-tg.version") === "abc123" && lastPage() && !lastPage().inert && lastPage().querySelector(".ans"); }, "the page after its reload");
+    var loads = frame.contentWindow.performance.timeOrigin;
+    await new Promise(function (done) { setTimeout(done, 500); });
+    report(frame.contentWindow.performance.timeOrigin === loads, "an older page loads itself again only once");
     await openAnnotate("fail=503");
     await waitFor(function () { return currentQuery().get("n") === "fail=503" && lastPage() && appDocument().getElementById("kept-note"); }, "the note about old data");
     report(lastPage().inert && !!lastPage().querySelector(".ans"), "without the Mac the last known answers stay, with a note, and cannot be used");

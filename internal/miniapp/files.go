@@ -537,14 +537,18 @@ func (c *capped) Write(p []byte) (int, error) {
 // gitOut runs git in dir and keeps the first max bytes of its output; over
 // tells that there was more (then err is nil).
 func gitOut(ctx context.Context, dir string, limit time.Duration, max int, stdin string, args ...string) (out []byte, over bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
+	// The wait for a slot has a limit of its own: the calls of one request can
+	// wait for each other.
+	wait, stop := context.WithTimeout(ctx, 2*limit)
+	defer stop()
 	select { // a few at a time, however many requests come
 	case gitSlots <- struct{}{}:
 		defer func() { <-gitSlots }()
-	case <-ctx.Done():
-		return nil, false, ctx.Err()
+	case <-wait.Done():
+		return nil, false, wait.Err()
 	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 	if stdin != "" {

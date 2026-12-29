@@ -151,6 +151,10 @@ const (
 )
 
 func (r *Registry) Ready(ctx context.Context, paneID int64, now time.Time) (bool, string, error) {
+	// Not from before a running scan: the scan may be reading that a prompt is
+	// open now, and a message typed on the old state would answer it.
+	r.scanMu.Lock()
+	defer r.scanMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	pane, err := r.st.Pane(ctx, paneID)

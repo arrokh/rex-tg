@@ -347,7 +347,9 @@
       return Promise.resolve(known);
     }
     if (body !== undefined && stale && path !== "api/timing") {
-      return Promise.reject(new Error("The page is still updating. Try again in a moment."));
+      var early = new Error("The page is still updating. Try again in a moment.");
+      early.status = 409; // surely not sent, so there is nothing to check or to repeat
+      return Promise.reject(early);
     }
     var headers;
     if (externalBookmarksMode) { headers = { "X-Rex-External-Bookmarks": "1" }; }
@@ -374,6 +376,8 @@
       })
       : fetch(path, opt);
     return request.then(function (r) {
+      checkVersion(r.headers.get("X-Rex-App"));
+      if (body === undefined && (r.status === 401 || r.status === 403)) { forgetLast(); }
       return r.json().catch(function (e) {
         if (e && e.name === "AbortError") { throw e; }
         return null;
@@ -6131,7 +6135,12 @@
       // The kept answers give way to the Mac's, when these are different.
       onFresh = function () {
         var path = "api/annotate?id=" + encodeURIComponent(id);
-        if (ready[path] && JSON.stringify(ready[path]) === firstItems) { delete ready[path]; focusInitialBlock(); return; }
+        if (ready[path] && JSON.stringify(ready[path]) === firstItems) {
+          delete ready[path];
+          focusInitialBlock();
+          watch(); // older answers did not load while the page was stale
+          return;
+        }
         stopPicking();
         list.textContent = "";
         oldest = 0;
@@ -6935,7 +6944,7 @@
   // openPage shows what this phone kept of the page, if anything, and then what
   // the Mac answers. noPage gets the answer of a button that opens no page.
   function openPage(query, name, noPage) {
-    var key = name ? snapPrefix + name : "", kept = key ? snapRead(key) : null;
+    var key = name ? snapPrefix + name : "", kept = key ? snapRead(key) : null, address = location.href;
     if (kept) {
       stale = true;
       use(kept.open);
@@ -6944,21 +6953,33 @@
     } else if (noPage) { skeletons(3); }
     ask();
 
+    // Without the kept page, and at the address that was opened: a kept page of
+    // a keyboard button has put its own there.
+    function startOver() {
+      save(key, null);
+      try { history.replaceState(history.state, "", address); } catch (e) { /* the kept page's address */ }
+      location.reload();
+    }
+    // A page in a browser outside Telegram may read only itself.
+    function read() {
+      if (!externalMode) { return api("api/open?" + query, undefined, 12000); }
+      return api("api/page?" + query, undefined, 12000).then(function (p) { return { id: id, page: p }; });
+    }
+
     function ask() {
-      api("api/open?" + query).then(function (r) {
+      read().then(function (r) {
         freshAt = Math.round(performance.now());
         if (!r.page) {
-          if (kept) { save(key, null); location.reload(); return; }
+          if (kept) { startOver(); return; }
           noPage(r.launch || {});
           return;
         }
         if (!kept) { use(r); }
-        else if (!refreshKept(r)) { save(key, null); location.reload(); return; }
+        else if (!refreshKept(r)) { startOver(); return; }
         if (key) { snapKeep(key, r); }
       }).catch(function (e) {
-        if (e.status === 401 || e.status === 403) { forgetLast(); }
         if (kept && (!e.status || e.status >= 500)) { waiting(true); setTimeout(ask, 5000); return; }
-        if (kept) { save(key, null); location.reload(); return; }
+        if (kept) { startOver(); return; }
         page.removeAttribute("style");
         if (noPage) { launchError(e.message || "This page could not be opened."); }
         else { note(e.message || "This page could not be loaded."); }

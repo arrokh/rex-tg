@@ -71,6 +71,8 @@ class FixtureServer(ThreadingHTTPServer):
         self.control_reads = 0
         self.open_wait = 0.0
         self.open_fail = 0
+        self.open_as = ""
+        self.version = ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -94,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
             self.part.append((status, payload))
             return
         # rex-tg never lets a browser keep data; a Back navigation would show it.
-        self.send_bytes(json.dumps(payload).encode(), "application/json; charset=utf-8", status, {"Cache-Control": "no-store", **(headers or {})})
+        self.send_bytes(json.dumps(payload).encode(), "application/json; charset=utf-8", status, {"Cache-Control": "no-store", **({"X-Rex-App": self.server.version} if self.server.version else {}), **(headers or {})})
 
     def ask_part(self, path):
         self.path, self.part = path, []
@@ -109,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
             status, launch = self.ask_part("/api/launch?" + urlsplit(self.path).query)
             if status != 200 or "page" not in launch:
                 return (launch, status) if status != 200 else ({"launch": launch}, 200)
-            page_id = launch["page"]
+            page_id = self.server.open_as or launch["page"]
         status, page = self.ask_part("/api/page?id=" + page_id)
         if status != 200:
             return page, status
@@ -244,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
             telegram_script = b'<script src="https://telegram.org/js/telegram-web-app.js"></script>'
             local = query.get("local") == ["1"]
             mock = b'<script src="/test/telegram.js"></script>' if query.get("mock_tg") == ["1"] else b""
-            body = body.replace(telegram_script, b"" if local else mock)
+            body = body.replace(telegram_script, b"" if local else mock).replace(b"/app.js\"", b"/app.js?v=0000\"")
             script_source = "'self'" if local else "'self' https://telegram.org"
             csp = "default-src 'none'; script-src " + script_source + "; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'"
             self.send_bytes(body, "text/html; charset=utf-8", headers={"Content-Security-Policy": csp, "Cache-Control": "no-store"})
@@ -261,6 +263,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/test/state/open":
             self.server.open_wait = float(query.get("wait", ["0"])[0])
             self.server.open_fail = int(query.get("fail", ["0"])[0])
+            self.server.open_as = query.get("as", [""])[0]
+            self.server.version = query.get("version", [""])[0]
             self.send_json({"ok": True})
             return
         if path == "/api/open":
@@ -469,7 +473,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "The linked session changed."}, 409)
                 return
             known = {"501": "9101", "502": "9102", "503": "9103", "504": "9104", "505": "9105", "506": "9106", "508": "9108", "509": "9109", "510": "9110", "607": "9107"}
-            if query.get("go", [""])[0] == "annotate" and known.get(conv) == thread:
+            if query.get("go", [""])[0] == "annotate" and thread == "9105" and not conv:
+                self.send_json({"page": "fixture-annotate-505"})
+            elif query.get("go", [""])[0] == "annotate" and known.get(conv) == thread:
                 self.send_json({"page": "fixture-annotate-" + conv})
             else:
                 self.send_json({"error": "Synthetic session binding mismatch."}, 400)

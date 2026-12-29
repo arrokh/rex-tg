@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"rex-tg/internal/agents"
 	"rex-tg/internal/rex"
@@ -132,6 +133,30 @@ func TestAgentsDoesNotWaitForScan(t *testing.T) {
 			e.reg.scanMu.Unlock()
 		}
 	})
+}
+
+// A scan that is reading a prompt must finish before rex-tg may type.
+func TestReadyWaitsForScan(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))
+	e.claudeHook("b1", "SessionStart", "c1", "startup", e.at(1))
+	pane, _, err := e.st.PaneByBlock(e.ctx, e.reg.opt.Host, "b1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan struct{})
+	e.during("process b1", func() {
+		go func() {
+			_, _, _ = e.reg.Ready(e.ctx, pane.ID, e.at(2))
+			close(answered)
+		}()
+		select {
+		case <-answered:
+			t.Error("Ready answered from the state before the scan")
+		case <-time.After(50 * time.Millisecond):
+		}
+	})
+	<-answered
 }
 
 func TestScanDoesNotUndoHook(t *testing.T) {

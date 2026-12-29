@@ -179,3 +179,15 @@ func TestOpenAnswersInOneTrip(t *testing.T) {
 		}
 	}
 }
+
+// A page outside Telegram may read only itself, so it must not use /api/open.
+func TestExternalPagesDoNotUseOpen(t *testing.T) {
+	js := string(appJS)
+	if !strings.Contains(js, `if (!externalMode) { return api("api/open?" + query, undefined, 12000); }`) ||
+		!strings.Contains(js, `return api("api/page?" + query, undefined, 12000)`) {
+		t.Error("app.js reads /api/open in an external page")
+	}
+	if !strings.Contains(js, `checkVersion(r.headers.get("`+appVersionHeader+`"))`) {
+		t.Error("app.js does not check the version of the answers")
+	}
+}
