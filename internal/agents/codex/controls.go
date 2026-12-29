@@ -6,13 +6,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"rex-tg/internal/agents"
 )
 
 var controls = []agents.Control{
-	{Name: "model", Title: "Model", Free: true},
-	{Name: "effort", Title: "Reasoning effort", Choices: []string{"low", "medium", "high", "xhigh", "max"}},
+	agents.ModelControl(models, nil, true),
+	{Name: "effort", Title: "Reasoning effort", Choices: allEfforts},
 }
 
 // Controls lists the settings that /model and /effort change.
@@ -44,6 +45,10 @@ func (adapter) Command(control, value string, cur map[string]string) (string, er
 	// as minimal) than the buttons offer.
 	if !agents.ValidValue(model) || !agents.ValidValue(effort) {
 		return "", errors.New("the current model or effort looks wrong; set both, for example /model <name> after a message")
+	}
+	// Codex refuses a level that the model does not have.
+	if m, ok := agents.FindModel(models, model); ok && control == "model" && !slices.Contains(m.Efforts, effort) && slices.Contains(allEfforts, effort) {
+		effort = m.Efforts[len(m.Efforts)-1]
 	}
 	return "/model " + model + " --reasoning=" + effort, nil
 }
@@ -85,7 +90,15 @@ func (adapter) Choices(home, control string) []string {
 	if err != nil {
 		return nil
 	}
-	return modelChoices(b)
+	return KnownModels(modelChoices(b))
+}
+
+// KnownModels keeps the models of an account's list that are in this file.
+func KnownModels(ids []string) []string {
+	return slices.DeleteFunc(ids, func(id string) bool {
+		_, ok := agents.FindModel(models, id)
+		return !ok
+	})
 }
 
 // modelChoices returns the slugs of the visible models, in the file's order.

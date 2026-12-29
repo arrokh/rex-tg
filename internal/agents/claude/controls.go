@@ -3,20 +3,21 @@ package claude
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 
 	"rex-tg/internal/agents"
 )
 
 var controls = []agents.Control{
-	{Name: "model", Title: "Model", Choices: []string{"opus", "sonnet", "haiku", "fable"}, Free: true},
-	{Name: "effort", Title: "Thinking effort", Choices: []string{"low", "medium", "high", "xhigh", "max"}},
+	agents.ModelControl(models, aliases, false),
+	{Name: "effort", Title: "Thinking effort", Choices: allEfforts},
 }
 
 // Controls lists the settings that /model and /effort change.
 func (adapter) Controls() []agents.Control { return append([]agents.Control(nil), controls...) }
 
-// Command returns the slash command that sets a control. Claude Code takes
-// the new value at once, without a picker.
+// Command names the change. It is not typed like this, because Claude Code
+// would also save the value for new sessions: see SwitchText.
 func (adapter) Command(control, value string, _ map[string]string) (string, error) {
 	v, err := agents.CheckControl(controls, control, value)
 	if err != nil {
@@ -29,9 +30,13 @@ func (adapter) Command(control, value string, _ map[string]string) (string, erro
 // message.model and the effort is the top-level "effort" string. Both field
 // names come from the transcript survey in docs/agent-transcripts.md; a
 // non-string effort is ignored. Lines of nested agents and the synthetic
-// model that Claude Code writes for errors are skipped.
+// model that Claude Code writes for errors are skipped. A change also writes a
+// line with the output of /model or /effort, before the next answer.
 func (adapter) Seen(line []byte) map[string]string {
 	// Cheap checks first: this runs for every line of the transcript.
+	if bytes.Contains(line, []byte(`<local-command-stdout>Set `)) {
+		return seenCommand(line)
+	}
 	if !bytes.Contains(line, []byte(`"type":"assistant"`)) || (!bytes.Contains(line, []byte(`"model"`)) && !bytes.Contains(line, []byte(`"effort"`))) {
 		return nil
 	}
@@ -48,10 +53,37 @@ func (adapter) Seen(line []byte) map[string]string {
 	}
 	out := map[string]string{}
 	if l.Message != nil && l.Message.Model != "" && l.Message.Model[0] != '<' {
-		out["model"] = l.Message.Model
+		out["model"] = PlainModel(l.Message.Model)
 	}
 	if e, ok := l.Effort.(string); ok && e != "" {
 		out["effort"] = e
 	}
 	return out
+}
+
+// seenCommand reads a change from the output of /model or /effort.
+func seenCommand(line []byte) map[string]string {
+	var l struct {
+		Type        string `json:"type"`
+		IsSidechain bool   `json:"isSidechain"`
+		Content     any    `json:"content"`
+		Message     *struct {
+			Content any `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &l) != nil || l.IsSidechain {
+		return nil
+	}
+	content := l.Content
+	if l.Type == "user" && l.Message != nil {
+		content = l.Message.Content
+	} else if l.Type != "system" {
+		return nil
+	}
+	text, _ := content.(string)
+	text, ok := strings.CutPrefix(text, "<local-command-stdout>")
+	if !ok {
+		return nil // such as a prompt that quotes one
+	}
+	return settingSet(strings.TrimSuffix(text, "</local-command-stdout>"))
 }

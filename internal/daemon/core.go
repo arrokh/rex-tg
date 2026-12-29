@@ -74,6 +74,8 @@ type (
 		in      store.Inbound
 		steered bool
 		err     error
+		rt      agents.Runtime
+		setting *agents.SwitchStep // how a setting change ended; nil for other rows
 	}
 	// evTopicCreated reports a new Telegram topic that the core must link.
 	evTopicCreated struct {

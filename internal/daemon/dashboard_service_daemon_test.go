@@ -130,6 +130,10 @@ func TestLockedDashboardMetricsDoNotBlockFakeDeliveryOrRestart(t *testing.T) {
 		t.Fatalf("export: status=%d body=%v", code, body)
 	}
 	if got := messages(); got != sent {
-		t.Fatalf("an analysis sent %d Telegram messages", got-sent)
+		var texts []any
+		for _, c := range e.tg.Calls("sendMessage") {
+			texts = append(texts, c.Params["text"])
+		}
+		t.Fatalf("an analysis sent %d Telegram messages: %q", got-sent, texts)
 	}
 }

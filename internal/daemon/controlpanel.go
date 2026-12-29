@@ -849,7 +849,7 @@ func (c *controlPanel) config(a miniapp.ControlAction) miniapp.ControlResult {
 	if !ok {
 		return controlFail("This agent has no configurable settings.")
 	}
-	ctrlValues := d.currentValues(conv, adapter)
+	ctrlValues := expectedValues(d.currentValues(conv, adapter))
 	proposed := make(map[string]string, len(ctrlValues)+len(changes))
 	for name, value := range ctrlValues {
 		proposed[name] = value
@@ -878,6 +878,13 @@ func (c *controlPanel) config(a miniapp.ControlAction) miniapp.ControlResult {
 	}
 	if len(validated) == 0 {
 		return controlFail("Choose a new model or effort value before saving.")
+	}
+	for _, change := range validated {
+		if change.Name == "effort" {
+			if why := d.effortProblem(conv.Runtime, proposed["model"], change.Value); why != "" {
+				return controlFail(why)
+			}
+		}
 	}
 	type queuedChange struct {
 		text   string
@@ -932,7 +939,7 @@ func (c *controlPanel) config(a miniapp.ControlAction) miniapp.ControlResult {
 		}
 		queuedCount++
 	}
-	return miniapp.ControlResult{OK: true, Message: fmt.Sprintf("%d setting command(s) are queued or already waiting. They will be applied when the agent is idle.", queuedCount)}
+	return miniapp.ControlResult{OK: true, Message: fmt.Sprintf("%d setting change(s) wait until the agent is idle. The topic shows the result.", queuedCount)}
 }
 
 // notes sends the notes of an Annotate or answer page to the topic's agent,
