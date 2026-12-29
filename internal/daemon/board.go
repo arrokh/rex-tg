@@ -225,7 +225,7 @@ func (d *daemon) tickBoard(now time.Time) {
 			res.obsolete = true
 			return
 		}
-		d.labelRexPaneViews(d.ctx, views)
+		views = d.arrange(d.ctx, views)
 		digest := d.boardDigest(views, mac)
 		if digest == shown {
 			res.unchanged = true

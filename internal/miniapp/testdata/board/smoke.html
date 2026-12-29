@@ -84,7 +84,6 @@
       localStorage.removeItem("rex-tg.panel.board-filter");
       localStorage.removeItem("rex-tg.panel.tab");
       localStorage.removeItem("rex-tg.panel.group");
-      localStorage.removeItem("rex-tg.annotate.mode");
       localStorage.removeItem("rex-tg.annotate.fixture-annotate-505");
       localStorage.removeItem("rex-tg.annotate.fixture-annotate-607");
       sessionStorage.removeItem("rex-tg.key");
@@ -92,7 +91,7 @@
     } catch (e) { /* a clean browser profile starts empty */ }
     frame.src = "/app?p=fixture-control&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key") + "#fixture-fragment";
     await waitFor(function () {
-      return appDocument() && appDocument().getElementById("title") && appDocument().getElementById("title").textContent === "Synthetic Panel";
+      return appDocument() && appDocument().getElementById("title") && appDocument().getElementById("title").textContent === "Panel";
     }, "the synthetic Panel page");
     var doc = appDocument();
     var boardTab = Array.prototype.slice.call(doc.querySelectorAll('[role="tab"]')).find(function (tab) {
@@ -107,47 +106,49 @@
     report(!!boardTab && !!agentsTab && !!topicsTab, "Panel exposes the Agents, Topics and Board tabs");
     await waitFor(function () { return doc.querySelector('.cards button[aria-label^="Peek conversation with"]'); }, "linked agent Peek action");
     var agentSearch = doc.querySelector('input[aria-label="Search agents"]');
-    agentSearch.value = "rex-block-synthetic-001";
+    var rows = doc.querySelectorAll(".view-agents article.arow");
+    report(Array.prototype.map.call(doc.querySelectorAll(".rsession"), function (box) {
+      return box.querySelector(".rsname").textContent + ":" + Array.prototype.map.call(box.querySelectorAll(".rtab"), function (t) {
+        return t.querySelector(".rtnum").textContent + " " + t.querySelector(".rtname").textContent + " " + t.querySelectorAll("article.arow").length;
+      }).join(",");
+    }).join("|") === "Synthetic Rex session 1:1 Synthetic Rex tab 1 2,2 unnamed tab 2,3 Synthetic Rex tab 3 2|Synthetic Rex session 2:1 Synthetic Rex tab 4 2,2 Synthetic Rex tab 5 2,3 Synthetic Rex tab 6 1" && rows.length === 11,
+      "Agents follow Rex: session, tab, then pane");
+    report(doc.querySelector(".cards").textContent.indexOf("pane #") < 0 && doc.querySelector(".cards").textContent.indexOf("rex-block") < 0,
+      "Agents show no pane numbers or raw block IDs");
+    var pinnedRows = doc.querySelectorAll(".view-agents article.pin");
+    report(pinnedRows.length >= 1 && doc.querySelector(".cards").firstElementChild === pinnedRows[0], "agents that wait are also on top");
+    agentSearch.value = "synthetic rex tab 5";
     agentSearch.dispatchEvent(new doc.defaultView.Event("input", { bubbles: true }));
-    await waitFor(function () { return doc.querySelectorAll(".cards .card").length === 1; }, "search by the synthetic Rex block ID");
-    var searchedAgent = doc.querySelector(".cards .card");
-    report(searchedAgent.querySelector(".cpane-primary").textContent === "pi · pane #7301" &&
-      searchedAgent.textContent.indexOf("rex-block-synthetic-001") < 0,
-      "Agents keep runtime and pane number visible without showing the raw Rex block ID");
+    await waitFor(function () { return doc.querySelectorAll(".view-agents article.arow").length === 2; }, "search by Rex tab");
     agentSearch.value = "";
     agentSearch.dispatchEvent(new doc.defaultView.Event("input", { bubbles: true }));
-    await waitFor(function () { return doc.querySelectorAll(".cards .card").length === 11; }, "restore all Agents");
-    var longAgent = Array.prototype.find.call(doc.querySelectorAll(".cards article.card"), function (card) {
-      return card.querySelector(".cname").textContent === "Synthetic API cache agent";
-    });
-    report(longAgent.querySelector(".cpane-primary").textContent === "pi · pane #7301" &&
-      longAgent.querySelector(".cstate").textContent === "idle",
-      "long pane labels do not displace an Agent's runtime, pane number or state");
+    await waitFor(function () { return doc.querySelectorAll(".view-agents article.arow").length === 11; }, "restore all Agents");
+    function chip(value) { return doc.querySelector('.schips ui-toggle[value="' + value + '"] button'); }
+    var unlinkedCount = Number(chip("off").textContent.replace(/\D/g, ""));
+    chip("off").click();
+    await waitFor(function () { return doc.querySelectorAll(".view-agents article.arow").length === unlinkedCount; }, "the Not connected filter");
+    report(!doc.querySelector('.view-agents article.arow button[aria-label^="Open or reconnect"]'), "Not connected hides agents with a topic");
+    chip("all").click();
+    await waitFor(function () { return doc.querySelectorAll(".view-agents article.arow").length === 11; }, "the All filter");
+    var firstSession = doc.querySelector(".rsession"), sessionButton = firstSession.querySelector(".rsbtn");
+    sessionButton.click();
+    await waitFor(function () { return sessionButton.getAttribute("aria-expanded") === "false" && firstSession.querySelector("article.arow").offsetHeight === 0; }, "close a Rex session");
+    sessionButton.click();
+    await waitFor(function () { return firstSession.querySelector("article.arow").offsetHeight > 0; }, "open a Rex session");
+    function agentRow(name) {
+      return Array.prototype.find.call(doc.querySelectorAll(".view-agents article.arow"), function (row) { return row.querySelector(".cname").textContent === name; });
+    }
+    var longAgent = agentRow("Synthetic API cache agent");
     longAgent.querySelector(".rowmain").click();
-    await waitFor(function () { return longAgent.classList.contains("open"); }, "expand an Agent identity");
-    report(longAgent.querySelector(".ctitle").textContent === "Synthetic API cache plan with a full title that stays available when the agent card expands" &&
-      doc.defaultView.getComputedStyle(longAgent.querySelector(".cpane-label")).whiteSpace === "normal" &&
-      longAgent.querySelector(".cmap").textContent.indexOf("Synthetic pane label") < 0 &&
-      longAgent.textContent.indexOf("rex-block-synthetic-001") < 0,
-      "expanded Agents show the full unique title and Rex labels without repeating the pane or raw IDs");
+    await waitFor(function () { return longAgent.classList.contains("open"); }, "expand an Agent");
+    report(longAgent.querySelector(".cdetail").textContent.indexOf("Synthetic API cache plan with a full title that stays available when the agent card expands") >= 0 &&
+      longAgent.querySelector(".cdetail").textContent.indexOf("Topic: Synthetic cache") >= 0,
+      "expanded Agents show the folder, the topic and the full session title");
     longAgent.querySelector(".rowmain").click();
-    await waitFor(function () { return !longAgent.classList.contains("open"); }, "collapse the Agent after its identity check");
-    var connectCard = Array.prototype.find.call(doc.querySelectorAll(".cards article.card"), function (card) {
-      return card.querySelector(".cname").textContent === "Synthetic unlinked agent";
-    });
-    var quickConnect = connectCard.querySelector(".agent-topic-quick");
-    report(!!quickConnect && doc.defaultView.getComputedStyle(quickConnect).display !== "none",
-      "collapsed ready Agents retain a quick Connect action");
-    connectCard.querySelector(".rowmain").click();
-    await waitFor(function () { return connectCard.classList.contains("open"); }, "expand a ready Agent");
-    report(!connectCard.querySelector(".cpane-label") && connectCard.textContent.split("Synthetic unlinked agent").length === 2,
-      "a tab and pane matching the Agent name appear only once");
-    var expandedConnect = connectCard.querySelector(".cact .btn.primary");
-    report(doc.defaultView.getComputedStyle(quickConnect).display === "none" && !!expandedConnect &&
-      expandedConnect.textContent.indexOf("Connect to Telegram") >= 0,
-      "expanded ready Agents show one full Connect action instead of duplicate affordances");
-    connectCard.querySelector(".rowmain").click();
-    await waitFor(function () { return !connectCard.classList.contains("open"); }, "collapse the ready Agent after its Connect check");
+    await waitFor(function () { return !longAgent.classList.contains("open"); }, "collapse the Agent");
+    var connectRow = agentRow("Synthetic unlinked agent"), quickConnect = connectRow.querySelector(".rgo");
+    report(quickConnect.getAttribute("aria-label").indexOf("Connect ") === 0 && quickConnect.offsetWidth >= 44 && quickConnect.offsetHeight >= 44,
+      "an Agent without a topic has a touch-sized Connect icon");
     topicsTab.click();
     await waitFor(function () { return doc.querySelectorAll(".view-topics article.card").length === 2; }, "synthetic Topics identities");
     var topicCard = doc.querySelector(".view-topics article.card");
@@ -200,8 +201,8 @@
     boardTab.click();
     await waitFor(function () { return doc.querySelector(".board-filter-item ui-radio") && boardCards().length === 10; }, "the Board and UI SDK filter");
 
-    var openBrowser = doc.querySelector(".board-heading button");
-    report(!openBrowser.hidden && openBrowser.textContent === "Open in browser", "keyed Telegram Board offers Open in browser");
+    var openBrowser = doc.querySelector(".opt-item:not([hidden])");
+    report(!!openBrowser && openBrowser.textContent === "Open in browser", "keyed Telegram Board offers Open in browser");
     openBrowser.click();
     var browserURL = new URL(frame.contentWindow.fixtureOpenedLink);
     report(browserURL.origin === location.origin && browserURL.searchParams.get("p") === "fixture-control" &&
@@ -214,7 +215,7 @@
       return appDocument() !== doc && boardCards().length === 10;
     }, "external browser opens directly on the Board");
     doc = appDocument();
-    report(doc.querySelector(".board-heading button").hidden, "the external Board does not offer to open another browser");
+    report(!doc.querySelector(".opt-item:not([hidden])"), "the external Board does not offer to open another browser");
 
     var cards = boardCards();
     var statuses = cards.map(function (card) { return card.getAttribute("data-board-status"); });
@@ -369,37 +370,163 @@
     var answerBlock = annotateDoc.querySelector(".ans [data-bk]");
     report(!!answerBlock, "synthetic Annotate answer exposes a note target");
     answerBlock.click();
-    await waitFor(function () { return annotateDoc.querySelector(".npresets"); }, "the Add a note drawer");
+    var focusInTap = annotateDoc.activeElement; // no wait: iOS counts only the tap itself
+    await waitFor(function () { return annotateDoc.querySelector(".nhead"); }, "the Add a note drawer");
     await checkSheet(annotateDoc, ".drawer-sheet", "Add a note drawer");
     var noteInput = annotateDoc.querySelector(".drawer-sheet .atxt");
-    var quickChoices = annotateDoc.querySelector(".drawer-sheet .npresets");
-    var noteInputRect = noteInput.getBoundingClientRect(), quickChoicesRect = quickChoices.getBoundingClientRect();
-    report(quickChoicesRect.top - noteInputRect.bottom >= 8,
-      "Add a note keeps a consistent gap between the note input and Yes/No choices");
+    var noteButton = function (label) { return annotateDoc.querySelector('.drawer-sheet .nhead button[aria-label="' + label + '"]'); };
+    var noteHead = annotateDoc.querySelector(".drawer-sheet .nhead").getBoundingClientRect();
+    report(noteHead.bottom <= noteInput.getBoundingClientRect().top && noteButton("Cancel") && noteButton("Save note").disabled && !noteButton("Delete note") &&
+      Array.prototype.every.call(annotateDoc.querySelectorAll(".drawer-sheet .nhead button"), function (b) { return b.offsetWidth >= 44 && b.offsetHeight >= 44; }),
+      "a new note has large Cancel and Save icons above the text, and Save waits for text");
+    var noteField = annotateDoc.querySelector(".drawer-sheet textarea");
+    report(focusInTap === noteField && annotateDoc.activeElement === noteField, "a tap puts the focus in the note at once, so iOS shows its keyboard");
+    var pressEnter = function (init) {
+      return !annotateDoc.querySelector(".drawer-sheet textarea").dispatchEvent(new (annotateDoc.defaultView.KeyboardEvent)("keydown", Object.assign({ key: "Enter", bubbles: true, cancelable: true }, init)));
+    };
+    pressEnter();
+    report(annotateDoc.querySelectorAll("ui-drawer").length === 1 && noteField.enterKeyHint === "done", "Enter saves no empty note");
     var noteDrawer = annotateDoc.querySelector("ui-drawer");
-    Array.prototype.find.call(annotateDoc.querySelectorAll(".drawer-sheet button"), function (button) {
-      return button.textContent.trim() === "Cancel";
-    }).click();
+    noteButton("Cancel").click();
     await waitFor(function () { return !noteDrawer.open && !noteDrawer.isConnected; }, "closing Add a note");
+    answerBlock.click();
+    await waitFor(function () { return annotateDoc.querySelector(".drawer-sheet .sr-only"); }, "the button for screen readers");
+    annotateDoc.querySelector(".drawer-sheet .sr-only").click();
+    report(annotateDoc.querySelectorAll(".ans .picked").length === 1 && !!annotateDoc.querySelector(".pickpop:not([hidden])"),
+      "a screen reader can start to pick lines from the note");
+    Array.prototype.find.call(annotateDoc.querySelectorAll(".pickpop button"), function (button) { return button.textContent.trim() === "Cancel"; }).click();
+    var writeNote = async function (text) {
+      answerBlock.click();
+      await waitFor(function () { return annotateDoc.querySelector(".drawer-sheet textarea"); }, "the note");
+      var field = annotateDoc.querySelector(".drawer-sheet textarea");
+      field.value = text;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      return field;
+    };
+    var noDrawer = function () { return !annotateDoc.querySelector("ui-drawer"); };
+    await writeNote("Synthetic note");
+    var kept = !pressEnter({ shiftKey: true }) && !pressEnter({ isComposing: true }) && !noDrawer();
+    pressEnter({ repeat: true });
+    kept = kept && !noDrawer();
+    var stopped = pressEnter();
+    report(kept && stopped && noDrawer() && annotateDoc.querySelector(".acount").textContent === "1 note",
+      "Enter saves the note, but not with Shift or while a word is composed");
+    var noteEdit = await writeNote("Synthetic note, changed");
+    var hasDelete = !!noteButton("Delete note");
+    noteEdit.dispatchEvent(new annotateDoc.defaultView.InputEvent("beforeinput", { inputType: "insertLineBreak", bubbles: true, cancelable: true }));
+    report(hasDelete && noDrawer(), "a keyboard that does not name Enter saves the note too");
+    await writeNote("x");
+    noteButton("Delete note").click();
+    var confirmDelete = function () {
+      return Array.prototype.find.call(annotateDoc.querySelectorAll('ui-overlay-host button, [role="alertdialog"] button'), function (b) { return b.textContent.trim() === "Delete" && b.offsetWidth; });
+    };
+    await waitFor(confirmDelete, "the question before a note is deleted");
+    report(!noDrawer(), "the bin asks before it deletes");
+    confirmDelete().click();
+    await waitFor(noDrawer, "the note closes after Delete");
+    report(noDrawer() && annotateDoc.querySelectorAll(".ans .noted, .ans .noted-comment").length === 0, "the bin deletes the note");
+    var optionsMenu = annotateDoc.getElementById("options");
+    var tapAt = function (target, moved) {
+      var view = annotateDoc.defaultView, stop = false;
+      ["touchstart", "touchend"].forEach(function (type) {
+        var point = new view.Touch({ identifier: 7, target: target, clientX: 60, clientY: 300 + (moved && type === "touchend" ? 80 : 0) });
+        var event = new view.TouchEvent(type, { bubbles: true, cancelable: true, touches: type === "touchend" ? [] : [point], changedTouches: [point] });
+        target.dispatchEvent(event);
+        stop = event.defaultPrevented;
+      });
+      return stop;
+    };
+    optionsMenu.open = true;
+    await waitFor(function () { return optionsMenu.querySelector("ui-popover-content:not([hidden])") || annotateDoc.querySelector("ui-popover-content:not([hidden])"); }, "the options menu");
+    var menuContent = annotateDoc.querySelector("ui-popover-content");
+    var inside = tapAt(menuContent.querySelector(".opt-label")), scrolled = tapAt(annotateDoc.body, true), stays = optionsMenu.open;
+    var outside = tapAt(annotateDoc.body);
+    report(stays && !inside && !scrolled && outside && !optionsMenu.open, "a tap outside closes the options menu; a tap inside or a scroll does not");
+    optionsMenu.open = true;
+    await waitFor(function () { return optionsMenu.open; }, "the options menu again");
+    answerBlock.dispatchEvent(new annotateDoc.defaultView.PointerEvent("pointerdown", { pointerType: "mouse", bubbles: true, cancelable: true }));
+    answerBlock.click();
+    report(!optionsMenu.open && noDrawer(), "a mouse click outside closes the options menu and opens no note");
+    optionsMenu.open = true;
+    touch = function (type, target) {
+      var view = annotateDoc.defaultView, box = target.getBoundingClientRect();
+      var point = new view.Touch({ identifier: 1, target: target, clientX: box.left + 20, clientY: box.top + 5 });
+      target.dispatchEvent(new view.TouchEvent(type, { bubbles: true, cancelable: true, touches: type === "touchend" ? [] : [point], changedTouches: [point] }));
+    };
+    touch("touchstart", answerBlock);
+    await new Promise(function (done) { setTimeout(done, 650); });
+    touch("touchend", answerBlock);
+    report(!annotateDoc.querySelector(".ans .picked") && !optionsMenu.open, "a long press outside an open menu only closes it");
+    var testSelect = annotateDoc.createElement("ui-select");
+    testSelect.innerHTML = '<ui-select-trigger><button type="button">Synthetic list</button></ui-select-trigger><ui-select-content><ui-select-item value="a">Synthetic a</ui-select-item></ui-select-content>';
+    annotateDoc.body.appendChild(testSelect);
+    await waitFor(function () { return "open" in testSelect; }, "the list");
+    testSelect.open = true;
+    await waitFor(function () { return testSelect.open; }, "the open list");
+    var item = annotateDoc.querySelector("ui-select-item"), insideList = tapAt(item), listStays = testSelect.open;
+    tapAt(annotateDoc.body);
+    report(!insideList && listStays && !testSelect.open, "a tap outside closes a drop-down list; a tap inside does not");
+    testSelect.remove();
+    report(!tapAt(annotateDoc.body), "with no menu open, a tap is an ordinary tap");
     var points = annotateDoc.querySelectorAll(".ans li[data-bk]");
     var barButton = function (text) {
       return Array.prototype.find.call(annotateDoc.querySelectorAll(".abar button"), function (button) { return button.textContent.trim() === text; });
     };
     var openDrawer = function () { return annotateDoc.querySelector(".drawer-sheet[data-open]"); };
     report(points.length === 3, "each point of a list is its own note target");
-    points[0].click();
-    var pickMore = await waitFor(function () { return openDrawer() && openDrawer().querySelector(".pick-more"); }, "Select more lines in the note drawer");
-    pickMore.click();
-    await waitFor(function () { return !openDrawer() && points[0].classList.contains("picked"); }, "picking lines");
+    var popup = function () { return annotateDoc.querySelector(".pickpop:not([hidden])"); };
+    var popupButton = function (text) {
+      return Array.prototype.find.call(annotateDoc.querySelectorAll(".pickpop button"), function (button) { return button.textContent.trim() === text; });
+    };
+    var pickedCount = function () { return annotateDoc.querySelectorAll(".ans .picked").length; };
+    var touch = function (type, target, y) {
+      var view = annotateDoc.defaultView, box = target.getBoundingClientRect();
+      var point = new view.Touch({ identifier: 1, target: points[0], clientX: box.left + 20, clientY: y || box.top + box.height / 2 });
+      var event = new view.TouchEvent(type, { bubbles: true, cancelable: true, touches: type === "touchend" ? [] : [point], changedTouches: [point] });
+      points[0].dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    var pause = function (ms) { return new Promise(function (done) { setTimeout(done, ms); }); };
+    points[0].scrollIntoView({ block: "center" });
+    touch("touchstart", points[0]);
+    stopped = touch("touchmove", points[2]);
+    await pause(450);
+    touch("touchend", points[2]);
+    report(!stopped && !pickedCount(), "a finger that moves early scrolls and picks nothing");
+    touch("touchstart", points[0]);
+    await waitFor(function () { return pickedCount() === 1; }, "a hold picks the line");
+    var quiet = !popup();
+    stopped = touch("touchmove", points[2]);
+    report(quiet && stopped && pickedCount() === 3, "a drag after the hold picks the lines and does not scroll");
+    touch("touchmove", points[1]);
+    report(pickedCount() === 2, "dragging back picks fewer lines");
+    touch("touchend", points[1]);
+    await waitFor(popup, "the menu of the picked lines");
+    var popupBox = popup().getBoundingClientRect(), view = annotateDoc.documentElement;
+    report(popupBox.left >= 0 && popupBox.right <= view.clientWidth && popupBox.top >= 0 &&
+      (popupBox.top >= points[1].getBoundingClientRect().bottom || popupBox.bottom <= points[0].getBoundingClientRect().top),
+      "the menu is on the screen, beside the lines");
+    report(Array.prototype.every.call(popup().querySelectorAll("button"), function (button) { return button.offsetWidth >= 44 && button.offsetHeight >= 44; }),
+      "the menu's buttons are large enough to tap");
+    await pause(360);
     points[2].click();
-    report(annotateDoc.querySelectorAll(".ans .picked").length === 2 && annotateDoc.querySelector(".acount").textContent === "2 lines" && !openDrawer(),
-      "a tap adds a line while the reader picks lines");
-    barButton("Add note").click();
+    var extended = pickedCount();
+    points[1].click();
+    report(extended === 3 && pickedCount() === 2 && !openDrawer(), "a tap outside adds lines, and a tap inside sets the last line");
+    popupButton("Note").click();
     await waitFor(openDrawer, "the note drawer for the picked lines");
-    report(openDrawer().querySelector(".aquote").textContent === "Synthetic point one\nSynthetic point three",
+    report(openDrawer().querySelector(".aquote").textContent === "Synthetic point one\nSynthetic point two",
       "one note quotes every picked line on its own line");
-    Array.prototype.find.call(openDrawer().querySelectorAll("button"), function (button) { return button.textContent.trim() === "Cancel"; }).click();
-    await waitFor(function () { return !openDrawer() && !annotateDoc.querySelector(".ans .picked"); }, "closing the note on several lines");
+    noteButton("Cancel").click();
+    await waitFor(function () { return !openDrawer() && popup() && pickedCount() === 2; }, "the lines stay picked after Cancel in the note");
+    popupButton("Yes").click();
+    report(annotateDoc.querySelector(".acount").textContent === "1 note" && annotateDoc.querySelectorAll(".ans .noted-yes").length === 2 && !popup() && !pickedCount(),
+      "Yes saves one note on the picked lines");
+    points[0].dispatchEvent(new annotateDoc.defaultView.MouseEvent("click", { bubbles: true, shiftKey: true }));
+    points[2].dispatchEvent(new annotateDoc.defaultView.MouseEvent("click", { bubbles: true, shiftKey: true }));
+    var shifted = pickedCount();
+    popupButton("Cancel").click();
+    report(shifted === 3 && !pickedCount() && annotateDoc.querySelector(".acount").textContent === "1 note", "Shift+click picks lines, and Cancel drops them without a note");
     var annotateConfirmations = [];
     var annotateAgent = annotateDoc.defaultView.rexTgCreateUIAgent({
       allow: function (step) {
@@ -414,6 +541,20 @@
     }, "the Annotate review sheet");
     await checkSheet(annotateDoc, ".drawer-sheet[data-open]", "Review drawer");
     var annotateMessage = annotateDoc.querySelector(".drawer-sheet[data-open] textarea");
+    var reviewButton = function (label) { return annotateDoc.querySelector('.drawer-sheet[data-open] .nhead button[aria-label="' + label + '"]'); };
+    var typeReview = function (text) { annotateMessage.value = text; annotateMessage.dispatchEvent(new Event("input", { bubbles: true })); };
+    typeReview("x");
+    var filled = !reviewButton("Copy notes").disabled && !reviewButton("Send to agent").disabled;
+    var savedNotes = Array.prototype.slice.call(annotateDoc.querySelectorAll(".drawer-sheet[data-open] .rnote")).length;
+    typeReview("");
+    report(filled && reviewButton("Copy notes").disabled === !savedNotes && reviewButton("Send to agent").disabled === !savedNotes,
+      "Copy and Send wait for a note or a message");
+    var reviewButtons = Array.prototype.slice.call(annotateDoc.querySelectorAll(".drawer-sheet[data-open] .nhead button"));
+    report(reviewButtons.map(function (b) { return b.getAttribute("aria-label"); }).join() === "Close,Copy notes,Send to agent" &&
+      reviewButtons.every(function (b) { return b.offsetWidth >= 44 && b.offsetHeight >= 44; }) &&
+      reviewButtons[0].getBoundingClientRect().bottom <= annotateDoc.querySelector(".drawer-sheet[data-open] .drawer-scroll").getBoundingClientRect().top &&
+      !annotateDoc.querySelector(".drawer-sheet[data-open] ui-radio"),
+      "Review has Close, Copy, and Send as icons above the notes, and no choice of how to send");
     annotateMessage.value = "Synthetic Annotate approval check";
     annotateMessage.dispatchEvent(new Event("input", { bubbles: true }));
     var annotateSendResult = await annotateAgent.act({ steps: [{ ref: "Send to agent", action: "press" }] });
@@ -429,7 +570,7 @@
     report(seenActions.length === 1 && seenActions[0].op === "board_seen" && /^[0-9a-f]{32}$/.test(seenActions[0].act) &&
       seenActions[0].thread === 9105 && seenActions[0].conv === 505 && seenActions[0].done_at === "2026-05-20T10:10:00Z",
       "Annotate marks only the exact Done topic and session as opened");
-    appDocument().querySelector('.backlink[aria-label="Back to the Board"]').click();
+    appDocument().querySelector('#top-back:not([hidden])').click();
     await waitFor(function () {
       return currentQuery().get("p") === "fixture-control" &&
         appDocument().querySelector('[data-board-thread="9105"][data-board-conv="505"][data-board-status="idle"]');
@@ -556,7 +697,7 @@
         appDocument().body.textContent.indexOf("Synthetic history for session 607") >= 0;
     }, "Annotate pinned to the current conversation");
     var annotateDoc = appDocument();
-    report(!!annotateDoc.querySelector('.backlink[aria-label="Back to the Board"]'), "Board-launched Annotate provides a Board return action");
+    report(!!annotateDoc.querySelector('#top-back:not([hidden])'), "Board-launched Annotate provides a Board return action");
     var reviewTrigger = Array.prototype.find.call(annotateDoc.querySelectorAll(".abar button"), function (button) {
       return button.textContent.indexOf("Review") >= 0;
     });
@@ -604,7 +745,7 @@
     localStorage.removeItem(reviewStorageKey);
     report(!reviewShortcutSent, "Meta+Enter and Control+Enter in a confirmation cannot send Review notes");
     report(normalReviewSend, "Meta+Enter inside the Review drawer still sends exactly once");
-    appDocument().querySelector('.backlink[aria-label="Back to the Board"]').click();
+    appDocument().querySelector('#top-back:not([hidden])').click();
     await waitFor(function () {
       return currentQuery().get("p") === "fixture-control" &&
         appDocument().querySelector('[data-board-thread="9107"][data-board-conv="607"]');
@@ -654,14 +795,14 @@
     frame.src = "/app?p=fixture-control&tab=board&local=1#rex-tg-local=" + localTicket;
     await waitFor(function () {
       return appDocument() !== previousDoc && appDocument().getElementById("title") &&
-        appDocument().getElementById("title").textContent === "Synthetic Panel" && boardCards().length === 10;
+        appDocument().getElementById("title").textContent === "Panel" && boardCards().length === 10;
     }, "the local Board session");
     doc = appDocument();
     var localQuery = currentQuery();
     report(localQuery.get("local") === "1" && !localQuery.has("k") && !frame.contentWindow.location.hash,
       "local Board clears the one-time ticket and uses no keyboard key in its URL");
     report(!doc.querySelector('script[src*="telegram.org"]'), "local Board does not load Telegram's remote script");
-    report(doc.querySelector(".board-heading button").hidden, "local Board does not offer the keyed Open in browser action");
+    report(!doc.querySelector(".opt-item:not([hidden])"), "local Board does not offer the keyed Open in browser action");
     var localRedeems = await fetch("/test/local-redeems").then(function (r) { return r.json(); });
     report(localRedeems.length === 1 && localRedeems[0] === localTicket, "local Board redeems the ticket in a POST body");
     var localDoneCard = doc.querySelector('[data-board-thread="9105"][data-board-conv="505"][data-board-status="done"]');
@@ -682,7 +823,7 @@
     frame.src = "/app?p=fixture-files&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
     await waitFor(function () {
       return appDocument() !== filesDoc && appDocument().getElementById("title") &&
-        appDocument().getElementById("title").textContent === "Synthetic files" &&
+        appDocument().getElementById("title").textContent === "Files" &&
         appDocument().querySelector('ui-tree[aria-label="Files"] ui-tree-item[value="src"]');
     }, "the SDK file tree");
     doc = appDocument();
@@ -747,7 +888,7 @@
     frame.src = "/app?p=fixture-changes&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
     await waitFor(function () {
       return appDocument() !== changesDoc && appDocument().getElementById("title") &&
-        appDocument().getElementById("title").textContent === "Synthetic changes" &&
+        appDocument().getElementById("title").textContent === "Changes" &&
         appDocument().querySelector('ui-tree[aria-label="Changed files"] ui-tree-item[value="src"]');
     }, "the SDK changes tree");
     doc = appDocument();
@@ -780,7 +921,7 @@
     frame.src = "/app?p=fixture-control&tab=automations&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
     await waitFor(function () {
       return appDocument() !== automationDoc && appDocument().getElementById("title") &&
-        appDocument().getElementById("title").textContent === "Synthetic Panel" &&
+        appDocument().getElementById("title").textContent === "Panel" &&
         appDocument().querySelector(".auto-form ui-select");
     }, "the automation form selects");
     doc = appDocument();
@@ -833,6 +974,44 @@
     var folderList = doc.querySelector(".rlist[role=list]");
     report(newAgentErrors.length === 0 && folderList.firstElementChild.getAttribute("role") === "listitem",
       "New agent handles an empty folder list without errors");
+
+    // The last known page: at once, not usable, and then the Mac's answer.
+    var openAnnotate = async function (state) {
+      await fetch("/test/state/open?" + state);
+      frame.src = "/app?p=fixture-annotate-505&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key") + "&n=" + state;
+    };
+    var lastPage = function () { var d = appDocument(), p = d && d.getElementById("page"); return currentQuery().get("n") && p ? p : null; };
+    var lastPage0 = function () { var d = appDocument(), p = d && d.getElementById("page"); return p && !p.inert && p.querySelector(".ans") ? p : null; };
+    var kept = function () { return Object.keys(localStorage).filter(function (k) { return k.indexOf("rex-tg.last.") === 0; }); };
+    await openAnnotate("wait=0");
+    await waitFor(function () { return currentQuery().get("n") === "wait=0" && lastPage() && lastPage().querySelector(".ans") && !lastPage().inert && kept().indexOf("rex-tg.last.fixture-annotate-505") >= 0; }, "the page that is kept");
+    await openAnnotate("wait=1.5");
+    await waitFor(function () { return currentQuery().get("n") === "wait=1.5" && lastPage() && lastPage().querySelector(".ans"); }, "the last known answers");
+    report(lastPage().inert && lastPage().getAttribute("aria-busy") === "true", "the last known answers show before the Mac answers, and cannot be used yet");
+    await waitFor(function () { return !lastPage().inert; }, "the Mac's answer");
+    report(lastPage().querySelectorAll(".ans-card").length === 1 && !lastPage().hasAttribute("aria-busy"), "the Mac's answer takes over without doubling the answers");
+    // A keyboard button whose topic has a new session since the last time.
+    var button = "/app?go=annotate&t=9105&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
+    frame.src = button;
+    await waitFor(function () { return currentQuery().get("p") === "fixture-annotate-505" && lastPage0() && kept().indexOf("rex-tg.last.annotate:9105") >= 0; }, "the page of a keyboard button, without a second load");
+    await fetch("/test/state/open?as=fixture-annotate-506");
+    frame.src = button + "&again=1";
+    await waitFor(function () { return currentQuery().get("p") === "fixture-annotate-506" && lastPage0() && lastPage0().textContent.indexOf("session 506") >= 0; }, "the new session of the topic");
+    report(lastPage0().textContent.indexOf("session 505") < 0, "a keyboard button never ends on the old session");
+    // A page kept from an older rex-tg loads itself again, once.
+    await fetch("/test/state/open?version=abc123");
+    frame.src = "/app?p=fixture-annotate-505&mock_tg=1&k=x&n=version";
+    await waitFor(function () { return currentQuery().get("n") === "version" && frame.contentWindow.sessionStorage.getItem("rex-tg.version") === "abc123" && lastPage() && !lastPage().inert && lastPage().querySelector(".ans"); }, "the page after its reload");
+    var loads = frame.contentWindow.performance.timeOrigin;
+    await new Promise(function (done) { setTimeout(done, 500); });
+    report(frame.contentWindow.performance.timeOrigin === loads, "an older page loads itself again only once");
+    await openAnnotate("fail=503");
+    await waitFor(function () { return currentQuery().get("n") === "fail=503" && lastPage() && appDocument().getElementById("kept-note"); }, "the note about old data");
+    report(lastPage().inert && !!lastPage().querySelector(".ans"), "without the Mac the last known answers stay, with a note, and cannot be used");
+    await openAnnotate("fail=403");
+    await waitFor(function () { return currentQuery().get("n") === "fail=403" && lastPage() && lastPage().textContent.indexOf("Synthetic refusal.") >= 0; }, "the refusal");
+    report(kept().length === 0 && !lastPage().querySelector(".ans"), "a refusal removes everything that the phone kept");
+    await fetch("/test/state/open?");
 
     result.dataset.result = "passed";
     result.textContent = "PASS — synthetic Board browser checks completed.";

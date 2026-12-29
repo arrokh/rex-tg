@@ -39,9 +39,9 @@ func TestConfigControlUsesPiAndCodexSessionCatalogs(t *testing.T) {
 
 	profile := filepath.Join(root, "codex-profile")
 	transcript := filepath.Join(profile, "sessions", "2026", "run.jsonl")
-	writeCatalogFixture(t, filepath.Join(profile, "models_cache.json"), `{"models":[{"slug":"gpt-current","visibility":"list"},{"slug":"gpt-hidden","visibility":"hide"}]}`)
+	writeCatalogFixture(t, filepath.Join(profile, "models_cache.json"), `{"models":[{"slug":"gpt-6-sol","visibility":"list"},{"slug":"gpt-hidden","visibility":"hide"}]}`)
 	codexControl, _, ok := d.configControl(store.Conversation{Runtime: agents.Codex, Transcript: transcript}, "model")
-	if !ok || codexControl.Free || !slices.Equal(codexControl.Choices, []string{"gpt-current"}) {
+	if !ok || codexControl.Free || !slices.Equal(codexControl.Choices, []string{"gpt-6-sol"}) {
 		t.Fatalf("Codex Config choices = %+v, ok %v", codexControl, ok)
 	}
 }

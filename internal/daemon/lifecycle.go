@@ -28,7 +28,7 @@ var botCommands = []telegram.BotCommand{
 	{Command: "rekey", Description: "New key for the keyboard buttons"},
 	{Command: "status", Description: "Daemon health"},
 	{Command: "info", Description: "Topic: session, pane, and state"},
-	{Command: "last", Description: "Topic: post the held Mac answer and follow the Mac here"},
+	{Command: "last", Description: "Topic: post the agent's last answer and follow the Mac"},
 	{Command: "recreate", Description: "Topic: restart an idle managed agent in a new tab"},
 	{Command: "destroy", Description: "Topic: delete this Telegram topic and leave the Rex pane open"},
 	{Command: "bookmark", Description: "Save the message you are replying to"},
@@ -116,6 +116,11 @@ func (d *daemon) startup(ctx context.Context) error {
 	d.setCommands(ctx, d.tg)
 	d.showKeyboard(ctx)
 
+	if old, err := d.st.KeysWithPrefix(ctx, "mac_follow:"); err == nil { // written by v0.7 and v0.8
+		for _, k := range old {
+			_ = d.st.Delete(ctx, k)
+		}
+	}
 	threads, err := d.st.Threads(ctx)
 	if err != nil {
 		return fmt.Errorf("daemon: list topics: %w", err)
@@ -137,7 +142,7 @@ func (d *daemon) startup(ctx context.Context) error {
 		if th.Status != store.ThreadLive {
 			continue
 		}
-		d.tracker(th)
+		d.endLostTurn(th)
 		d.restoreSignal(th) // before the first scan, which sees what changed since
 		conv, err := d.st.Conversation(ctx, th.CurrentConversationID)
 		if err != nil {

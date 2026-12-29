@@ -32,6 +32,9 @@ func (d *daemon) replyQuote(m *telegram.Message, th store.Thread) string {
 	if rm == nil || rm.ForumTopicCreated != nil || (m.MessageThreadID != 0 && rm.MessageID == m.MessageThreadID) {
 		return ""
 	}
+	if note := d.noteQuote(m, th); note != "" && (m.Quote == nil || strings.TrimSpace(m.Quote.Text) == "") {
+		return note
+	}
 	// One of rex-tg's own messages: the store knows its kind and its text.
 	// A legacy rich message may reach the bot without text in a reply, and
 	// maybe without a sender (seen live), so the store's copy is the quote.

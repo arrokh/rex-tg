@@ -100,6 +100,7 @@ type Server struct {
 	changes       func() bool          // whether the changes view is on (nil: off)
 	turn          func(Page) TurnRange // the last turn of a changes page's topic (nil: none)
 	redact        func(string) string  // cleans a file's text before it is shown
+	views         viewCache            // the redacted views of the files shown last
 	control       Control              // the control panel (nil: off)
 	home          string               // where the control panel's folder explorer starts
 	attach        Attacher             // rex-tg attach (nil: off)
@@ -124,6 +125,13 @@ type Server struct {
 	// so refusals are logged at most once a minute.
 	refusedAt atomic.Int64
 	refused   atomic.Int64 // refusals since that log line
+
+	terminals       Terminals // the Terminal (terminal.go; nil: off)
+	publicHost      string    // the Mini App's public host
+	terminalMu      sync.Mutex
+	terminalTickets map[string]terminalTicket
+	openTerminals   atomic.Int32
+	terminalPing    time.Duration // 0 means the constant
 }
 
 // New makes a server. botToken is used only to derive the key that checks
@@ -307,6 +315,7 @@ var (
 // /external/bookmarks (owner-authenticated Bookmarks page),
 // /external/answer?id=… (owner-authenticated Whole answer page),
 // /external/file?id=…&path=… (owner-authenticated HTML, video, or PDF),
+// POST /api/terminal?id=… and /api/terminal/ws (terminal.go),
 // /api/changes?id=…&base=…[&path=…][&new=1], /api/bookmarks?id=…&topic=…&before=…,
 // GET and POST /api/bookmark?id=…&bookmark=…, local browser bootstrap at
 // /api/local/open and /api/local/redeem, /api/local/attach (rex-tg attach), and the control panel's /api/control?id=…,
@@ -320,7 +329,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
 		s.headers(w, "text/html; charset=utf-8")
 		external := r.URL.Query().Get("from") == "external-bookmarks" || r.URL.Query().Get("from") == "external-answer"
-		shell := appHTML
+		var shell []byte
 		if r.URL.Query().Get("from") == "external-annotate" {
 			s.externalAnnotate(w, r)
 			return
@@ -329,7 +338,7 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("X-Frame-Options", "DENY")
 			policy := strings.Replace(w.Header().Get("Content-Security-Policy"), " https://telegram.org", "", 1)
 			w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
-			shell = bytes.Replace(appHTML, []byte(telegramWebAppScript), nil, 1)
+			shell = bytes.Replace(appShell, []byte(telegramWebAppScript), nil, 1)
 		} else if r.URL.Query().Get("local") == "1" {
 			if !s.localShellRequest(r) {
 				http.Error(w, "Open the local Board with rex-tg open.", http.StatusForbidden)
@@ -338,27 +347,20 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("X-Frame-Options", "DENY")
 			policy := strings.Replace(w.Header().Get("Content-Security-Policy"), " https://telegram.org", "", 1)
 			w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
-			shell = bytes.Replace(appHTML, []byte(telegramWebAppScript), nil, 1)
+			shell = bytes.Replace(appShell, []byte(telegramWebAppScript), nil, 1)
+		} else {
+			writeUnlessKnown(w, r, appShell, version(appShell), "private, max-age=86400")
+			return
 		}
 		_, _ = w.Write(shell)
 	})
-	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) {
-		s.headers(w, "text/javascript; charset=utf-8")
-		_, _ = w.Write(appJS)
-	})
+	mux.HandleFunc("GET /app.js", s.script(appJS))
+	mux.HandleFunc("POST /api/timing", s.timing)
+	mux.HandleFunc("GET /api/open", s.open(mux))
 	mux.HandleFunc("GET /dashboard", s.dashboardShell)
-	mux.HandleFunc("GET /dashboard.js", func(w http.ResponseWriter, r *http.Request) {
-		s.headers(w, "text/javascript; charset=utf-8")
-		_, _ = w.Write(dashboardJS)
-	})
-	mux.HandleFunc("GET /dashboard-analysis.js", func(w http.ResponseWriter, r *http.Request) {
-		s.headers(w, "text/javascript; charset=utf-8")
-		_, _ = w.Write(dashboardAnalysisJS)
-	})
-	mux.HandleFunc("GET /dashboard-auth.js", func(w http.ResponseWriter, r *http.Request) {
-		s.headers(w, "text/javascript; charset=utf-8")
-		_, _ = w.Write(dashboardAuthJS)
-	})
+	mux.HandleFunc("GET /dashboard.js", s.script(dashboardJS))
+	mux.HandleFunc("GET /dashboard-analysis.js", s.script(dashboardAnalysisJS))
+	mux.HandleFunc("GET /dashboard-auth.js", s.script(dashboardAuthJS))
 	mux.HandleFunc("GET /ui-sdk-0.1.0-beta.24.js", func(w http.ResponseWriter, r *http.Request) {
 		s.headers(w, "text/javascript; charset=utf-8")
 		w.Header().Set("Content-Encoding", "gzip")
@@ -396,6 +398,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/dashboard/export", s.dashboardExport)
 	mux.HandleFunc("GET /api/page", s.page)
 	mux.HandleFunc("GET /api/screen", s.liveScreen)
+	mux.HandleFunc("POST /api/terminal", s.terminalTicketFor)
+	mux.HandleFunc("GET /api/terminal/ws", s.terminalSocket)
 	mux.HandleFunc("GET /api/files", s.fileView)
 	mux.HandleFunc("GET /external/bookmarks", s.externalBookmarks)
 	mux.HandleFunc("GET /external/answer", s.externalAnswer)
@@ -418,12 +422,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/templates", s.templateList)
 	mux.HandleFunc("POST /api/templates", s.templateAction)
 	mux.HandleFunc("POST /api/templates/send", s.templateSend)
+	handler := s.speed(mux)
 	if !s.tailnet {
-		return mux
+		return handler
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.localShellRequest(r) || (isLocalBootstrapPath(r.URL.Path) && localRequest(r)) || s.localSessionOK(r) {
-			mux.ServeHTTP(w, r)
+			handler.ServeHTTP(w, r)
 			return
 		}
 		if !fromTailnet(r) {
@@ -439,7 +444,7 @@ func (s *Server) Handler() http.Handler {
 			_, _ = w.Write(notInTailnetHTML)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		handler.ServeHTTP(w, r)
 	})
 }
 
@@ -452,12 +457,16 @@ var notInTailnetHTML = []byte(`<!doctype html><html lang="en"><head><meta charse
 `)
 
 func (s *Server) headers(w http.ResponseWriter, ctype string) {
+	socket := "" // an older WebKit does not count wss: as 'self'
+	if s.publicHost != "" {
+		socket = " wss://" + s.publicHost
+	}
 	h := w.Header()
 	h.Set("Content-Type", ctype)
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'"+socket+"; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'")
 }
 
 // allowed checks that a request is the owner's: signed by Telegram, or
@@ -580,9 +589,6 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	if p.Kind == KindFiles && p.InitialFile != "" {
 		out["initial_file"] = p.InitialFile
 	}
-	if s.annot != nil && (p.Kind == KindAnswer || p.Kind == KindAnnotate) {
-		out["bot"] = s.annot.BotName() // for t.me links (Annotate's "Put in message box")
-	}
 	out["can_open_external_html"] = s.externalFileAvailable(p)
 	out["can_open_external_video"] = s.externalFileAvailable(p)
 	out["can_open_external_pdf"] = s.externalFileAvailable(p)
@@ -678,7 +684,7 @@ func (s *Server) readFile(r *http.Request, root, rel, offeredFile string) (View,
 	ctx := context.WithoutCancel(r.Context())
 	allowIgnored := offeredFile != "" && cleanFilePath(rel) == cleanFilePath(offeredFile)
 	got, err := s.reads.do(filesKey(root, rel, allowIgnored), s.wait, func() (any, error) {
-		return browse(ctx, root, rel, s.redact, offeredFile)
+		return browse(ctx, root, rel, s.redact, offeredFile, &s.views)
 	})
 	if err != nil {
 		return View{}, err

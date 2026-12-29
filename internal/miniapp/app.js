@@ -5,6 +5,7 @@
 // Mini App requests carry Telegram's signed init data or the keyboard key.
 // External Bookmarks and Whole answers rely on the owner's Tailscale login.
 (function () {
+  var scriptAt = Math.round(performance.now()); // for the page timing
   var tg = window.Telegram && window.Telegram.WebApp;
   if (tg) { tg.ready(); tg.expand(); }
   function askUIAgent(message, signal) {
@@ -62,18 +63,77 @@
     try { return unescape(encodeURIComponent(s)).length; } catch (e) { return s.length * 3; }
   }
 
+  // The options menu of the top bar. menuItem adds an action of the page.
+  var optionsMenu = document.getElementById("options");
+  var optionsBox = optionsMenu.querySelector("ui-popover-content");
+  var iconStart = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+  var openIcon = iconStart + '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
+  var chevronIcon = iconStart + '<path d="m9 5 7 7-7 7"/></svg>';
+  var arrowIcon = iconStart + '<path d="M7 17 17 7M9 7h8v8"/></svg>';
+  var plusIcon = iconStart + '<path d="M12 5v14M5 12h14"/></svg>';
+  var refreshIcon = iconStart + '<path d="M20 11a8 8 0 1 0-.6 4M20 4v7h-7"/></svg>';
+  function optionButton(text, label) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.setAttribute("aria-label", label);
+    return b;
+  }
+  function optionLabel(text) {
+    var l = document.createElement("span");
+    l.className = "opt-label";
+    l.textContent = text;
+    optionsBox.appendChild(l);
+  }
+  optionLabel("Text size");
+  var smallerButton = optionButton("A−", "Smaller text"), resetButton = optionButton("100%", "Normal text size"), biggerButton = optionButton("A+", "Bigger text");
+  var sizeRow = document.createElement("div");
+  sizeRow.className = "opt-row";
+  sizeRow.setAttribute("role", "group");
+  sizeRow.setAttribute("aria-label", "Text size");
+  [smallerButton, resetButton, biggerButton].forEach(function (b) { sizeRow.appendChild(b); });
+  optionsBox.appendChild(sizeRow);
+  optionLabel("Theme");
+  var themeControl = document.createElement("ui-segmented-control");
+  themeControl.className = "opt-row";
+  themeControl.setAttribute("aria-label", "Theme");
+  [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].forEach(function (entry) {
+    var item = document.createElement("ui-segmented-control-item");
+    item.setAttribute("value", entry[0]);
+    item.textContent = entry[1];
+    themeControl.appendChild(item);
+  });
+  optionsBox.appendChild(themeControl);
+  var optionItems = document.createElement("div");
+  optionItems.className = "opt-items";
+  optionsBox.appendChild(optionItems);
+  function menuItem(icon, text, run) {
+    var b = document.createElement("button"), label = document.createElement("span");
+    b.type = "button";
+    b.className = "opt-item";
+    b.innerHTML = icon; // constant icons
+    label.textContent = text;
+    b.appendChild(label);
+    b.addEventListener("click", function () { optionsMenu.open = false; run(); });
+    optionItems.appendChild(b);
+    b.setText = function (t) { label.textContent = t; };
+    return b;
+  }
+
   var scale = 1, scaleHooks = [];
-  var resetButton = document.getElementById("reset");
   function setScale(s) {
     scale = Math.round(Math.min(1.6, Math.max(0.6, s)) * 10) / 10;
     root.style.setProperty("--scale", String(scale));
     save("rex-tg.scale", scale === 1 ? null : String(scale));
     resetButton.textContent = Math.round(scale * 100) + "%";
+    resetButton.setAttribute("aria-label", "Text size " + resetButton.textContent + ". Tap for 100%");
+    smallerButton.disabled = scale <= 0.6;
+    biggerButton.disabled = scale >= 1.6;
     scaleHooks.forEach(function (f) { f(); });
   }
-  document.getElementById("smaller").addEventListener("click", function () { setScale(scale - 0.1); });
-  document.getElementById("bigger").addEventListener("click", function () { setScale(scale + 0.1); });
-  document.getElementById("reset").addEventListener("click", function () { setScale(1); });
+  smallerButton.addEventListener("click", function () { setScale(scale - 0.1); });
+  biggerButton.addEventListener("click", function () { setScale(scale + 0.1); });
+  resetButton.addEventListener("click", function () { setScale(1); });
   setScale(parseFloat(load("rex-tg.scale")) || 1);
 
   // Follow Telegram's scheme in a Mini App, or the system preference in a browser.
@@ -105,10 +165,6 @@
     });
     return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2] < 0.35;
   }
-  var themeButton = document.getElementById("theme");
-  // The button shows what a tap gives: the sun in the dark, the moon in the light.
-  var sunIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg>';
-  var moonIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5 8.5 8.5 0 1 0 20.5 14.6z"/></svg>';
   function setTheme(t) {
     var storedTheme = t === "dark" || t === "light" ? t : null;
     if (storedTheme) { root.setAttribute("data-theme", storedTheme); }
@@ -116,8 +172,7 @@
     else { root.setAttribute("data-theme", telegramDark() ? "dark" : "light"); }
     root.setAttribute("data-effective-theme", backgroundIsDark() ? "dark" : "light");
     save("rex-tg.theme", storedTheme);
-    themeButton.innerHTML = isDark() ? sunIcon : moonIcon; // constant icons
-    themeButton.setAttribute("aria-label", isDark() ? "Light theme" : "Dark theme");
+    themeControl.value = storedTheme || "auto";
     if (tg && tg.setHeaderColor) {
       try {
         var bg = getComputedStyle(root).getPropertyValue("--bg").trim();
@@ -127,12 +182,10 @@
     }
     refreshMermaidTheme(page);
   }
-  themeButton.addEventListener("click", function () {
-    var want = isDark() ? "light" : "dark";
-    // Tapping back to Telegram's own scheme follows Telegram again.
-    setTheme(want === (telegramDark() ? "dark" : "light") ? null : want);
+  themeControl.addEventListener("valuechange", function (event) {
+    if (event.detail.reason !== "imperative") { setTheme(event.detail.value === "auto" ? null : event.detail.value); }
   });
-  if (tg && tg.onEvent) { tg.onEvent("themeChanged", function () { setTheme(root.getAttribute("data-theme")); }); }
+  if (tg && tg.onEvent) { tg.onEvent("themeChanged", function () { setTheme(load("rex-tg.theme") || (tg.colorScheme ? null : root.getAttribute("data-theme"))); }); }
   setTheme(load("rex-tg.theme"));
   var systemColorScheme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
   if (systemColorScheme && !(tg && tg.colorScheme)) {
@@ -211,7 +264,93 @@
   // api reads path; with a body it posts it as JSON. A read (no body) with
   // wait stops after wait ms; a post is never stopped, so an action does not
   // look failed while it runs.
+  // The last panel and the last answers of a topic stay on this phone, so a
+  // page shows them at once. Nothing on it can be used until the Mac's answer
+  // is here (stale). Terminal, screen, and Peek are never kept.
+  var stale = false, ready = {}, onFresh = null;
+  var snapPrefix = "rex-tg.last.", snapMax = 8, snapAge = 7 * 24 * 3600 * 1000, snapSize = 400000;
+  var keepsLast = !(localBrowserMode || externalBookmarksMode || externalAnswerMode || externalAnnotateMode);
+  function snapNames() {
+    var names = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        if (localStorage.key(i).indexOf(snapPrefix) === 0) { names.push(localStorage.key(i)); }
+      }
+    } catch (e) { /* no storage */ }
+    return names;
+  }
+  function snapRead(name) {
+    if (!keepsLast) { return null; }
+    try {
+      var s = JSON.parse(load(name) || "null");
+      return s && Date.now() - s.at < snapAge && s.open && s.open.page && s.open.data ? s : null;
+    } catch (e) { return null; }
+  }
+  function forgetLast() { snapNames().forEach(function (n) { save(n, null); }); }
+  function snapKeep(name, open) {
+    if (!keepsLast || !open.data || (open.page.kind !== "control" && open.page.kind !== "annotate")) { return; }
+    var text = JSON.stringify({ at: Date.now(), open: open });
+    if (text.length > snapSize) { save(name, null); return; }
+    save(name, text);
+    var old = snapNames().map(function (n) {
+      var at = 0;
+      try { at = JSON.parse(load(n)).at || 0; } catch (e) { /* the oldest */ }
+      return { name: n, at: at };
+    }).sort(function (a, b) { return b.at - a.at; });
+    old.slice(snapMax).forEach(function (x) { save(x.name, null); });
+  }
+
+  // How long the page took to open goes to rex-tg's log on the Mac: numbers
+  // only. viewKind is set once the kind of the page is known.
+  var viewKind = "", freshAt = 0;
+  function shownSoon() {
+    var view = viewKind;
+    viewKind = "";
+    var last = stale;
+    if (!view || localBrowserMode || externalBookmarksMode || externalAnswerMode || externalAnnotateMode) { return; }
+    // The next frame has the content; the timeout after it runs once it is drawn.
+    requestAnimationFrame(function () {
+      setTimeout(function () {
+        var shown = Math.round(performance.now());
+        setTimeout(function () { sendTiming(view, shown, last); }, 1500);
+      }, 0);
+    });
+  }
+  function sendTiming(view, shown, last) {
+    try {
+      var nav = performance.getEntriesByType("navigation")[0];
+      var script = performance.getEntriesByType("resource").filter(function (e) { return /\/app\.js/.test(e.name); })[0];
+      api("api/timing", {
+        view: view, shown: shown, last: last, fresh: freshAt,
+        shell: nav ? Math.round(nav.responseEnd) : 0, script: scriptAt,
+        cached: !!script && script.transferSize === 0 && script.decodedBodySize > 0
+      }).catch(function () {});
+    } catch (e) { /* no timings here */ }
+  }
+
+  // A page kept from an older rex-tg loads itself again, once for each version.
+  var ownVersion = ((document.currentScript && document.currentScript.src || "").match(/[?&]v=([0-9a-f]+)/) || [])[1];
+  function checkVersion(now) {
+    if (!now || !ownVersion || now === ownVersion) { return; }
+    try {
+      if (sessionStorage.getItem("rex-tg.version") === now) { return; }
+      sessionStorage.setItem("rex-tg.version", now);
+    } catch (e) { return; }
+    location.reload();
+  }
+
   function api(path, body, wait) {
+    if (body === undefined && ready[path]) {
+      var known = ready[path];
+      delete ready[path];
+      if (viewKind) { shownSoon(); }
+      return Promise.resolve(known);
+    }
+    if (body !== undefined && stale && path !== "api/timing") {
+      var early = new Error("The page is still updating. Try again in a moment.");
+      early.status = 409; // surely not sent, so there is nothing to check or to repeat
+      return Promise.reject(early);
+    }
     var headers;
     if (externalBookmarksMode) { headers = { "X-Rex-External-Bookmarks": "1" }; }
     else if (externalAnswerMode) { headers = { "X-Rex-External-Answer": "1" }; }
@@ -237,6 +376,8 @@
       })
       : fetch(path, opt);
     return request.then(function (r) {
+      checkVersion(r.headers.get("X-Rex-App"));
+      if (body === undefined && (r.status === 401 || r.status === 403)) { forgetLast(); }
       return r.json().catch(function (e) {
         if (e && e.name === "AbortError") { throw e; }
         return null;
@@ -250,11 +391,13 @@
         }
         return body;
       });
-    }).then(function (body) {
+    }).then(function (answer) {
       clearTimeout(timer);
-      return body;
+      if (viewKind && body === undefined && path.indexOf("api/open?") !== 0) { shownSoon(); }
+      return answer;
     }, function (e) {
       clearTimeout(timer);
+      if (body === undefined) { viewKind = ""; } // a later try would give a wrong time
       // Only the timer above aborts a request.
       if (e && e.name === "AbortError") { throw new Error("The Mac did not answer in time. Check the connection, then try again."); }
       throw e;
@@ -424,6 +567,42 @@
     return { drawer: drawer, backdrop: backdrop, content: content, scroll: scroll };
   }
 
+  var touchOnly = !!window.matchMedia && window.matchMedia("(hover: none) and (pointer: coarse)").matches; // a phone or a tablet
+
+  // A tap outside an open menu or list closes it, and does nothing else. ui-sdk
+  // waits for a click, but iOS sends none for a tap on plain text or a gap.
+  var outsideTap = null;
+  function openPopups() {
+    return Array.prototype.filter.call(document.querySelectorAll("ui-popover, ui-select"), function (p) { return p.open; });
+  }
+  document.addEventListener("touchstart", function (e) {
+    outsideTap = null;
+    if (e.touches.length !== 1 || (e.target.closest && e.target.closest("ui-popover-content, ui-select-content"))) { return; }
+    var popups = openPopups().filter(function (p) { return !p.contains(e.target); });
+    if (popups.length) { outsideTap = { popups: popups, x: e.touches[0].clientX, y: e.touches[0].clientY }; }
+  }, { capture: true, passive: true });
+  document.addEventListener("touchend", function (e) {
+    var tap = outsideTap, t = e.changedTouches[0];
+    outsideTap = null;
+    if (!tap || Math.abs(t.clientX - tap.x) > 10 || Math.abs(t.clientY - tap.y) > 10) { return; } // a scroll
+    if (e.cancelable) { e.preventDefault(); }
+    tap.popups.forEach(function (p) { p.open = false; });
+  }, { capture: true, passive: false });
+  document.addEventListener("touchcancel", function () { outsideTap = null; }, true);
+  // With a mouse, ui-sdk closes the options menu, but the click also reaches the
+  // page. The window hears the press before ui-sdk closes the menu.
+  var outsidePress = false;
+  window.addEventListener("pointerdown", function (e) {
+    outsidePress = e.pointerType === "mouse" && optionsMenu.open && !optionsMenu.contains(e.target) && !(e.target.closest && e.target.closest("ui-popover-content"));
+  }, true);
+  window.addEventListener("click", function (e) {
+    if (!outsidePress) { return; }
+    outsidePress = false;
+    e.preventDefault();
+    e.stopPropagation();
+    optionsMenu.open = false;
+  }, true);
+
   function hasOpenSheet() {
     return !!document.querySelector(".scrim, .drawer-scrim[data-open]");
   }
@@ -453,27 +632,44 @@
     page.textContent = msg;
   }
 
-  function setTitle(t) {
-    title.removeAttribute("aria-hidden");
-    title.textContent = t || "rex-tg";
-    document.title = t || "rex-tg";
+  // The top bar: the name of the page, and one line about its topic, folder,
+  // or session.
+  var subtitle = document.getElementById("subtitle");
+  function setTitle(name) {
+    title.textContent = name || "rex-tg";
+    document.title = title.textContent + (subtitle.textContent ? " · " + subtitle.textContent : "");
+  }
+  function setSubtitle(text) {
+    subtitle.textContent = text || "";
+    subtitle.hidden = !text;
+    setTitle(title.textContent);
+  }
+  var kindTitle = {
+    answer: "Answer", diff: "Changes", screen: "Terminal", files: "Files", changes: "Changes", project: "Project",
+    control: "Panel", config: "Config", annotate: "Annotate", templates: "Templates", bookmarks: "Bookmarks"
+  };
+  var pageName = "rex-tg", pageAbout = "";
+  // pageHead shows a page's own title ("⚙️ Config · topic") as its name and
+  // what it is about.
+  function pageHead(kind, t) {
+    var name = kindTitle[kind] || "rex-tg", about = String(t || "");
+    if (kind !== "answer") { about = about.replace(/^(?:✍️|⚙️|🧩|📁|📂|📝|🔖)\s*/, ""); }
+    if (about.indexOf(name + " · ") === 0) { about = about.slice(name.length + 3); }
+    pageName = name;
+    pageAbout = kind === "control" || about === name ? "" : about;
+    showPageHead();
+  }
+  function showPageHead() {
+    setTitle(pageName);
+    setSubtitle(pageAbout);
   }
 
-  function clearRepeatedPageTitle(pageTitle, contentText, whole) {
+  // hideRepeatedSubtitle drops an answer's own first line from the bar when
+  // the page starts with it.
+  function hideRepeatedSubtitle(pageTitle, contentText) {
     function clean(s) { return String(s || "").replace(/\s+/g, " ").trim(); }
-    var label = clean(pageTitle), content = clean(contentText);
-    if (!label || !content) { return; }
-    var suffix = label.slice(-1) === "…" ? 1 : label.slice(-3) === "..." ? 3 : 0;
-    var prefix = suffix ? label.slice(0, -suffix).trim() : label;
-    if (!prefix) { return; }
-    var next = content.charAt(prefix.length);
-    var boundary = !next || /\s/.test(next) || ".,!?;:()[]{}".indexOf(next) >= 0;
-    var repeats = content === label || (content.indexOf(prefix) === 0 &&
-      (whole || prefix.length >= 16) && (suffix > 0 || boundary));
-    if (repeats) {
-      title.textContent = "";
-      title.setAttribute("aria-hidden", "true");
-    }
+    var label = clean(pageTitle).replace(/(?:…|\.\.\.)$/, "").trim();
+    if (label && clean(contentText).indexOf(label) === 0) { setSubtitle(""); }
   }
 
   // --- the live screen ---
@@ -650,26 +846,308 @@
     return w;
   }
 
+  // liveScreen opens the Terminal: the agent's real pane, with typing. When
+  // rex-tg does not allow it here, the redacted preview stays.
   function liveScreen() {
+    api("api/terminal?id=" + encodeURIComponent(id), {})
+      .then(function (first) { return loadTerminal().then(function () { terminalPage(first.ticket); }); })
+      .catch(function (e) { previewScreen(e.status === 403 && e.message ? e.message : ""); });
+  }
+
+  var terminalColors = {
+    dark: {
+      black: "#3b4654", red: "#ff7b72", green: "#56d364", yellow: "#e3b341", blue: "#79c0ff", magenta: "#d2a8ff", cyan: "#56d4dd", white: "#c9d1d9",
+      brightBlack: "#8b98a5", brightRed: "#ffa198", brightGreen: "#7ee787", brightYellow: "#f2cc60", brightBlue: "#a5d6ff", brightMagenta: "#e2c5ff", brightCyan: "#b3f0ff", brightWhite: "#ffffff"
+    },
+    light: {
+      black: "#1b1b1f", red: "#cf222e", green: "#1a7f37", yellow: "#875f00", blue: "#0969da", magenta: "#8250df", cyan: "#1b7c83", white: "#6e7781",
+      brightBlack: "#57606a", brightRed: "#a40e26", brightGreen: "#116329", brightYellow: "#633c01", brightBlue: "#0550ae", brightMagenta: "#6639ba", brightCyan: "#0a5c63", brightWhite: "#424a53"
+    }
+  };
+
+  function terminalPage(ticket) {
+    document.body.classList.add("fill", "terminal");
+    page.className = "";
+    page.textContent = "";
+    if (tg) {
+      try { tg.expand(); } catch (e) { /* it keeps its height */ }
+      try { if (tg.disableVerticalSwipes) { tg.disableVerticalSwipes(); } } catch (e) { /* an older Telegram */ }
+    }
+    var topic = pageAbout, enc = new TextEncoder();
+    function setStatus(text) { setSubtitle(topic ? text + " · " + topic : text); }
+    var box = el("div", "terminal-box"), notice = el("div", "terminal-note"), keys = el("div", "terminal-keys");
+    notice.hidden = true;
+    notice.setAttribute("role", "status");
+    keys.setAttribute("role", "group");
+    keys.setAttribute("aria-label", "Terminal keys");
+    [box, notice, keys].forEach(function (n) { page.appendChild(n); });
+
+    var ws = null, open = false, paused = false, ctrl = false, lock = "", pending = 0, wait = 700, timer = null, sent = "", shown = "";
+    var seeded = false, failed = 0, dead = false;
+    function theme() {
+      var css = getComputedStyle(root), dark = backgroundIsDark(), t = { background: css.getPropertyValue("--bg").trim(), foreground: css.getPropertyValue("--fg").trim() };
+      var colors = terminalColors[dark ? "dark" : "light"];
+      Object.keys(colors).forEach(function (k) { t[k] = colors[k]; });
+      t.cursor = css.getPropertyValue("--link").trim();
+      t.cursorAccent = t.background;
+      t.selectionBackground = dark ? "#33588a" : "#b6d7ff";
+      return t;
+    }
+    var term = new window.Terminal({
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: Math.round(13 * scale), lineHeight: 1.15,
+      scrollback: 5000, cols: 80, rows: 24, cursorBlink: false, minimumContrastRatio: 4.5, theme: theme()
+    });
+    term.open(box);
+    var input = box.querySelector("textarea");
+    var themes = new MutationObserver(function () { term.options.theme = theme(); });
+    themes.observe(root, { attributes: true, attributeFilter: ["data-theme", "data-effective-theme"] });
+
+    // Rex answers the questions that programs ask a terminal. This page must
+    // not answer them too: its answers would be typed to the agent.
+    var eat = function () { return true; }, P = term.parser;
+    [{ final: "c" }, { final: "n" }, { final: "t" }, { prefix: ">", final: "c" }, { prefix: "=", final: "c" }, { prefix: "?", final: "n" }, { prefix: ">", final: "q" },
+      { prefix: "?", final: "u" }, { intermediates: "$", final: "p" }, { prefix: "?", intermediates: "$", final: "p" }].forEach(function (f) { P.registerCsiHandler(f, eat); });
+    ["$", "+"].forEach(function (i) { P.registerDcsHandler({ intermediates: i, final: "q" }, eat); });
+    [4, 10, 11, 12].forEach(function (n) { P.registerOscHandler(n, function (d) { return d.indexOf("?") >= 0; }); });
+    P.registerOscHandler(52, eat); // a program must not write to the clipboard here
+
+    function say(text) {
+      notice.textContent = lock || text || "";
+      notice.hidden = !notice.textContent;
+    }
+    function setLock(reason) {
+      if (lock === (reason || "")) { return; }
+      lock = reason || "";
+      keys.querySelectorAll("button").forEach(function (b) { b.disabled = !!lock; });
+      say("");
+    }
+
+    // The pane takes the size of this page.
+    function size() {
+      var cell = term._core._renderService.dimensions.css.cell, style = getComputedStyle(box);
+      var w = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), h = box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      return { cols: Math.min(400, Math.max(20, Math.floor(w / cell.width))), rows: Math.min(200, Math.max(4, Math.floor(h / cell.height))) };
+    }
+    function sendSize(force) {
+      if (!open || document.hidden) { return; }
+      var s = size(), k = s.cols + "x" + s.rows;
+      if (k === sent && !force) { return; }
+      sent = k;
+      ws.send(JSON.stringify({ type: "size", cols: s.cols, rows: s.rows }));
+    }
+    function retake() { if (open && shown && shown !== sent) { sendSize(true); } } // the Mac took the pane back
+
+    function type(d) {
+      if (!d) { return; }
+      var report = /^\x1b\[(?:[IO]|<[\d;]+[Mm])$/.test(d); // focus and mouse, not keys
+      if (ctrl && d.length === 1) {
+        d = String.fromCharCode(d.toUpperCase().charCodeAt(0) & 31);
+        setCtrl(false);
+      }
+      if (lock) { return; }
+      if (d === "\x1a") { say("Ctrl+Z is off here: it would stop the agent."); return; }
+      if (!open || ws.readyState !== 1) {
+        if (!report) { say("Not sent: there is no connection."); }
+        return;
+      }
+      if (!report) { retake(); }
+      pending++;
+      ws.send(enc.encode(d));
+    }
+    term.onData(type);
+
+    function connect(first) {
+      clearTimeout(timer);
+      if (paused || dead || ws) { return; }
+      setStatus("Connecting…");
+      var asked = first ? Promise.resolve({ ticket: first }) : api("api/terminal?id=" + encodeURIComponent(id), {});
+      ws = {}; // one attempt at a time
+      asked.then(function (r) {
+        if (paused || dead) { ws = null; return; }
+        var s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + location.pathname.replace(/[^/]*$/, "") + "api/terminal/ws");
+        ws = s;
+        s.binaryType = "arraybuffer";
+        s.onopen = function () {
+          if (paused) { s.close(); return; }
+          var z = size();
+          open = true;
+          sent = z.cols + "x" + z.rows;
+          pending = 0;
+          s.send(JSON.stringify({ ticket: r.ticket, cols: z.cols, rows: z.rows }));
+        };
+        s.onmessage = function (e) { if (ws === s) { message(e.data); } };
+        s.onclose = function () { if (ws === s) { closed(); } };
+      }).catch(function (e) {
+        ws = null;
+        if (e.status === 403 || e.status === 404) { setStatus(e.message); return; }
+        retry("Reconnecting…");
+      });
+    }
+    function closed() {
+      ws = null;
+      open = false;
+      if (pending > 0) { say("Check the screen: your last keys may not have arrived."); }
+      pending = 0;
+      if (paused) { setStatus("⏸ Paused"); return; }
+      if (!seeded && ++failed >= 2) { giveUp(); return; }
+      retry("Reconnecting…");
+    }
+    // The live pane never came: show the read-only preview.
+    function giveUp() {
+      dead = true;
+      clearTimeout(timer);
+      clearTimeout(settle);
+      window.removeEventListener("resize", layout);
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener("resize", layout);
+        window.visualViewport.removeEventListener("scroll", layout);
+      }
+      if (tg && tg.offEvent) { tg.offEvent("viewportChanged", layout); }
+      scaleHooks.splice(scaleHooks.indexOf(rescale), 1);
+      themes.disconnect();
+      pause.remove();
+      term.dispose();
+      document.body.classList.remove("terminal");
+      document.body.style.height = document.body.style.top = "";
+      setSubtitle(topic);
+      previewScreen(lock || "The live Terminal could not connect.");
+    }
+    function retry(text) {
+      if (dead) { return; }
+      setStatus(text);
+      if (document.hidden) { return; } // again when the page shows
+      timer = setTimeout(connect, wait);
+      wait = Math.min(5000, wait * 1.6);
+    }
+    function message(data) {
+      if (typeof data !== "string") { term.write(new Uint8Array(data)); return; }
+      var m = JSON.parse(data);
+      if (m.type === "size") {
+        shown = m.cols + "x" + m.rows;
+        term.resize(m.cols, m.rows);
+      } else if (m.type === "seed") {
+        if (viewKind) { shownSoon(); }
+        wait = 700;
+        seeded = true;
+        term.reset();
+        setStatus("● Live");
+      } else if (m.type === "lock") {
+        setLock(m.reason);
+      } else if (m.type === "input") {
+        pending = Math.max(0, pending - 1);
+        if (m.result === "unknown") { say("Check the screen: your last keys may not have arrived."); }
+        else if (m.result === "refused") { say("Not typed."); }
+        else { say(""); }
+      } else if (m.type === "error") {
+        wait = 5000;
+        setLock(m.reason);
+      }
+    }
+
+    // The keys that a phone has not.
+    var ctrlKey = null;
+    function setCtrl(on) {
+      ctrl = on;
+      ctrlKey.setAttribute("aria-pressed", String(on));
+    }
+    function key(text, label, run) {
+      var b = optionButton(text, label);
+      b.addEventListener("pointerdown", function (e) { e.preventDefault(); }); // keep the keyboard open
+      b.addEventListener("click", run);
+      keys.appendChild(b);
+      return b;
+    }
+    function arrow(c) { return function () { type((term.modes.applicationCursorKeysMode ? "\x1bO" : "\x1b[") + c); }; }
+    function press(d) { return function () { type(d); }; }
+    key("", "Show or hide the keyboard", function () { if (document.activeElement === input) { input.blur(); } else { term.focus(); } })
+      .innerHTML = iconStart + '<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12.5h.01M18 12.5h.01M9 15.5h6"/></svg>';
+    key("Esc", "Escape", press("\x1b"));
+    key("↵", "Enter", press("\r"));
+    key("↑", "Up", arrow("A"));
+    key("↓", "Down", arrow("B"));
+    key("←", "Left", arrow("D"));
+    key("→", "Right", arrow("C"));
+    key("Tab", "Tab", press("\t"));
+    key("⇧Tab", "Shift Tab", press("\x1b[Z"));
+    ctrlKey = key("Ctrl", "Control, for the next key", function () { setCtrl(!ctrl); });
+    ctrlKey.setAttribute("aria-pressed", "false");
+    key("^C", "Control C", press("\x03"));
+
+    // A finger scrolls the history. In a program that takes the mouse it turns
+    // the wheel instead: such a program scrolls by itself. In another
+    // full-screen program it does nothing, because the terminal would make Up
+    // and Down keys of the wheel, and they can change an answer.
+    var touchY = null;
+    function programScrolls() { return term.buffer.active.type === "alternate" || term.modes.mouseTrackingMode !== "none"; }
+    box.addEventListener("touchstart", function (e) { touchY = e.touches.length === 1 ? e.touches[0].clientY : null; }, { capture: true, passive: true });
+    box.addEventListener("touchmove", function (e) {
+      if (touchY === null || !programScrolls()) { return; }
+      e.preventDefault();
+      e.stopPropagation();
+      if (term.modes.mouseTrackingMode === "none") { return; }
+      var t = e.touches[0], step = term._core._renderService.dimensions.css.cell.height, target = box.querySelector(".xterm-screen");
+      while (Math.abs(touchY - t.clientY) >= step) {
+        var down = touchY > t.clientY;
+        touchY += down ? -step : step;
+        target.dispatchEvent(new WheelEvent("wheel", { deltaY: down ? step : -step, clientX: t.clientX, clientY: t.clientY, bubbles: true, cancelable: true }));
+      }
+    }, { capture: true, passive: false });
+    box.addEventListener("click", retake);
+
+    // The page is as high as the space above the phone's keyboard.
+    var settle = null;
+    function layout() {
+      var v = window.visualViewport, h = v ? v.height : window.innerHeight;
+      if (tg && tg.viewportHeight > 0) { h = Math.min(h, tg.viewportHeight); }
+      document.body.style.height = h + "px";
+      document.body.style.top = (v ? v.offsetTop : 0) + "px";
+      clearTimeout(settle);
+      settle = setTimeout(function () { sendSize(false); }, 120);
+    }
+    window.addEventListener("resize", layout);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", layout);
+      window.visualViewport.addEventListener("scroll", layout);
+    }
+    if (tg && tg.onEvent) { tg.onEvent("viewportChanged", layout); }
+    function rescale() { term.options.fontSize = Math.round(13 * scale); layout(); }
+    scaleHooks.push(rescale);
+
+    // The Mac gets its own size back while nobody looks at this page.
+    document.addEventListener("visibilitychange", function () {
+      if (dead) { return; }
+      if (document.hidden) {
+        if (open) { ws.send('{"type":"release"}'); }
+      } else if (open) { sendSize(true); }
+      else { connect(); }
+    });
+    var pause = menuItem(iconStart + '<path d="M8 5v14M16 5v14"/></svg>', "Pause", function () {
+      paused = !paused;
+      pause.setText(paused ? "Resume" : "Pause");
+      if (!paused) { connect(); return; }
+      clearTimeout(timer);
+      if (open) { ws.close(); } else { setStatus("⏸ Paused"); }
+    });
+
+    window.rexTerminal = term;
+    layout();
+    connect(ticket);
+  }
+
+  function previewScreen(why) {
     document.body.classList.add("fill");
     page.className = "";
     page.textContent = "";
-    var bar = el("div", "bar");
-    var status = el("span", "status", "Loading…");
-    var chips = el("div", "chips");
-    var pause = el("button", "chip", "Pause");
-    var fit = el("button", "chip", "Fit width");
-    pause.setAttribute("aria-pressed", "false");
-    fit.setAttribute("aria-pressed", "false");
-    chips.appendChild(pause);
-    chips.appendChild(fit);
-    bar.appendChild(status);
-    bar.appendChild(chips);
+    var topic = subtitle.textContent;
+    function setStatus(text) { setSubtitle(topic ? text + " · " + topic : text); }
+    setStatus("Loading…");
+    if (why) { page.appendChild(el("p", "terminal-note", "Read-only. " + why)); }
+    var pause = menuItem(iconStart + '<path d="M8 5v14M16 5v14"/></svg>', "Pause", togglePause);
+    var fit = menuItem(iconStart + '<path d="M4 5v14M20 5v14M8 12h8M8 12l2.5-2.5M8 12l2.5 2.5M16 12l-2.5-2.5M16 12l-2.5 2.5"/></svg>', "Fit width", function () { setFit(!fitOn); });
     var wrap = el("div", "term-wrap");
     var jump = el("button", "jump", "↓");
     jump.hidden = true;
     jump.setAttribute("aria-label", "To the bottom");
-    page.appendChild(bar);
     page.appendChild(wrap);
     page.appendChild(jump);
 
@@ -728,18 +1206,17 @@
 
     function setFit(on) {
       fitOn = on;
-      fit.classList.toggle("on", fitOn);
+      fit.setText(fitOn ? "Fit width: on" : "Fit width: off");
       wrap.classList.toggle("fit-width", fitOn);
       if (fitOn) { wrap.scrollLeft = 0; }
       fit.setAttribute("aria-pressed", String(fitOn));
       save("rex-tg.fit", fitOn ? "1" : "0");
       draw();
     }
-    fit.addEventListener("click", function () { setFit(!fitOn); });
     setFit(fitOn);
     // A+ should still zoom when Fit width is active. Otherwise the width cap
     // keeps the measured font unchanged and makes the control seem broken.
-    document.getElementById("bigger").addEventListener("click", function () {
+    biggerButton.addEventListener("click", function () {
       if (fitOn) { setFit(false); }
     });
     scaleHooks.push(draw);
@@ -750,19 +1227,16 @@
       clearTimeout(timer);
       timer = setTimeout(refresh, 2000);
     }
-    pause.addEventListener("click", function () {
+    function togglePause() {
       paused = !paused;
-      pause.classList.toggle("on", paused);
-      pause.textContent = paused ? "Resume" : "Pause";
-      pause.setAttribute("aria-pressed", String(paused));
+      pause.setText(paused ? "Resume" : "Pause");
       if (paused) {
         clearTimeout(timer);
-        status.textContent = "⏸ Paused" + (last && last.at ? " · " + last.at : "");
-        status.className = "status";
+        setStatus("⏸ Paused" + (last && last.at ? " · " + last.at : ""));
       } else {
         refresh();
       }
-    });
+    }
     function refresh() {
       if (paused) { return; }
       if (document.hidden) { schedule(); return; }
@@ -770,20 +1244,17 @@
         .then(function (s) {
           if (paused) { return; }
           if (s.error) {
-            status.textContent = s.error;
-            status.className = "status off";
+            setStatus(s.error);
             return;
           }
           if (!last || last.text !== s.text || last.vt !== s.vt) {
             last = s;
             draw();
           }
-          status.textContent = "● Live · " + s.at;
-          status.className = "status live";
+          setStatus("● Live · " + s.at);
         })
         .catch(function (e) {
-          status.textContent = e.message || "Could not read the screen.";
-          status.className = "status off";
+          setStatus(e.message || "Could not read the screen.");
         })
         .then(schedule);
     }
@@ -812,11 +1283,16 @@
   // Telegram's back button runs the one action set last (none: hidden).
   // rootBack returns panel-opened pages to the panel and closes keyboard-opened
   // pages; a view can set a more local action while it is open.
+  // A browser has no such button, so the top bar shows one there.
   var backAction = null, rootBack = null;
+  var inTelegram = !!(tg && tg.platform && tg.platform !== "unknown");
+  var topBack = document.getElementById("top-back");
+  topBack.addEventListener("click", function () { if (rootBack) { rootBack(); } });
   if (tg && tg.BackButton) { tg.BackButton.onClick(function () { if (backAction) { backAction(); } }); }
   function setBack(f) {
     backAction = f || rootBack;
-    if (tg && tg.BackButton) { if (backAction) { tg.BackButton.show(); } else { tg.BackButton.hide(); } }
+    if (inTelegram && tg.BackButton) { if (backAction) { tg.BackButton.show(); } else { tg.BackButton.hide(); } }
+    else { topBack.hidden = !rootBack; }
   }
   function backToPanel() {
     if (history.length > 1) { history.back(); } else if (tg && tg.close) { tg.close(); }
@@ -844,6 +1320,20 @@
 
   // Project tabs keep their own back action while hidden.
   var viewBack = new WeakMap();
+  // The open file of a file browser: the top bar names it, and the options
+  // menu opens it in a browser when it is of a kind that can.
+  var viewFile = new WeakMap(), shownFile = "";
+  var fileItem = menuItem(openIcon, "Open in browser", function () { openExternalFile(shownFile); });
+  fileItem.hidden = true;
+  function showFileHead(mount) {
+    shownFile = viewFile.get(mount) || "";
+    fileItem.hidden = !shownFile || !opensInBrowser(shownFile);
+    document.body.classList.toggle("file-open", !!shownFile);
+    if (!shownFile) { showPageHead(); return; }
+    var parts = shownFile.split("/");
+    setTitle(parts.pop());
+    setSubtitle([pageAbout].concat(parts).filter(Boolean).join(" › "));
+  }
 
   // views makes the two views of a tree page: the list, and one item.
   function views(mount, options) {
@@ -890,19 +1380,20 @@
       split.handle.hidden = !showingItem;
     }
     syncSplit();
-    function setViewBack(back) {
+    function setViewBack(back, file) {
       viewBack.set(mount, back);
-      if (!mount.hidden) { setBack(back); }
+      viewFile.set(mount, file || "");
+      if (!mount.hidden) { setBack(back); showFileHead(mount); }
     }
     return {
       list: list, item: item,
-      showItem: function (back) {
+      showItem: function (back, file) {
         if (!list.hidden) { scrollY = window.scrollY; }
         list.hidden = true;
         item.hidden = false;
         syncSplit();
         window.scrollTo(0, 0);
-        setViewBack(back);
+        setViewBack(back, file);
       },
       showList: function () {
         item.hidden = true;
@@ -1041,8 +1532,11 @@
     if (tg && typeof tg.openLink === "function") { tg.openLink(url); }
     else { window.open(url, "_blank", "noopener,noreferrer"); }
   }
+  function opensInBrowser(path) {
+    return (canOpenExternalHTML && isHTMLFile(path)) || (canOpenExternalVideo && isVideoFile(path)) || (canOpenExternalPDF && isPDFFile(path));
+  }
   function addExternalFileButton(box, path) {
-    if (!(canOpenExternalHTML && isHTMLFile(path)) && !(canOpenExternalVideo && isVideoFile(path)) && !(canOpenExternalPDF && isPDFFile(path))) { return null; }
+    if (!opensInBrowser(path)) { return null; }
     var open = button("Open in browser", "btn small");
     open.addEventListener("click", function () { openExternalFile(path); });
     box.appendChild(open);
@@ -1064,7 +1558,7 @@
 
   function openMentionFile(path) {
     if (externalAnswerMode) {
-      if ((canOpenExternalHTML && isHTMLFile(path)) || (canOpenExternalVideo && isVideoFile(path)) || (canOpenExternalPDF && isPDFFile(path))) {
+      if (opensInBrowser(path)) {
         openExternalFile(path);
       } else {
         toast({ ok: false, message: "Only HTML, video, and PDF files can open in the external browser." });
@@ -1285,12 +1779,11 @@
     }
 
     function showFile(path) {
-      v.showItem(v.showList);
+      v.showItem(v.showList, path);
       var head = el("div", "itembar");
       var back = chip("‹ Files");
       back.addEventListener("click", v.showList);
       head.appendChild(back);
-      addExternalFileButton(head, path);
       head.appendChild(el("code", "path", path));
       v.item.appendChild(head);
       var body = el("div", "content", "");
@@ -1671,10 +2164,7 @@
     var filter = uiSelect("bookmark-select", "", "All topics", [{ value: "", label: "All topics" }]);
     var filterLabel = uiField("Source topic", filter, "bookmark-filter");
     var topicOptions = [{ value: "", label: "All topics" }];
-    var openBrowser = button("Open in browser", "btn wide");
-    openBrowser.hidden = !canOpenExternalBookmarks || externalBookmarksMode;
-    openBrowser.setAttribute("aria-label", "Open bookmarks in an external browser");
-    openBrowser.addEventListener("click", openExternalBookmarksPage);
+    if (canOpenExternalBookmarks && !externalBookmarksMode) { menuItem(openIcon, "Open in browser", openExternalBookmarksPage); }
     var status = el("p", "note bookmark-status", "Loading bookmarks…");
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
@@ -1686,7 +2176,6 @@
     var moreButton = button("Load older bookmarks", "btn wide");
     moreButton.hidden = true;
     v.list.appendChild(filterLabel);
-    v.list.appendChild(openBrowser);
     v.list.appendChild(status);
     v.list.appendChild(empty);
     v.list.appendChild(rows);
@@ -1706,6 +2195,11 @@
       }
       window.scrollTo(0, y);
     }
+    function showTopic() {
+      var chosen = topicOptions.find(function (item) { return item.value === selectedTopic; });
+      setSubtitle(chosen ? chosen.label : "All topics");
+    }
+    showTopic();
     function setTopics(topics) {
       var keep = selectedTopic;
       var keepOption = topicOptions.find(function (item) { return item.value === keep; });
@@ -1716,6 +2210,7 @@
       setUISelectItems(filter, topicOptions);
       if (topicOptions.some(function (item) { return item.value === keep; })) { filter.value = keep; }
       else { selectedTopic = ""; filter.value = ""; }
+      showTopic();
     }
     function drawItems() {
       rows.textContent = "";
@@ -1877,6 +2372,7 @@
     filter.addEventListener("valuechange", function (event) {
       if (event.detail.reason === "imperative") { return; }
       selectedTopic = String(event.detail.value || "");
+      showTopic();
       status.setAttribute("role", "status");
       fetchList(true);
     });
@@ -1914,6 +2410,7 @@
         else { configPage(pane); }
       }
       setBack(viewBack.get(mounted[which]));
+      showFileHead(mounted[which]);
     }
     tabs.addEventListener("valuechange", function (event) {
       if (event.detail.value) { show(event.detail.value); }
@@ -2021,7 +2518,7 @@
     Object.keys(acts).forEach(function (k) { if (acts[k].target === target) { delete acts[k]; } });
   }
   function actKey(a) {
-    return [a.op, a.pane || "", a.thread || "", a.conv || "", a.done_at || "", a.agent || "", a.path || "", a.name || "", a.kind || "", a.on ? "1" : "0"].join("|");
+    return [a.op, a.pane || "", a.thread || "", a.conv || "", a.done_at || "", a.agent || "", a.path || "", a.name || "", a.kind || "", a.session || "", a.on ? "1" : "0"].join("|");
   }
 
   // post runs one action. The buttons in lock stay off while it runs.
@@ -2090,14 +2587,14 @@
   // The kind of a state, for its colour and its filter chip.
   function stateKind(s) {
     s = (s || "").toLowerCase();
+    if (s === "waiting for session") { return "other"; }
     if (/^waiting/.test(s)) { return "waiting"; }
     if (/err|fail|stuck|offline|dead|crash/.test(s)) { return "bad"; }
     if (/work|run|busy|think|start/.test(s)) { return "working"; }
-    if (/idle|ready|done/.test(s)) { return "idle"; }
+    if (/done/.test(s)) { return "done"; }
+    if (/idle|ready/.test(s)) { return "idle"; }
     return "other";
   }
-  var kindOrder = ["waiting", "working", "idle", "bad", "other"];
-  var kindName = { waiting: "waiting", working: "working", idle: "idle", bad: "attention", other: "other" };
 
   function controlPanel() {
     document.body.classList.remove("fill");
@@ -2118,14 +2615,16 @@
     var tab = params.get("tab") === "board" || params.get("tab") === "automations" ? params.get("tab") : load("rex-tg.panel.tab");
     if (tab !== "new" && tab !== "topics" && tab !== "board" && tab !== "automations") { tab = "agents"; }
     var scrollAt = {}; // the scroll position of each tab
-    var group = load("rex-tg.panel.group") || "none";
-    if (["none", "state", "folder", "session"].indexOf(group) < 0) { group = "none"; }
-    var filters = {}, query = "";
+    var filter = "all", query = "";
     var open = {};  // the rows that are expanded, by pane
     var starts = []; // agents being started: { block, label, at }
     var pulse = null; // the pane of a new agent to show
     var cards = {}; // by pane: { sig, el }
-    var agentGroupHeads = Object.create(null);
+    var pinned = Object.create(null);   // the rows on top, by pane
+    var sessions = Object.create(null); // by Rex session: { el, panel, name, count }
+    var rexTabs = Object.create(null);  // by Rex tab: { el, head, num, name }
+    var closed = Object.create(null);   // the sessions that you closed
+    String(load("rex-tg.panel.closed") || "").split(" ").forEach(function (k) { if (k) { closed[k] = true; } });
     var sheet = null, newPanel = null;
     var boardFilter = load("rex-tg.panel.board-filter") || "all";
     var boardCards = Object.create(null);
@@ -2158,16 +2657,15 @@
       seg.appendChild(item);
     });
     var chipsRow = el("ui-toggle-group", "schips");
-    chipsRow.setAttribute("multiple", "");
-    chipsRow.setAttribute("aria-label", "Filter by state");
+    chipsRow.setAttribute("aria-label", "Filter agents");
     head.appendChild(banner);
     head.appendChild(seg);
     head.appendChild(chipsRow);
     chipsRow.addEventListener("valuechange", function (event) {
       if (event.detail.reason === "imperative") { return; }
-      filters = {};
-      (event.detail.value || []).forEach(function (value) { filters[value] = true; });
+      filter = String([].concat(event.detail.value || [])[0] || "all");
       hap("light");
+      drawHead();
       drawAgents();
     });
     header.appendChild(head);
@@ -2545,27 +3043,11 @@
     var tools = el("div", "tools2");
     var search = el("input", "txt");
     search.type = "search";
-    search.placeholder = "Search name, folder or agent";
+    search.placeholder = "Search title, folder, tab or session";
     search.setAttribute("aria-label", "Search agents");
     search.autocomplete = "off";
-    var reload = button("Refresh", "btn small", "Refresh now");
-    var groupSel = uiSelect("sel", "Group agents", "Group agents", [
-      { value: "none", label: "No grouping" },
-      { value: "state", label: "Group by state" },
-      { value: "folder", label: "Group by folder" },
-      { value: "session", label: "Group by Rex session" }
-    ]);
-    groupSel.value = group;
-    var expandAll = button("Expand all", "chip");
-    expandAll.hidden = true;
-    var row1 = el("div", "trow2");
-    row1.appendChild(search);
-    row1.appendChild(reload);
-    var row2 = el("div", "trow2");
-    row2.appendChild(groupSel);
-    row2.appendChild(expandAll);
-    tools.appendChild(row1);
-    tools.appendChild(row2);
+    tools.appendChild(search);
+    var agentsRefresh = menuItem(refreshIcon, "Refresh", function () { hap("light"); refresh(); });
     var cardsBox = el("div", "cards");
     var foot = el("div", "foot", "");
     agentsView.appendChild(tools);
@@ -2575,21 +3057,6 @@
     for (var i = 0; i < 3; i++) { cardsBox.appendChild(el("div", "skel card-skel")); }
 
     search.addEventListener("input", function () { query = search.value.trim().toLowerCase(); drawAgents(); });
-    reload.addEventListener("click", function () { hap("light"); refresh(); });
-    groupSel.addEventListener("valuechange", function (event) {
-      if (event.detail.reason === "imperative") { return; }
-      group = String(event.detail.value || "none");
-      save("rex-tg.panel.group", group === "none" ? null : group);
-      drawAgents();
-    });
-    expandAll.addEventListener("click", function () {
-      hap("light");
-      var shown = visible();
-      var anyClosed = shown.some(function (a) { return !open[a.pane]; });
-      shown.forEach(function (a) { if (anyClosed) { open[a.pane] = true; } else { delete open[a.pane]; } });
-      Object.keys(cards).forEach(function (k) { applyOpen(cards[k].el, k); });
-      syncExpandAll();
-    });
 
     // --- the Board tab: one linked session in one Rex-state column ---
     var boardHead = el("div", "board-head");
@@ -2597,9 +3064,7 @@
     var boardTitleHeading = el("h2", "board-title", "Agent Board");
     boardTitleHeading.tabIndex = -1;
     boardHeading.appendChild(boardTitleHeading);
-    var boardBrowser = button("Open in browser", "btn small");
-    boardBrowser.hidden = !tg || !keyMode;
-    boardBrowser.addEventListener("click", function () {
+    var boardBrowser = menuItem(openIcon, "Open in browser", function () {
       if (!tg || !keyMode) { return; }
       // Use the same keyed Panel, without copying any Telegram URL fragment.
       var url = new URL(location.origin);
@@ -2612,7 +3077,6 @@
       }
       window.open(url.href, "_blank", "noopener,noreferrer");
     });
-    boardHeading.appendChild(boardBrowser);
     boardHead.appendChild(boardHeading);
     boardHead.appendChild(el("p", "board-subtitle", "Open a linked conversation or send a prompt. Waiting needs your input. Done moves to Idle when you open Annotate."));
     var boardFilterField = el("ui-field", "board-filter-field");
@@ -2825,7 +3289,7 @@
       (state && state.agents || []).forEach(function (agent) {
         if (!agent.pane) { return; }
         var name = agent.name || ("Pane " + agent.pane);
-        commandItem(commandSessions, "agent:" + String(agent.pane), name + " · " + (agent.agent || "agent") + " · pane " + agent.pane);
+        commandItem(commandSessions, "agent:" + String(agent.pane), name + " · " + (agent.agent || "agent") + " · " + placeText(agent));
       });
       boardAgents().forEach(function (agent) {
         var pair = boardPair(agent);
@@ -2849,10 +3313,8 @@
       if (value.indexOf("agent:") === 0) {
         var pane = value.slice(6), agent = (state && state.agents || []).filter(function (row) { return String(row.pane) === pane; })[0];
         if (!agent) { toast({ ok: false, message: "This agent is no longer in the loaded list. Refresh and search again." }); return; }
-        filters = {};
-        query = pane.toLowerCase();
-        search.value = query;
-        open[pane] = true;
+        showAll();
+        reveal(agent);
         setTab("agents");
         drawHead();
         drawAgents();
@@ -3381,13 +3843,6 @@
       submitBoardPrompt();
     });
 
-    function syncExpandAll() {
-      var shown = visible();
-      var anyClosed = shown.some(function (a) { return !open[a.pane]; });
-      expandAll.textContent = anyClosed ? "Expand all" : "Collapse all";
-      expandAll.hidden = !shown.length;
-    }
-
     // --- tabs and the Telegram buttons ---
     var tabBtns = [[tabAgents, "agents"], [tabTopics, "topics"], [tabBoard, "board"], [tabNew, "new"], [tabAutomations, "automations"]];
     function setTab(t, fromTabs) {
@@ -3403,6 +3858,8 @@
       newView.hidden = t !== "new";
       automationView.hidden = t !== "automations";
       chipsRow.hidden = t !== "agents" || !state || !state.agents.length;
+      boardBrowser.hidden = t !== "board" || !tg || !keyMode;
+      agentsRefresh.hidden = t !== "agents";
       if (t === "new" && newPanel) { newPanel.shown(); newPanel.update(); }
       if (state && changed) { drawHead(); drawActiveTab(); }
       document.body.classList.toggle("on-new", t === "new");
@@ -3469,7 +3926,7 @@
         var input = el("input", "txt big");
         input.type = "text";
         input.maxLength = 100;
-        input.value = (a.topic && a.topic.name) || a.name || "";
+        input.value = (a.topic && a.topic.name) || (a.name === noTitle ? "" : a.name) || "";
         input.setAttribute("aria-label", "New name");
         input.autocapitalize = "off";
         input.autocomplete = "off";
@@ -3515,40 +3972,65 @@
       tabTopics.setAttribute("aria-label", "Topics, " + nt);
       count.hidden = !state.agents.length;
       tabAgents.setAttribute("aria-label", "Agents, " + state.agents.length);
-      var n = {};
-      state.agents.forEach(function (a) { var k = stateKind(a.state); n[k] = (n[k] || 0) + 1; });
-      Object.keys(filters).forEach(function (k) { if (!n[k]) { delete filters[k]; } });
-      chipsRow.hidden = tab !== "agents" || !state.agents.length;
+      var n = { all: state.agents.length, off: 0, waiting: 0, working: 0 };
+      state.agents.forEach(function (a) {
+        var k = stateKind(a.state);
+        if (!a.topic) { n.off++; }
+        if (k === "waiting" || k === "working") { n[k]++; }
+      });
+      setSubtitle(n.all + (n.all === 1 ? " agent" : " agents") + (n.waiting ? " · " + n.waiting + " waiting" : ""));
+      if (!n[filter]) { filter = "all"; }
+      chipsRow.hidden = tab !== "agents" || !n.all;
       if (tab !== "agents") { return; }
+      var sig = JSON.stringify([n, filter]);
+      if (chipsRow.sig === sig) { return; }
+      chipsRow.sig = sig;
+      var focused = chipsRow.contains(document.activeElement) ? document.activeElement.parentNode.getAttribute("value") : null;
       chipsRow.textContent = "";
-      kindOrder.forEach(function (k) {
-        if (!n[k]) { return; }
+      [["all", "All"], ["off", "Not connected"], ["waiting", "Waiting"], ["working", "Working"]].forEach(function (f) {
+        if (!n[f[0]]) { return; }
         var toggle = el("ui-toggle", "");
-        toggle.setAttribute("value", k);
-        var b = document.createElement("button");
-        b.type = "button";
-        b.className = "sc k-" + k;
-        b.appendChild(el("i", "dot", ""));
-        b.appendChild(document.createTextNode(n[k] + " " + kindName[k]));
-        b.setAttribute("aria-label", n[k] + " " + kindName[k]);
-        toggle.appendChild(b);
+        toggle.setAttribute("value", f[0]);
+        toggle.appendChild(button(f[1] + " " + n[f[0]], "sc"));
         chipsRow.appendChild(toggle);
       });
-      chipsRow.value = Object.keys(filters);
-      chipsRow.hidden = !state.agents.length;
+      chipsRow.value = [filter];
+      if (focused) {
+        var again = chipsRow.querySelector('ui-toggle[value="' + focused + '"] button');
+        if (again) { again.focus({ preventScroll: true }); }
+      }
     }
 
     // --- the agent rows ---
+    var noTitle = "No title yet";
     function match(a) {
-      var any = Object.keys(filters).length > 0;
-      if (any && !filters[stateKind(a.state)]) { return false; }
+      if (filter === "off" ? a.topic : filter !== "all" && stateKind(a.state) !== filter) { return false; }
       if (query) {
-        var hay = [a.name, a.folder, a.agent, a.title, a.session, a.label, a.block, a.pane].join(" ").toLowerCase();
+        var hay = [a.name, a.folder, a.agent, a.title, a.session, a.tabName, a.topic && a.topic.name].join(" ").toLowerCase();
         if (hay.indexOf(query) < 0) { return false; }
       }
       return true;
     }
     function visible() { return state ? state.agents.filter(match) : []; }
+
+    function tabText(a) { return (a.tabPos ? a.tabPos + " " : "") + (a.tabName || "unnamed tab"); }
+    function placeText(a) { return (a.session || "unnamed session") + " › " + tabText(a); }
+    function sessionKey(a) { return a.rexId || a.session || "-"; }
+    function showAll() { filter = "all"; query = ""; search.value = ""; }
+    function setClosed(k, on) {
+      if (on) { closed[k] = true; } else { delete closed[k]; }
+      save("rex-tg.panel.closed", Object.keys(closed).join(" ") || null);
+    }
+    // reveal opens the row of an agent, and its session.
+    function reveal(a) {
+      open[a.pane] = true;
+      if (closed[sessionKey(a)]) { setClosed(sessionKey(a), false); }
+    }
+    function iconSpan(icon, cls) {
+      var x = el("span", cls);
+      x.innerHTML = icon; // constant icons
+      return x;
+    }
 
     function rexMap(session, tabName, paneLabel, name, title) {
       var parts = [];
@@ -3652,73 +4134,71 @@
       c.classList.toggle("open", on);
     }
 
-    function card(a) {
-      var kind = stateKind(a.state);
-      var c = el("article", "card k-" + kind);
-      var nm = a.name || "Agent";
-      var did = "d" + a.pane;
+    function stateLine(a) { return (a.state || "") + (a.since ? " · " + a.since : ""); }
 
+    // topicButton is the icon at the right of a row: open the topic, or
+    // connect the agent in a new one.
+    function topicIcon(a, lock) {
+      var nm = a.name || "Agent";
+      var b = button("", "rgo", a.topic ? "Open or reconnect the topic of " + nm : "Connect " + nm + " to Telegram in a new topic");
+      b.innerHTML = a.topic ? arrowIcon : plusIcon; // constant icons
+      b.addEventListener("click", function () { openAgentTopic(a.pane, lock, refresh); });
+      return b;
+    }
+
+    // rowText is the name of an agent and one line about it.
+    function rowText(a, after) {
+      var x = el("span", "cmid");
+      x.appendChild(el("span", "cname" + (a.name === noTitle ? " none" : ""), a.name || "Agent"));
+      var m = el("span", "rmeta");
+      m.appendChild(el("b", "cstate", stateLine(a)));
+      m.appendChild(document.createTextNode((a.state ? " · " : "") + after));
+      x.appendChild(m);
+      return x;
+    }
+
+    // pinnedRow repeats an agent that waits for you at the top of the list.
+    function pinnedRow(a) {
+      var c = el("article", "pin k-waiting");
+      var go = button("", "pinmain", "Show " + (a.name || "Agent") + " in the list");
+      go.removeAttribute("aria-label");
+      go.appendChild(rowText(a, placeText(a)));
+      go.addEventListener("click", function () { hap("light"); reveal(a); pulse = a.pane; drawAgents(); });
+      c.appendChild(go);
+      if (a.topic || a.ready) { c.appendChild(topicIcon(a, c)); }
+      return c;
+    }
+
+    function card(a) {
+      var c = el("article", "arow k-" + stateKind(a.state));
+      var nm = a.name || "Agent";
       var details = el("ui-collapsible", "agent-details");
       var top = el("div", "ctop");
       var detailTrigger = el("ui-collapsible-trigger", "");
-      var rowBtn = document.createElement("button");
-      rowBtn.type = "button";
-      rowBtn.className = "rowmain";
-      rowBtn.appendChild(el("span", "cemoji", a.emoji || "•"));
-      var mid = el("span", "cmid");
-      mid.appendChild(el("span", "cname", nm));
-      var paneName = a.label === nm ? "" : (a.label || "");
-      mid.appendChild(paneIdentity(a.agent, a.pane, paneName));
-      var st = a.state || "";
-      if (a.since) { st += (st ? " · " : "") + a.since; }
-      mid.appendChild(el("span", "cstate", st));
-      rowBtn.appendChild(mid);
-      rowBtn.appendChild(el("span", "chev", "›"));
+      var rowBtn = button("", "rowmain");
+      rowBtn.appendChild(iconSpan(chevronIcon, "chev"));
+      rowBtn.appendChild(rowText(a, (a.agent || "agent") + (a.mac ? " · 💻 on the Mac" : "")));
       detailTrigger.appendChild(rowBtn);
       top.appendChild(detailTrigger);
-      if (a.ready && a.conv) {
-        var peek = button("👁", "ibtn small", "Peek conversation with " + nm);
-        peek.addEventListener("click", function () {
-          peekSheet(nm, topicIdentity(a), a.agent, st,
-            { thread: a.topic && a.topic.thread, pane: a.pane, conv: a.conv, link: a.topic && a.topic.link });
-        });
-        top.appendChild(peek);
-      }
-      if (a.topic || a.ready) {
-        var sc = button(a.topic ? "↗" : "＋", "ibtn small agent-topic-quick", a.topic ? "Open or reconnect the topic of " + nm : "Connect " + nm + " to Telegram in a new topic");
-        sc.addEventListener("click", function () { openAgentTopic(a.pane, c, refresh); });
-        top.appendChild(sc);
-      }
+      if (a.topic || a.ready) { top.appendChild(topicIcon(a, c)); }
       details.appendChild(top);
 
       var det = el("ui-collapsible-panel", "cdetail");
-      det.id = did;
+      det.id = "d" + a.pane;
       det.setAttribute("keep-mounted", "");
-      if (a.folder && group !== "folder") { det.appendChild(el("div", "cmeta", "Folder: " + a.folder)); }
+      var topic = a.topic ? "Topic: " + a.topic.name + (a.topic.status === "offline" ? " (offline)" : "") : "Not connected to Telegram";
+      det.appendChild(el("p", "cmeta", [a.folder, topic].filter(Boolean).join(" · ")));
       var title = String(a.title || "").trim();
-      if (title && title !== paneName && title !== String(nm).trim()) { det.appendChild(el("div", "ctitle", title)); }
-      var map = rexMap(group === "session" ? "" : a.session, a.tab, paneName, nm, title);
-      if (map) { det.appendChild(el("div", "cmap", "Rex: " + map)); }
-      var tags = el("div", "tags");
-      if (a.mac) { tags.appendChild(tag("💻 on the Mac")); }
-      if (a.topic && a.topic.status === "offline") { tags.appendChild(tag("topic offline", "warn")); }
-      if (tags.children.length) { det.appendChild(tags); }
+      if (title && title !== nm.trim()) { det.appendChild(el("p", "cmeta", "Session title: " + title)); }
 
       var acts2 = el("div", "cact");
-      if (a.topic) {
-        var t = button("↗ Open / reconnect", "btn primary", "Open or reconnect the topic of " + nm);
-        t.addEventListener("click", function () { openAgentTopic(a.pane, c, refresh); });
-        acts2.appendChild(t);
-      } else if (a.ready) {
-        var o = button("＋ Connect to Telegram", "btn primary", "Connect " + nm + " to Telegram in a new topic");
-        o.addEventListener("click", function () { openAgentTopic(a.pane, c, refresh); });
-        acts2.appendChild(o);
-      } else {
-        acts2.appendChild(el("span", "waiting", "Waiting for the session…"));
+      function act(text, label, cls, run) {
+        var b = button(text, "btn small" + cls, label);
+        b.addEventListener("click", run);
+        acts2.appendChild(b);
       }
-      function pageBtn(icon, text, kindKey) {
-        var b = button(icon + " " + text, "btn", text + " of " + nm);
-        b.addEventListener("click", function () {
+      function page(text, kindKey) {
+        act(text, text + " of " + nm, "", function () {
           hap("light");
           post({ op: "page", pane: a.pane, kind: kindKey }, c).then(function (r) {
             if (r.page) { goPage(r.page); return; }
@@ -3726,25 +4206,33 @@
             refresh();
           });
         });
-        acts2.appendChild(b);
       }
       if (a.topic) {
-        pageBtn("🖥", "Screen", "screen");
-        if (state.files) { pageBtn("📂", "Files", "files"); }
-        if (state.changes) { pageBtn("📝", "Changes", "changes"); }
+        act("Open topic", "Open topic of " + nm, " primary", function () { openAgentTopic(a.pane, c, refresh); });
+      } else if (a.ready) {
+        act("Connect", "Connect " + nm, " primary", function () { openAgentTopic(a.pane, c, refresh); });
+      } else {
+        acts2.appendChild(el("span", "waiting", "Waiting for the session…"));
       }
-      var rn = button("✏️ Rename", "btn", "Rename " + nm);
-      rn.addEventListener("click", function () { hap("light"); renameSheet(a); });
-      acts2.appendChild(rn);
+      if (a.ready && a.conv) {
+        act("Peek", "Peek conversation with " + nm, "", function () {
+          peekSheet(nm, placeText(a), a.agent, stateLine(a),
+            { thread: a.topic && a.topic.thread, pane: a.pane, conv: a.conv, link: a.topic && a.topic.link });
+        });
+      }
       if (a.topic) {
-        var ul = button("🔌 Unlink", "btn danger", "Unlink " + nm);
-        ul.addEventListener("click", function () {
+        page("Terminal", "screen");
+        if (state.files) { page("Files", "files"); }
+        if (state.changes) { page("Changes", "changes"); }
+      }
+      act("Rename", "Rename " + nm, "", function () { hap("light"); renameSheet(a); });
+      if (a.topic) {
+        act("Unlink", "Unlink " + nm, " danger", function () {
           hap("light");
           confirmAsk({ title: "Unlink this session?", message: "rex-tg stops mirroring this session; the topic stays as history.", ok: "Unlink", danger: true }, function () {
             post({ op: "unlink", thread: a.topic.thread }, c).then(function (r) { toast(r); refresh(); });
           });
         });
-        acts2.appendChild(ul);
       }
       det.appendChild(acts2);
       details.appendChild(det);
@@ -3754,16 +4242,53 @@
       details.addEventListener("openchange", function (event) {
         if (event.detail.value) { open[a.pane] = true; } else { delete open[a.pane]; }
         c.classList.toggle("open", !!event.detail.value);
-        syncExpandAll();
       });
       applyOpen(c, a.pane);
       return c;
     }
 
-    function groupOf(a) {
-      if (group === "state") { var k = stateKind(a.state); return { key: k, label: kindName[k], order: kindOrder.indexOf(k) }; }
-      if (group === "folder") { return { key: a.folder || "", label: a.folder || "No folder", order: 0 }; }
-      return { key: a.session || "", label: a.session ? "Rex session " + a.session : "No Rex session", order: 0 };
+    // sessionBox is a Rex session: a heading that closes its tabs.
+    function sessionBox(k) {
+      var box = el("ui-collapsible", "rsession"), trigger = el("ui-collapsible-trigger", "");
+      var h = el("h2", "rshead"), b = button("", "rsbtn"), name = el("span", "rsname"), n = el("span", "rscount");
+      b.appendChild(iconSpan(chevronIcon, "chev"));
+      b.appendChild(name);
+      b.appendChild(n);
+      trigger.appendChild(b);
+      h.appendChild(trigger);
+      box.appendChild(h);
+      var panel = el("ui-collapsible-panel", "rspanel");
+      panel.setAttribute("keep-mounted", "");
+      box.appendChild(panel);
+      box.addEventListener("openchange", function (event) {
+        if (event.target !== box || event.detail.reason === "imperative") { return; }
+        hap("light");
+        setClosed(k, !event.detail.value);
+      });
+      return { el: box, panel: panel, name: name, count: n };
+    }
+
+    // rexTabBox is a Rex tab: its number and name over the agents in it.
+    function rexTabBox() {
+      var box = el("section", "rtab"), h = el("h3", "rthead"), num = el("span", "rtnum"), name = el("span", "rtname");
+      h.appendChild(num);
+      h.appendChild(name);
+      box.appendChild(h);
+      return { el: box, head: h, num: num, name: name };
+    }
+
+    // place puts nodes into parent in this order and moves only what changed.
+    function place(parent, nodes) {
+      var cursor = parent.firstElementChild;
+      nodes.forEach(function (node) {
+        if (node !== cursor) { parent.insertBefore(node, cursor); }
+        cursor = node.nextElementSibling;
+      });
+      while (cursor) {
+        var next = cursor.nextElementSibling;
+        cursor.remove();
+        cursor = next;
+      }
     }
 
     // startRow is the temporary row of an agent that is being started.
@@ -3773,7 +4298,6 @@
       c.setAttribute("role", "status");
       var t = el("div", "stext");
       t.appendChild(el("div", "cname", lost ? "Not seen yet — check the main chat" : "⏳ Starting " + sx.label + "…"));
-      if (sx.block) { t.appendChild(el("div", "cpane", "Rex pane " + sx.block)); }
       if (lost) { t.appendChild(el("div", "cstate", sx.label)); }
       c.appendChild(t);
       if (lost) {
@@ -3789,8 +4313,8 @@
       starts = starts.filter(function (sx) {
         var found = state.agents.filter(function (a) { return a.block && a.block === sx.block; })[0];
         if (!found) { return true; }
-        if (!match(found)) { filters = {}; query = ""; search.value = ""; drawHead(); }
-        open[found.pane] = true;
+        if (!match(found)) { showAll(); drawHead(); }
+        reveal(found);
         pulse = found.pane;
         return false;
       });
@@ -3811,9 +4335,7 @@
 
     function afterStart(r, label) {
       if (!r.ok) { return; }
-      filters = {};
-      query = "";
-      search.value = "";
+      showAll();
       if (r.block && !starts.some(function (o) { return o.block === r.block; })) { starts.push({ block: r.block, label: label, at: Date.now() }); }
       setTab("agents");
       drawHead();
@@ -3821,53 +4343,27 @@
       window.scrollTo(0, 0);
     }
 
+    // rowFor keeps the row of an agent while nothing but its age changed, and
+    // while one of its actions runs.
+    function rowFor(cache, make, a) {
+      var calm = {};
+      Object.keys(a).forEach(function (k) { if (k !== "since") { calm[k] = a[k]; } });
+      var sig = JSON.stringify([calm, state.files, state.changes]);
+      var row = cache[a.pane];
+      var busy = row && row.el.getAttribute("aria-busy") === "true";
+      if (!row || (row.sig !== sig && !busy)) {
+        row = cache[a.pane] = { sig: sig, el: make(a) };
+      } else if (!busy) {
+        var st = row.el.querySelector(".cstate"), text = stateLine(a);
+        if (st.textContent !== text) { st.textContent = text; }
+      }
+      return row.el;
+    }
+
     function drawAgents() {
-      var list = visible();
-      var seen = {};
+      var list = visible(), seen = {};
       state.agents.forEach(function (a) { seen[a.pane] = true; });
-      Object.keys(cards).forEach(function (k) { if (!seen[k]) { delete cards[k]; delete open[k]; } });
-      var nodes = [];
-      function cardFor(a) {
-        var calm = {};
-        Object.keys(a).forEach(function (k) { if (k !== "since") { calm[k] = a[k]; } });
-        var sig = JSON.stringify([calm, state.files, state.changes]);
-        var cd = cards[a.pane];
-        // a card whose action runs is kept until it returns
-        var busy = cd && cd.el.getAttribute("aria-busy") === "true";
-        if (!cd || (cd.sig !== sig && !busy)) { cd = cards[a.pane] = { sig: sig, el: card(a) }; }
-        else if (!busy) {
-          // only the age changed: update its text in place
-          var stEl = cd.el.querySelector(".cstate");
-          var st = a.state || "";
-          if (a.since) { st += (st ? " · " : "") + a.since; }
-          if (stEl && stEl.textContent !== st) { stEl.textContent = st; }
-        }
-        return cd.el;
-      }
-      if (group === "none") {
-        list.forEach(function (a) { nodes.push(cardFor(a)); });
-      } else {
-        var gs = [], idx = {};
-        list.forEach(function (a) {
-          var g = groupOf(a);
-          if (idx[g.key] === undefined) { idx[g.key] = gs.length; gs.push({ label: g.label, order: g.order, items: [] }); }
-          gs[idx[g.key]].items.push(a);
-        });
-        if (group === "state") { gs.sort(function (x, y) { return x.order - y.order; }); }
-        gs.forEach(function (g) {
-          var key = group + ":" + g.key, heading = agentGroupHeads[key];
-          if (!heading) {
-            var h = el("h3", "ghead"), label = el("span", ""), count = el("span", "gcount");
-            h.appendChild(label);
-            h.appendChild(count);
-            heading = agentGroupHeads[key] = { el: h, label: label, count: count };
-          }
-          heading.label.textContent = g.label;
-          heading.count.textContent = String(g.items.length);
-          nodes.push(heading.el);
-          g.items.forEach(function (a) { nodes.push(cardFor(a)); });
-        });
-      }
+      Object.keys(cards).forEach(function (k) { if (!seen[k]) { delete cards[k]; delete open[k]; delete pinned[k]; } });
       var keep = document.activeElement && cardsBox.contains(document.activeElement) ? document.activeElement : null;
       var wanted = starts.map(startRow);
       if (!state.agents.length && !starts.length) {
@@ -3879,30 +4375,47 @@
         go.addEventListener("click", function () { setTab("new"); });
         e.appendChild(go);
         wanted.push(e);
-      } else if (list.length) {
-        Array.prototype.push.apply(wanted, nodes);
-      } else if (state.agents.length) {
+      } else if (!list.length && state.agents.length) {
         var e2 = el("div", "empty");
         e2.appendChild(el("div", "etitle", "No agent matches."));
-        var clear = button("Clear filters", "btn");
-        clear.addEventListener("click", function () { filters = {}; query = ""; search.value = ""; drawHead(); drawAgents(); });
+        var clear = button("Show all", "btn");
+        clear.addEventListener("click", function () { showAll(); drawHead(); drawAgents(); });
         e2.appendChild(clear);
         wanted.push(e2);
       }
-      var cursor = cardsBox.firstElementChild;
-      wanted.forEach(function (node) {
-        if (node !== cursor) { cardsBox.insertBefore(node, cursor); }
-        cursor = node.nextElementSibling;
+      list.forEach(function (a) { if (stateKind(a.state) === "waiting") { wanted.push(rowFor(pinned, pinnedRow, a)); } });
+      // The agents come in Rex's order: session, tab, pane.
+      var groups = [], bySession = Object.create(null);
+      list.forEach(function (a) {
+        var sk = sessionKey(a), tk = sk + " " + (a.tabId || "p" + a.pane), g = bySession[sk];
+        if (!g) { g = bySession[sk] = { key: sk, name: a.session, n: 0, tabs: [], byTab: Object.create(null) }; groups.push(g); }
+        g.n++;
+        var t = g.byTab[tk];
+        if (!t) { t = g.byTab[tk] = { key: tk, pos: a.tabPos, name: a.tabName, rows: [] }; g.tabs.push(t); }
+        t.rows.push(rowFor(cards, card, a));
       });
-      while (cursor) {
-        var next = cursor.nextElementSibling;
-        cursor.remove();
-        cursor = next;
-      }
+      groups.forEach(function (g) {
+        var sb = sessions[g.key] || (sessions[g.key] = sessionBox(g.key));
+        sb.name.textContent = g.name || "unnamed session";
+        sb.count.textContent = String(g.n);
+        // A search looks into closed sessions too.
+        var on = !closed[g.key] || !!query;
+        if (sb.on !== on || sb.el.open !== on) { sb.on = on; sb.el.open = on; }
+        place(sb.panel, g.tabs.map(function (t) {
+          var tb = rexTabs[t.key] || (rexTabs[t.key] = rexTabBox());
+          tb.num.textContent = t.pos ? String(t.pos) : "";
+          tb.num.hidden = !t.pos;
+          tb.name.textContent = t.name || "unnamed tab";
+          tb.name.classList.toggle("none", !t.name);
+          place(tb.el, [tb.head].concat(t.rows));
+          return tb.el;
+        }));
+        wanted.push(sb.el);
+      });
+      place(cardsBox, wanted);
       if (keep && keep.isConnected && document.activeElement !== keep) { try { keep.focus({ preventScroll: true }); } catch (e3) { /* focus is unavailable */ } }
       showNew();
-      syncExpandAll();
-      foot.textContent = "Updated " + (state.at || "") + " · " + list.length + " of " + state.agents.length + " shown";
+      foot.textContent = "Updated " + (state.at || "") + (list.length < state.agents.length ? " · " + list.length + " of " + state.agents.length + " shown" : "");
     }
 
     // --- the Topics tab: every topic, with the Rex session, tab and pane of its agent ---
@@ -4092,7 +4605,7 @@
 
     // --- the New agent tab ---
     function buildNew() {
-      var agent = null, folder = null, hidden = false, list = null, loading = 0, fq = "", busy = false, sig = "", loaded = false;
+      var agent = null, rexSession = null, folder = null, hidden = false, list = null, loading = 0, fq = "", busy = false, sig = "", loaded = false;
       var inner = el("div", "newinner");
       newView.appendChild(inner);
 
@@ -4100,6 +4613,12 @@
       var pickAgent = el("ui-radio-group", "acards");
       pickAgent.setAttribute("aria-label", "Agent");
       inner.appendChild(pickAgent);
+
+      inner.appendChild(el("h2", "sect", "Rex session"));
+      var pickSession = el("ui-radio-group", "acards");
+      pickSession.setAttribute("aria-label", "Rex session");
+      inner.appendChild(pickSession);
+      inner.appendChild(el("p", "hint", "The agent opens in a new tab at the end of this session."));
 
       inner.appendChild(el("h2", "sect", "Folder"));
       var recent = el("div", "recent");
@@ -4157,8 +4676,14 @@
       function starters() { return (state && state.starters) || []; }
       function chosenStarter() { return starters().filter(function (x) { return x.key === agent; })[0]; }
 
+      function rexSessions() { return (state && state.sessions) || []; }
+      function chosenSession() {
+        var all = rexSessions();
+        return all.filter(function (x) { return x.id === rexSession; })[0] || all.filter(function (x) { return x.default; })[0] || null;
+      }
+
       function updateStart() {
-        var s = chosenStarter();
+        var s = chosenStarter(), rs = chosenSession();
         var paused = !!(state && state.paused);
         var ready = !!(s && folder && !paused && !busy);
         var text = busy ? "Starting…" : (s && folder ? "Start " + s.name + " in " + folder.shown : "Start an agent");
@@ -4168,6 +4693,10 @@
           summary.appendChild(el("b", "", s.name));
           summary.appendChild(document.createTextNode(" in "));
           summary.appendChild(el("code", "", folder.shown));
+          if (rs) {
+            summary.appendChild(document.createTextNode(", in the Rex session "));
+            summary.appendChild(el("b", "", rs.name));
+          }
         } else {
           summary.appendChild(el("span", "muted", "Pick an agent and a folder."));
         }
@@ -4182,7 +4711,9 @@
         busy = true;
         updateStart();
         hap("light");
-        post({ op: "new", agent: s.key, path: folder.path }, newView).then(function (r) {
+        var rs = chosenSession(), action = { op: "new", agent: s.key, path: folder.path };
+        if (rs && !rs.default) { action.session = rs.id; }
+        post(action, newView).then(function (r) {
           busy = false;
           toast(r, "Progress continues in the main chat.");
           afterStart(r, s.name + " in " + folder.shown);
@@ -4206,6 +4737,29 @@
         if (!starters().length) { pickAgent.appendChild(el("div", "muted", "No agents can be started.")); }
         pickAgent.value = agent || null;
       }
+      // The value of the default session is "default": rex-tg finds or makes it.
+      function sessionValue(x) { return x.default ? "default" : x.id; }
+      function drawSessionPick() {
+        pickSession.textContent = "";
+        rexSessions().forEach(function (x) {
+          var label = el("label", "acard"), radio = el("ui-radio", "");
+          radio.setAttribute("value", sessionValue(x));
+          radio.appendChild(el("ui-radio-indicator", ""));
+          label.appendChild(radio);
+          label.appendChild(el("span", "an", x.name));
+          if (x.default) { label.appendChild(el("span", "adef", x.id ? "default" : "default, new")); }
+          pickSession.appendChild(label);
+        });
+        var rs = chosenSession();
+        pickSession.value = rs ? sessionValue(rs) : null;
+      }
+      pickSession.addEventListener("valuechange", function (event) {
+        if (event.detail.reason === "imperative") { return; }
+        hap("light");
+        var v = String(event.detail.value || "");
+        rexSession = v === "default" ? null : v;
+        updateStart();
+      });
       pickAgent.addEventListener("valuechange", function (event) {
         if (event.detail.reason === "imperative") { return; }
         hap("light");
@@ -4394,9 +4948,9 @@
         // update takes a new state: it redraws only what changed, so the form stays as it is
         update: function () {
           if (tab !== "new") { return; }
-          var s = JSON.stringify([state.starters, state.folders]);
+          var s = JSON.stringify([state.starters, state.folders, state.sessions]);
           if (!agent || !starters().some(function (x) { return x.key === agent; })) { agent = starters().length ? starters()[0].key : null; }
-          if (s !== sig) { sig = s; drawAgentPick(); drawChips(); }
+          if (s !== sig) { sig = s; drawAgentPick(); drawSessionPick(); drawChips(); }
           if (tab === "new" && !loaded && state && state.home && state.home.path) { loaded = true; load(state.home.path); }
           updateStart();
         }
@@ -4453,7 +5007,7 @@
           render();
           boardRefreshStatus(boardCheckingLink ? "Board refreshed. Choose an available session card." : "", false, false);
           boardCheckingLink = false;
-          restoreBoardReturn();
+          if (!stale) { restoreBoardReturn(); } // it moves the focus, once
         })
         .catch(function (e) {
           if (mine !== asked) { return; }
@@ -4479,11 +5033,12 @@
     window.addEventListener("online", function () { boardRetryDelay = 5000; refresh(true); });
     setTab(tab);
     refresh();
+    onFresh = function () { refresh(); };
   }
 
   // --- the keyboard's buttons: launch ---
 
-  var viewName = { panel: "Panel", screen: "Screen", files: "Files", changes: "Changes", config: "Config", annotate: "Annotate", templates: "Templates", bookmarks: "Bookmarks" };
+  var viewName = { panel: "Panel", screen: "Terminal", files: "Files", changes: "Changes", config: "Config", annotate: "Annotate", templates: "Templates", bookmarks: "Bookmarks" };
 
   function skeletons(n, cls) {
     page.className = "";
@@ -4500,20 +5055,14 @@
     document.body.classList.remove("fill");
     setBack(null);
     setTitle(viewName[go] || "rex-tg");
-    skeletons(3);
-    api("api/launch?go=" + encodeURIComponent(go) + (thread ? "&t=" + encodeURIComponent(thread) : ""))
-      .then(function (r) {
-        if (r.page) { location.replace(appURL({ p: r.page, from: "kb" })); return; }
-        page.removeAttribute("style");
-        page.className = "";
-        page.textContent = "";
-        if (r.pick) { picker(go, r.pick); return; }
-        launchError(r.error || "This page could not be opened.");
-      })
-      .catch(function (e) {
-        page.removeAttribute("style");
-        launchError(e.message || "This page could not be opened.");
-      });
+    setSubtitle("");
+    openPage("go=" + encodeURIComponent(go) + (thread ? "&t=" + encodeURIComponent(thread) : ""), thread || go === "panel" ? go + ":" + thread : "", function (r) {
+      page.removeAttribute("style");
+      page.className = "";
+      page.textContent = "";
+      if (r.pick) { picker(go, r.pick); return; }
+      launchError(r.error || "This page could not be opened.");
+    });
   }
 
   function launchError(msg) {
@@ -4555,10 +5104,6 @@
   }
 
   // --- the Annotate page ---
-
-  var annotModes = ["send", "copy", "box"];
-  var annotModeLabel = { send: "Send to agent", copy: "Copy", box: "Put in message box (beta)" };
-  var annotModeButton = { send: "Send to agent", copy: "Copy notes", box: "Put in message box" };
 
   // sheetUI shows a bottom sheet. build(box, close) fills it; Back closes it.
   function sheetUI(label, build, onClose) {
@@ -4631,11 +5176,6 @@
       var keep = notes.length || msg || pend;
       save(storeKey, keep ? JSON.stringify({ notes: notes, msg: msg, pend: pend || undefined }) : null);
     }
-    var mode = load("rex-tg.annotate.mode");
-    if (externalAnnotateMode) { mode = "copy"; }
-    else if (annotModes.indexOf(mode) < 0) { mode = "send"; }
-    var bot = (pg && pg.bot) || "";
-
     function order(a, b) {
       return (a.item - b.item) || (a.ord - b.ord) || ((a.ts || 0) - (b.ts || 0));
     }
@@ -4697,17 +5237,13 @@
     }
 
     if (!whole && pg.can_open_external_annotate) {
-      var browser = el("div", "answer-browser-action");
-      var openBrowser = button("Open in browser", "btn small");
-      openBrowser.addEventListener("click", function () {
+      menuItem(openIcon, "Open in browser", function () {
         var url = new URL("/app?p=" + encodeURIComponent(id) + "&from=external-annotate", window.location.href).href;
         if (tg && typeof tg.openLink === "function") {
           try { tg.openLink(url); return; } catch (e) { /* use the browser fallback */ }
         }
         window.open(url, "_blank", "noopener,noreferrer");
       });
-      browser.appendChild(openBrowser);
-      page.insertBefore(browser, list);
     }
 
     var bar = el("div", "abar");
@@ -4724,20 +5260,43 @@
     bar.appendChild(count);
     bar.appendChild(navHint);
     bar.appendChild(review);
-    var pickCancel = button("Cancel", "btn"), pickNote = button("Add note", "btn primary");
-    pickCancel.hidden = pickNote.hidden = true;
-    bar.appendChild(pickCancel);
-    bar.appendChild(pickNote);
     document.body.appendChild(bar);
     var pill = button("✍️ Note on selection", "selpill");
     pill.hidden = true;
     document.body.appendChild(pill);
+
+    // the menu of the picked lines
+    var pop = el("ui-toolbar", "pickpop"), popCount = el("span", "pickcount");
+    pop.setAttribute("aria-label", "Selected lines");
+    pop.hidden = true;
+    popCount.setAttribute("aria-live", "polite");
+    pop.appendChild(popCount);
+    function popButton(path, text, run) {
+      var wrap = el("ui-toolbar-button", ""), b = document.createElement("button"); // not a ui-button: the toolbar has its own
+      b.type = "button";
+      b.innerHTML = iconStart + path + "</svg>"; // constant icons
+      b.appendChild(el("span", "", text));
+      b.addEventListener("click", run);
+      wrap.appendChild(b);
+      pop.appendChild(wrap);
+    }
+    popButton('<path d="M20 15a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2zM12 7.5v6M9 10.5h6"/>', "Note", function () { notePicked(); });
+    popButton('<path d="M5 12.5l4.5 4.5L19 7.5"/>', "Yes", function () { quickPicked("Yes"); });
+    popButton('<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>', "No", function () { quickPicked("No"); });
+    popButton('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4V5a1 1 0 0 1 1-1h10v1"/>', "Copy", function () {
+      var text = pickedNote().quote;
+      stopPicking();
+      copyText(text, "Copied.");
+    });
+    popButton('<path d="M6 6l12 12M18 6L6 18"/>', "Cancel", function () { stopPicking(); });
+    document.body.appendChild(pop);
 
     var blocks = {};   // by note id: the elements of the loaded answers
     var initialFocusPending = true, initialFocusAfterSheet = null;
     // A Mini App may open with body focused. Focus the first answer after it is rendered.
     // After a sheet closes, defer only while its opener remains focused.
     function focusInitialBlock(afterSheet) {
+      if (stale) { return; } // onFresh does it
       if (!initialFocusPending) { return; }
       if (hasOpenSheet()) { return; }
       var active = document.activeElement;
@@ -4753,19 +5312,11 @@
         try { target.focus(); } catch (e2) { /* focus is unavailable */ }
       }
     }
-    var oldest = 0, more = true, loading = false, failed = "", firstLoad = true, titleChecked = false;
-    var picked = null, pickBody = null, pickLast = null;
+    var oldest = 0, more = true, loading = false, failed = "", firstLoad = true;
+    // picked is null, or the picked lines: all from index from to index to.
+    var picked = null; // { lines, from, to, drag }
 
     function syncBar() {
-      var picking = !!picked;
-      bar.classList.toggle("picking", picking);
-      navHint.hidden = review.hidden = picking;
-      pickCancel.hidden = pickNote.hidden = !picking;
-      if (picking) {
-        pickNote.disabled = !picked.length;
-        count.textContent = picked.length + (picked.length === 1 ? " line" : " lines");
-        return;
-      }
       var n = notes.length;
       count.textContent = n + (n === 1 ? " note" : " notes");
       review.disabled = false;
@@ -4812,15 +5363,34 @@
 
     // --- the note sheet ---
     // o: { id, item, at, ord, quote }, and for a note on several lines ids and
-    // parts (their blocks and texts); again runs after the sheet closes.
-    function noteSheet(o, again, block) {
+    // parts (their blocks and texts); again and done run after the sheet closes.
+    // sheetHead puts icons on both sides of a sheet's title. They stay above the
+    // text, where the phone's keyboard cannot cover them.
+    function sheetHead(box, close, closeLabel) {
+      var head = el("div", "nhead"), actions = el("div", "nacts"), content = box.parentNode;
+      function icon(parent, path, label, cls, run) {
+        var b = button("", "nbtn " + cls, label);
+        b.innerHTML = iconStart + path + "</svg>";
+        b.title = label;
+        b.addEventListener("click", run);
+        parent.appendChild(b);
+        return b;
+      }
+      content.classList.add("nsheet");
+      icon(head, '<path d="M7 7l10 10M17 7 7 17"/>', closeLabel, "ncancel", function () { close(); });
+      head.appendChild(content.querySelector("ui-drawer-title"));
+      head.appendChild(actions);
+      content.insertBefore(head, box);
+      return { actions: actions, icon: function (path, label, cls, run) { return icon(actions, path, label, cls, run); } };
+    }
+
+    function noteSheet(o, again, done) {
       var existing = find(o.id);
       function noteWith(text) {
         var n = { id: o.id, item: o.item, at: o.at, ord: o.ord, quote: o.quote, note: text, ts: existing ? existing.ts : Date.now() };
         if (o.ids) { n.ids = o.ids; n.parts = o.parts; }
         return n;
       }
-      var pickAfter = false;
       var scrollRoot = document.scrollingElement || document.documentElement;
       var pagePosition = { x: window.pageXOffset || scrollRoot.scrollLeft || 0, y: window.pageYOffset || scrollRoot.scrollTop || 0 };
       function restorePagePosition() {
@@ -4837,6 +5407,7 @@
         setTimeout(restore, 300);
       }
       hap("light");
+      var field = null;
       sheetUI(existing ? "Edit note" : "Add a note", function (box, close, setShortcut) {
         var q = el("button", "aquote", o.quote);
         q.type = "button";
@@ -4847,86 +5418,78 @@
           q.setAttribute("aria-expanded", on ? "true" : "false");
         });
         box.appendChild(q);
-        if (block && !existing) {
-          var moreLines = button("Select more lines", "btn small pick-more");
-          moreLines.addEventListener("click", function () { pickAfter = true; close(); });
-          box.appendChild(moreLines);
+        if (o.line && !existing) {
+          // A screen reader cannot press and hold a line, so it gets a button.
+          var pickMore = button("Pick more lines", "sr-only");
+          pickMore.tabIndex = -1; // the keyboard has Shift+Enter
+          pickMore.addEventListener("click", function () { close(); startPicking(o.line); });
+          box.appendChild(pickMore);
         }
         var ta = el("textarea", "atxt");
-        var lab = uiField("Your note", ta, "alabel");
+        var lab = uiField("Your note", ta, "nfield");
+        ta.placeholder = "Write a note…";
         ta.rows = 4;
         ta.value = existing ? existing.note : "";
         controlElement(ta).setAttribute("autocapitalize", "sentences");
         box.appendChild(lab);
-        var quick = el("div", "npresets");
-        quick.setAttribute("role", "group");
-        quick.setAttribute("aria-label", "Quick annotation choices");
-        function fillComment(text) { ta.value = text; ok(); }
-        function saveQuick(text) {
+        var head = sheetHead(box, close, "Cancel");
+        function save() {
+          var text = ta.value.trim();
+          if (!text) { return; }
           setNote(noteWith(text));
           hap("success");
           close();
         }
-        var yes = button("Yes", "btn preset-yes");
-        yes.addEventListener("click", function () { saveQuick("Yes"); });
-        var no = button("No", "btn preset-no");
-        no.addEventListener("click", function () { saveQuick("No"); });
-        quick.appendChild(yes);
-        quick.appendChild(no);
-        var reusable = existing;
-        if (!reusable) {
-          notes.forEach(function (n) {
-            if (n.id !== o.id && (!reusable || (n.ts || 0) > (reusable.ts || 0))) { reusable = n; }
+        if (existing) {
+          head.icon('<path d="M4 6.5h16M9 6.5V5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5v1.5M18.2 6.5l-.8 12a2 2 0 0 1-2 1.9H8.6a2 2 0 0 1-2-1.9l-.8-12M10 11v5M14 11v5"/>', "Delete note", "ndelete", function () {
+            hap("light");
+            confirmAsk({ title: "Delete this note?", message: "The note is removed from the list.", ok: "Delete", danger: true }, function () { dropNote(o.id); close(); });
           });
         }
-        if (reusable) {
-          var useExisting = button("Existing comment", "btn preset-comment");
-          useExisting.setAttribute("aria-label", existing ? "Restore the existing comment" : "Reuse the latest existing comment");
-          useExisting.addEventListener("click", function () { fillComment(reusable.note); });
-          quick.appendChild(useExisting);
-        }
-        box.appendChild(quick);
-        var row = el("div", "srow");
-        var sv = button("Save", "btn primary big");
-        var del = button("Delete", "btn danger big");
-        var cancel = button("Cancel", "btn big");
-        row.appendChild(sv);
-        if (existing) { row.appendChild(del); }
-        row.appendChild(cancel);
-        box.appendChild(row);
+        var sv = head.icon('<path d="m6 12.5 4 4 8-9"/>', "Save note", "nsave", save);
         function ok() { sv.disabled = !ta.value.trim(); }
         ok();
         ta.addEventListener("input", ok);
-        sv.addEventListener("click", function () {
-          if (!ta.value.trim()) { return; }
-          setNote(noteWith(ta.value.trim()));
-          hap("success");
-          close();
+        // Enter saves. With a hardware keyboard, Shift+Enter starts a new line.
+        // A phone turns Shift on by itself after a sentence, so it does not count there.
+        var native = controlElement(ta), newLine = false;
+        native.setAttribute("enterkeyhint", "done");
+        native.addEventListener("keydown", function (e) {
+          newLine = e.key === "Enter" && e.shiftKey && !touchOnly;
+          if (e.key !== "Enter" || newLine || e.isComposing || e.keyCode === 229) { return; }
+          e.preventDefault();
+          if (!e.repeat) { save(); } // the Enter that opened the note can still be down
         });
-        del.addEventListener("click", function () { dropNote(o.id); hap("light"); close(); });
-        cancel.addEventListener("click", function () { close(); });
+        // Some Android keyboards do not name the key: they only add the line.
+        native.addEventListener("beforeinput", function (e) {
+          if (newLine || e.isComposing || (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph")) { return; }
+          e.preventDefault();
+          save();
+        });
         setShortcut(function (e) {
-          var key = e.key.toLowerCase();
-          if (key === "enter") {
-            if (!sv.disabled) { sv.click(); }
-            return true;
-          }
-          if (key === "y") { saveQuick("Yes"); return true; }
-          if (key === "n") { saveQuick("No"); return true; }
-          return false;
+          if (e.key !== "Enter") { return false; }
+          save();
+          return true;
         });
-        setTimeout(function () { try { ta.focus(); } catch (e) { /* none */ } }, 30);
+        field = ta;
+        var content = box.parentNode;
+        controlElement(ta).id = "note-text";
+        content.setAttribute("initial-focus", "#note-text"); // the drawer must not take the focus away
       }, function () {
         if (!again) { restorePagePosition(); focusInitialBlock(true); }
-        if (pickAfter) { startPicking(block); }
+        if (done) { done(); }
         if (again) { again(); }
       });
+      // iOS shows the keyboard only for a focus inside the tap itself.
+      try { field.focus({ preventScroll: true }); } catch (e) { /* none */ }
+      setTimeout(function () { try { if (document.activeElement !== controlElement(field)) { field.focus(); } } catch (e) { /* none */ } }, 30);
     }
 
     // --- the review sheet ---
     var reviewClose = null;
 
     function reviewSheet() {
+      stopPicking();
       hap("light");
       sheetUI("Review", function (box, close, setShortcut) {
         reviewClose = close;
@@ -4969,67 +5532,41 @@
         var mta = el("textarea", "atxt");
         mta.rows = 3;
         mta.value = msg;
-        var mlab = uiField("Message to the agent (optional)", mta, "alabel");
+        var mlab = uiField("Message to the agent (optional)", mta, "nfield");
+        mta.placeholder = "Message to the agent (optional)";
         box.appendChild(mlab);
 
-        var seg2 = el("ui-radio-group", "segc stack");
-        seg2.setAttribute("aria-label", "How to send");
-        box.appendChild(seg2);
+        var head = sheetHead(box, close, "Close"), sd = null;
+        head.icon('<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M5.5 15.5A1.5 1.5 0 0 1 4 14V6.5A2.5 2.5 0 0 1 6.5 4H14a1.5 1.5 0 0 1 1.5 1.5"/>', "Copy notes", "ncopy", function () {
+          var text = taken();
+          if (text) { copyText(text); }
+        });
+        if (!externalAnnotateMode) {
+          sd = head.icon('<path d="M20.5 3.5 10.5 13.5M20.5 3.5l-6 17-4-7-7-4z"/>', "Send to agent", "nsave", function () {
+            var text = taken();
+            if (text) { sendNow(text); }
+          });
+          sd.setAttribute("data-agent-confirm", "Sends these notes to the exact linked conversation.");
+        }
         var hint = el("p", "shint", "");
-        box.appendChild(hint);
-        var go = button("", "btn primary big wide");
-        box.appendChild(go);
+        hint.setAttribute("role", "status");
+        box.parentNode.insertBefore(hint, box); // always in sight, below the icons that it explains
         var busy = false;
 
-        function canSend() { return !!(sorted().length || mta.value.trim()); }
-        function sync() {
-          go.textContent = busy ? "Sending…" : annotModeButton[mode];
-          if (mode === "send") {
-            go.setAttribute("data-agent-confirm", "Sends these notes to the exact linked conversation.");
-          } else {
-            go.removeAttribute("data-agent-confirm");
-          }
-          go.disabled = busy || !canSend();
-          seg2.value = mode;
-          hint.textContent = mode === "send" && !sendPath() ? noSendText() : "";
-        }
-        (externalAnnotateMode ? ["copy"] : annotModes).forEach(function (m) {
-          var option = el("label", "annot-mode");
-          var radio = el("ui-radio", "");
-          radio.setAttribute("value", m);
-          radio.appendChild(el("ui-radio-indicator", ""));
-          option.appendChild(radio);
-          option.appendChild(document.createTextNode(annotModeLabel[m]));
-          seg2.appendChild(option);
-        });
-        seg2.addEventListener("valuechange", function (event) {
-          if (event.detail.reason === "imperative") { return; }
-          hap("light");
-          mode = String(event.detail.value || "copy");
-          if (!externalAnnotateMode) { save("rex-tg.annotate.mode", mode === "send" ? null : mode); }
-          sync();
-        });
-        mta.addEventListener("input", function () { msg = mta.value; persist(); sync(); });
-
-        go.addEventListener("click", function () {
+        // taken keeps the message and returns the whole text to send or copy.
+        function taken() {
           msg = mta.value;
           persist();
-          var text = compose();
-          if (!text) { return; }
-          if (mode === "copy") { copyText(text); return; }
-          if (mode === "box") { putInBox(text); return; }
-          if (!sendPath()) {
-            toast({ ok: false, message: noSendText() });
-            mode = "copy";
-            sync();
-            return;
-          }
-          if (utf8Length(text) > 16000) {
-            toast({ ok: false, message: "These notes are too long to send (16000 bytes at most). Remove a note, or use Copy." });
-            return;
-          }
-          sendNow(text);
-        });
+          return compose();
+        }
+        function sync() {
+          var empty = !sorted().length && !mta.value.trim();
+          head.actions.querySelector(".ncopy").disabled = empty;
+          if (sd) { sd.disabled = busy || empty || !sendPath(); }
+          hint.textContent = busy ? "Sending…" : sd && !sendPath() ? noSendText() : "";
+        }
+        mta.addEventListener("input", function () { msg = mta.value; persist(); sync(); });
+
         // sendDirect sends through the server (signed init data or a key
         // authenticated by the owner's Tailscale login). A retry keeps its act.
         function sendDirect(text) {
@@ -5116,21 +5653,10 @@
         sync();
         setShortcut(function (e) {
           var key = e.key.toLowerCase();
-          if (key === "enter") {
-            msg = mta.value;
-            persist();
-            var text = compose();
-            if (text) { sendNow(text); }
-            return true;
-          }
-          if (key === "y") {
-            msg = mta.value;
-            persist();
-            var text = compose();
-            if (text) { copyText(text); }
-            return true;
-          }
-          return false;
+          if (key !== "enter" && key !== "y") { return false; }
+          var text = taken();
+          if (text && key === "enter") { sendNow(text); } else if (text) { copyText(text); }
+          return true;
         });
         setTimeout(function () { try { mta.focus(); } catch (e) { /* none */ } }, 30);
       }, function () { reviewClose = null; focusInitialBlock(true); });
@@ -5170,8 +5696,8 @@
       if (!keyMode && initData && pg && pg.thread) { return "This page cannot send notes now. Close it and reopen it from Telegram, or use Copy."; }
       return "Send to agent works when Annotate is opened from its button under the message box. Use Copy instead.";
     }
-    function copyText(text) {
-      function done() { toast({ ok: true, message: "Copied. Paste it in the topic." }); }
+    function copyText(text, message) {
+      function done() { toast({ ok: true, message: message || "Copied. Paste it in the topic." }); }
       // The hidden textarea copies inside the tap (iOS needs that); the
       // clipboard API is the second try.
       var ta = el("textarea", "");
@@ -5208,18 +5734,6 @@
         box.appendChild(row);
         setTimeout(function () { try { ta.focus(); ta.select(); } catch (e) { /* none */ } }, 30);
       });
-    }
-
-    function putInBox(text) {
-      if (!bot) { toast({ ok: false, message: "The bot's name is not known. Use Copy." }); return; }
-      if (!tg || !tg.openTelegramLink) { toast({ ok: false, message: "This Telegram cannot do that. Use Copy." }); return; }
-      if (text.length > 3500) { toast({ ok: false, message: "These notes are too long for the message box. Use Copy or Send to agent." }); return; }
-      var link;
-      try { link = "https://t.me/" + bot + "?text=" + encodeURIComponent(text); } catch (e) {
-        toast({ ok: false, message: "These notes could not be put in the message box. Use Copy." });
-        return;
-      }
-      tg.openTelegramLink(link);
     }
 
     // --- the answers ---
@@ -5333,65 +5847,177 @@
         var many = notes.filter(function (n) { return n.ids && n.ids.indexOf(b.id) >= 0; })[0];
         if (many) { noteSheet(many); return; }
       }
-      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote }, null, e);
+      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote, line: e });
     }
 
     // --- one note on several lines of an answer ---
-    // picked is null, or the picked blocks while the reader picks lines.
-    // Shift adds all lines from the last picked one.
-    function setPicked(e, on) {
-      var i = picked.indexOf(e);
-      if (on && i < 0) { picked.push(e); } else if (!on && i >= 0) { picked.splice(i, 1); }
-      e.classList.toggle("picked", on);
+    function pickedLines() { return picked.lines.slice(picked.from, picked.to + 1); }
+    function paintPicked() {
+      picked.lines.forEach(function (e, i) { e.classList.toggle("picked", i >= picked.from && i <= picked.to); });
+      var n = picked.to - picked.from + 1;
+      popCount.textContent = n + (n === 1 ? " line" : " lines");
     }
-    function startPicking(e) {
+    // placePop puts the menu below the picked lines, or above them, always on
+    // the screen. It scrolls with the text.
+    function placePop() {
+      pop.hidden = !picked || picked.drag || hasOpenSheet();
+      if (pop.hidden) { return; }
+      var ls = pickedLines(), h = pop.offsetHeight, w = pop.offsetWidth;
+      var first = ls[0].getBoundingClientRect(), last = ls[ls.length - 1].getBoundingClientRect();
+      var head = document.querySelector(".top").getBoundingClientRect().bottom + 6;
+      var low = bar.getBoundingClientRect().top - 6 - h;
+      var y = last.bottom + 8;
+      if (y > low && first.top - h - 8 >= head) { y = first.top - h - 8; }
+      pop.style.top = Math.max(head, Math.min(y, low)) + window.pageYOffset + "px";
+      pop.style.left = Math.max(8, (document.documentElement.clientWidth - w) / 2) + "px";
+    }
+    // Telegram must not close the Mini App when a drag over lines goes down.
+    function telegramSwipes(on) {
+      try {
+        if (on && tg.enableVerticalSwipes) { tg.enableVerticalSwipes(); }
+        if (!on && tg.disableVerticalSwipes) { tg.disableVerticalSwipes(); }
+      } catch (e) { /* no Telegram, or an older one */ }
+    }
+    function startPicking(e, drag) {
       stopPicking();
-      picked = [];
-      pickBody = e.closest(".ans");
-      pickLast = e;
-      setPicked(e, true);
-      syncBar();
+      var lines = Array.prototype.slice.call(e.closest(".ans").querySelectorAll("[data-bk]")), i = lines.indexOf(e);
+      picked = { lines: lines, from: i, to: i, drag: !!drag };
+      telegramSwipes(false);
+      paintPicked();
+      placePop();
       try { e.focus({ preventScroll: true }); } catch (err) { /* focus is unavailable */ }
     }
     function stopPicking() {
       if (!picked) { return; }
-      picked.forEach(function (e) { e.classList.remove("picked"); });
-      picked = pickBody = pickLast = null;
-      syncBar();
+      picked.lines.forEach(function (e) { e.classList.remove("picked"); });
+      picked = null;
+      telegramSwipes(true);
+      placePop();
     }
-    function pick(e, range) {
-      if (e.closest(".ans") !== pickBody) {
+    // pickTo extends the nearest side to a line outside the picked ones; a line
+    // inside them becomes the last one.
+    function pickTo(e) {
+      var i = picked.lines.indexOf(e);
+      if (i < 0) {
         toast({ ok: false, message: "Pick lines of the same answer." });
         return;
       }
-      if (range && pickLast) {
-        var all = Array.prototype.slice.call(pickBody.querySelectorAll("[data-bk]"));
-        var from = all.indexOf(pickLast), to = all.indexOf(e);
-        all.slice(Math.min(from, to), Math.max(from, to) + 1).forEach(function (b) { setPicked(b, true); });
-      } else {
-        setPicked(e, picked.indexOf(e) < 0);
-      }
-      pickLast = e;
+      if (i < picked.from) { picked.from = i; } else { picked.to = i; }
       hap("light");
-      syncBar();
+      paintPicked();
+      placePop();
+    }
+    function pickedNote() {
+      var bs = pickedLines().map(function (e) { return e._bk; }), b = bs[0];
+      if (bs.length === 1) { return { id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote }; }
+      return {
+        id: b.item + ":m" + bs.map(function (x) { return x.ord; }).join("-"), item: b.item, at: b.at, ord: b.ord,
+        quote: bs.map(function (x) { return x.quote; }).join("\n"),
+        ids: bs.map(function (x) { return x.id; }), parts: bs.map(function (x) { return x.quote; })
+      };
     }
     function notePicked() {
-      if (!picked || !picked.length) { return; }
-      var bs = picked.map(function (e) { return e._bk; }).sort(function (a, b) { return a.ord - b.ord; });
-      var first = picked.filter(function (e) { return e._bk === bs[0]; })[0];
-      stopPicking();
-      if (bs.length === 1) { openBlock(first); return; }
-      noteSheet({
-        id: bs[0].item + ":m" + bs.map(function (b) { return b.ord; }).join("-"), item: bs[0].item, at: bs[0].at, ord: bs[0].ord,
-        quote: bs.map(function (b) { return b.quote; }).join("\n"),
-        ids: bs.map(function (b) { return b.id; }), parts: bs.map(function (b) { return b.quote; })
+      var o = pickedNote(), before = find(o.id);
+      noteSheet(o, null, function () {
+        if (find(o.id) !== before) { stopPicking(); return; }
+        setTimeout(placePop, 320); // after the page is back at its position
       });
+      placePop();
     }
-    pickCancel.addEventListener("click", stopPicking);
-    pickNote.addEventListener("click", notePicked);
+    function quickPicked(text) {
+      var o = pickedNote(), old = find(o.id);
+      if (old && noteKind(old) === "comment") { notePicked(); return; } // do not replace a written note unseen
+      o.note = text;
+      o.ts = old ? old.ts : Date.now();
+      var n = picked.to - picked.from + 1;
+      setNote(o);
+      stopPicking();
+      toast({ ok: true, message: text + " saved on " + n + (n === 1 ? " line." : " lines.") });
+    }
     document.addEventListener("keydown", function (ev) {
       if (picked && ev.key === "Escape" && !ev.defaultPrevented && !hasOpenSheet()) { ev.preventDefault(); stopPicking(); }
     });
+    var popTimer = null;
+    function placePopSoon() { clearTimeout(popTimer); popTimer = setTimeout(placePop, 150); }
+    window.addEventListener("scroll", placePopSoon, { passive: true });
+    window.addEventListener("resize", placePopSoon);
+
+    // --- press and hold, then drag ---
+    var holdTime = 400, holdSlop = 10;
+    var hold = null, heldAt = 0; // hold: { line, x, y, start, last, on, timer, frame }
+    function lineAt(y) {
+      var best = null, least = Infinity;
+      picked.lines.forEach(function (e) {
+        var r = e.getBoundingClientRect(), d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+        if (d <= least) { least = d; best = e; } // the later of two is the inner one
+      });
+      return best;
+    }
+    function dragTo(y) {
+      hold.y = y;
+      var i = picked.lines.indexOf(lineAt(y));
+      if (i === hold.last) { return; }
+      hold.last = i;
+      picked.from = Math.min(hold.start, i);
+      picked.to = Math.max(hold.start, i);
+      hap("light");
+      paintPicked();
+    }
+    // Near the top or the bottom, the page scrolls under the finger.
+    function dragScroll() {
+      if (!hold || !hold.on) { return; }
+      var top = document.querySelector(".top").getBoundingClientRect().bottom + 40, low = bar.getBoundingClientRect().top - 40;
+      var by = hold.y < top ? (hold.y - top) / 6 : hold.y > low ? (hold.y - low) / 6 : 0;
+      if (by) {
+        window.scrollBy(0, Math.max(-14, Math.min(14, by)));
+        dragTo(hold.y);
+      }
+      hold.frame = window.requestAnimationFrame(dragScroll);
+    }
+    function endHold() {
+      if (!hold) { return false; }
+      var on = hold.on;
+      clearTimeout(hold.timer);
+      window.cancelAnimationFrame(hold.frame);
+      hold.line.classList.remove("pressed");
+      hold = null;
+      if (on && picked) { picked.drag = false; placePop(); }
+      return on;
+    }
+    function holdToPick(body) {
+      body.addEventListener("touchstart", function (ev) {
+        endHold();
+        if (outsideTap) { return; } // it closes a menu
+        var b = ev.touches.length === 1 && !(ev.target.closest && ev.target.closest("a,button")) && blockOf(ev.target, body);
+        if (!b) { return; }
+        var t = ev.touches[0];
+        hold = { line: b, x: t.clientX, y: t.clientY };
+        b.classList.add("pressed");
+        hold.timer = setTimeout(function () {
+          b.classList.remove("pressed");
+          hold.on = true;
+          startPicking(b, true);
+          hold.start = hold.last = picked.from;
+          hap("light");
+          hold.frame = window.requestAnimationFrame(dragScroll);
+        }, holdTime);
+      }, { passive: true });
+      body.addEventListener("touchmove", function (ev) {
+        if (!hold) { return; }
+        var t = ev.touches[0];
+        if (hold.on) {
+          if (ev.cancelable) { ev.preventDefault(); }
+          dragTo(t.clientY);
+        } else if (Math.abs(t.clientX - hold.x) > holdSlop || Math.abs(t.clientY - hold.y) > holdSlop) { endHold(); } // a scroll
+      }, { passive: false });
+      body.addEventListener("touchend", function (ev) {
+        if (!endHold()) { return; }
+        if (ev.cancelable) { ev.preventDefault(); }
+        heldAt = Date.now();
+      });
+      body.addEventListener("touchcancel", endHold);
+      body.addEventListener("contextmenu", function (ev) { if (hold) { ev.preventDefault(); } });
+    }
 
     var bookmarkIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.75 3.75h10.5A1.75 1.75 0 0 1 19 5.5V21l-7-4.25L5 21V5.5a1.75 1.75 0 0 1 1.75-1.75Z"/></svg>';
     var savedBookmarkIcon = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.75 3.75h10.5A1.75 1.75 0 0 1 19 5.5V21l-7-4.25L5 21V5.5a1.75 1.75 0 0 1 1.75-1.75Z"/></svg>';
@@ -5448,14 +6074,16 @@
 
     // wire makes the blocks of body tappable.
     function wire(body, it) {
+      holdToPick(body);
       body.addEventListener("click", function (ev) {
+        if (Date.now() - heldAt < 350) { return; } // the end of a hold, not a tap
         if (ev.target.closest && ev.target.closest("a")) { return; }
         var s = window.getSelection && window.getSelection();
         if (!ev.shiftKey && s && !s.isCollapsed && String(s).trim()) { return; } // the reader is selecting
         var b = blockOf(ev.target, body);
         if (!b) { return; }
         if (ev.shiftKey && s) { s.removeAllRanges(); } // Shift+click also selects text
-        if (picked) { pick(b, ev.shiftKey); return; }
+        if (picked) { pickTo(b); return; }
         if (ev.shiftKey) { startPicking(b); return; }
         openBlock(b);
       });
@@ -5464,8 +6092,9 @@
         if (ev.key !== "Enter" && ev.key !== " ") { return; }
         if (!ev.target._bk) { return; }
         ev.preventDefault();
+        if (ev.repeat) { return; } // such as the Enter that saved a note
         if (picked && ev.key === "Enter" && !ev.shiftKey) { notePicked(); return; }
-        if (picked) { pick(ev.target, false); return; }
+        if (picked) { pickTo(ev.target); return; }
         if (ev.shiftKey) { startPicking(ev.target); return; }
         openBlock(ev.target);
       });
@@ -5501,25 +6130,39 @@
       }
     }
 
+    var firstItems = "";
+    if (!whole && !initial) {
+      // The kept answers give way to the Mac's, when these are different.
+      onFresh = function () {
+        var path = "api/annotate?id=" + encodeURIComponent(id);
+        if (ready[path] && JSON.stringify(ready[path]) === firstItems) {
+          delete ready[path];
+          focusInitialBlock();
+          watch(); // older answers did not load while the page was stale
+          return;
+        }
+        stopPicking();
+        list.textContent = "";
+        oldest = 0;
+        more = firstLoad = true;
+        failed = "";
+        loadMore();
+      };
+    }
     function loadMore() {
-      if (loading || (!more && !failed)) { return; }
+      if (loading || (!more && !failed) || (stale && !firstLoad)) { return; }
       loading = true;
       failed = "";
       drawFoot();
       api("api/annotate?id=" + encodeURIComponent(id) + (oldest ? "&before=" + encodeURIComponent(oldest) : ""))
         .then(function (r) {
-          if (r.title && firstLoad) { setTitle(r.title); }
+          if (r.title && firstLoad) { pageHead("annotate", r.title); }
+          if (firstLoad) { firstItems = JSON.stringify(r); }
           firstLoad = false;
-          bot = r.bot || bot;
           (r.items || []).forEach(function (it) {
             list.appendChild(card(it));
             oldest = it.id;
           });
-          if (!titleChecked && r.items && r.items.length) {
-            var firstAnswer = list.querySelector(".ans-card .ans");
-            clearRepeatedPageTitle(r.title || (pg && pg.title), firstAnswer && firstAnswer.textContent, false);
-            titleChecked = true;
-          }
           more = !!r.more && !!(r.items && r.items.length);
           refreshBadges();
           focusInitialBlock();
@@ -5548,7 +6191,7 @@
     // --- a note on a selection ---
     var sel = null, hideTimer = null;
     function hidePill() { pill.hidden = true; sel = null; }
-    if (!externalAnswerMode) {
+    if (!externalAnswerMode && !touchOnly) {
       document.addEventListener("selectionchange", function () {
         clearTimeout(hideTimer);
         hideTimer = setTimeout(function () {
@@ -5577,13 +6220,9 @@
     if (whole) {
       var one = { id: 1, at: (pg && pg.at) || "" };
       page.className = "ans";
-      clearRepeatedPageTitle(pg && pg.title, page.textContent, true);
+      hideRepeatedSubtitle(pg && pg.title, page.textContent);
       if (canOpenExternalAnswer && !externalAnswerMode) {
-        var browserAction = el("div", "answer-browser-action");
-        var openAnswer = button("Open in browser", "btn small");
-        openAnswer.addEventListener("click", openExternalAnswerPage);
-        browserAction.appendChild(openAnswer);
-        page.insertBefore(browserAction, page.firstChild);
+        menuItem(openIcon, "Open in browser", openExternalAnswerPage);
       }
       wireFileMentions(page, "");
       if (!externalAnswerMode) {
@@ -6040,7 +6679,7 @@
       host.classList.add("config-page");
       host.textContent = "";
     }
-    var hint = el("p", "config-hint", "Choose a value and tap Save to apply it. Changes apply only to this topic's current agent session.");
+    var hint = el("p", "config-hint", "Choose a value and tap Save. It changes only this agent session, not the default for new ones.");
     var content = el("div", "config-list");
     host.appendChild(hint);
     host.appendChild(content);
@@ -6078,15 +6717,33 @@
         refresh();
       }, modelRetryDelays[modelRetryCount]);
     }
+    function shown(item, value) { return item.labels && item.labels[value] || value; }
+    // effortChoices are the levels that the chosen model takes.
+    function effortChoices(item) {
+      var fits = item.by_model && item.by_model[selectedValues.model];
+      return (item.choices || []).filter(function (value) { return !fits || fits.indexOf(value) >= 0; });
+    }
     function dirtyChanges(state) {
       return (state && state.controls || []).filter(function (item) {
-        return selectedValues[item.name] && selectedValues[item.name] !== (item.value || "") && selectedValues[item.name] !== submittedValues[item.name];
+        var value = selectedValues[item.name];
+        if (item.name === "effort" && effortChoices(item).indexOf(value) < 0) { return false; }
+        return value && value !== (item.next || item.value || "") && value !== submittedValues[item.name];
       }).map(function (item) { return { name: item.name, value: selectedValues[item.name] }; });
     }
     function syncSaveButton() {
       if (saveButton) { saveButton.disabled = !!pending || dirtyChanges(latest).length === 0; }
     }
-    var saveButton = null;
+    var saveButton = null, drawEfforts = null, nextTimer = null;
+    // While a change waits for the agent, look again until it is confirmed.
+    function followNext(state) {
+      clearTimeout(nextTimer);
+      if (!(state.controls || []).some(function (item) { return item.next; })) { return; }
+      nextTimer = setTimeout(function () {
+        if (!host.isConnected) { return; }
+        if (document.visibilityState === "hidden" || hasOpenSheet() || dirtyChanges(latest).length) { followNext(latest); return; }
+        refresh(true);
+      }, 3000);
+    }
     function draw(state) {
       latest = state;
       (state.controls || []).forEach(function (item) {
@@ -6094,12 +6751,13 @@
       });
       if (!selectionsReady) {
         selectedValues = {};
-        (state.controls || []).forEach(function (item) { selectedValues[item.name] = item.value || ""; });
+        (state.controls || []).forEach(function (item) { selectedValues[item.name] = item.next || item.value || ""; });
         if (pending && pending.changes) { pending.changes.forEach(function (change) { selectedValues[change.name] = change.value; }); }
         selectionsReady = true;
       }
       content.textContent = "";
       saveButton = null;
+      drawEfforts = null;
       if (pending) {
         var alert = el("div", "config-pending");
         alert.appendChild(el("p", "", "A setting change may still be queued. Check its status before choosing another value."));
@@ -6112,7 +6770,12 @@
       (state.controls || []).forEach(function (item) {
         var card = el("section", "config-item");
         card.appendChild(el("h2", "config-name", item.title));
-        card.appendChild(el("p", "config-current", item.value ? "Current: " + item.value : "Current value not seen yet"));
+        card.appendChild(el("p", "config-current", item.value ? "Current: " + shown(item, item.value) : "Current value not seen yet"));
+        if (item.next) {
+          var next = el("p", "config-next", (item.next_state === "waiting" ? "Waiting for the agent: " : "Typed, not confirmed yet: ") + shown(item, item.next));
+          next.setAttribute("role", "status");
+          card.appendChild(next);
+        }
         var options = el("div", item.name === "model" ? "config-options config-model-options" : "config-options");
         var selected = selectedValues[item.name] || "";
         if (item.name === "model") {
@@ -6133,9 +6796,9 @@
             select.disabled = !!pending;
             function filter() {
               var query = search.value.trim().toLowerCase();
-              var visible = models.filter(function (model) { return model.toLowerCase().includes(query); });
+              var visible = models.filter(function (model) { return (model + " " + shown(item, model)).toLowerCase().includes(query); });
               setUISelectItems(select, visible.map(function (model) {
-                return { value: model, label: model };
+                return { value: model, label: shown(item, model) };
               }));
               select.value = visible.indexOf(selected) < 0 ? "" : selected;
             }
@@ -6144,6 +6807,7 @@
               if (event.detail.reason === "imperative") { return; }
               selected = String(event.detail.value || "");
               selectedValues[item.name] = selected;
+              if (drawEfforts) { drawEfforts(); }
               syncSaveButton();
             });
             filter();
@@ -6154,16 +6818,25 @@
           var choiceGroup = el("ui-radio-group", "config-options");
           choiceGroup.setAttribute("aria-label", item.title);
           choiceGroup.disabled = !!pending;
-          (item.choices || []).forEach(function (value) {
-            var label = el("label", "btn");
-            var radio = el("ui-radio", "");
-            radio.setAttribute("value", value);
-            radio.appendChild(el("ui-radio-indicator", ""));
-            label.appendChild(radio);
-            label.appendChild(document.createTextNode(value));
-            choiceGroup.appendChild(label);
-          });
-          choiceGroup.value = selected || null;
+          var noChoice = el("p", "note", "This model has no effort levels.");
+          var fill = function () {
+            var values = item.name === "effort" ? effortChoices(item) : item.choices || [];
+            choiceGroup.textContent = "";
+            values.forEach(function (value) {
+              var label = el("label", "btn");
+              var radio = el("ui-radio", "");
+              radio.setAttribute("value", value);
+              radio.appendChild(el("ui-radio-indicator", ""));
+              label.appendChild(radio);
+              label.appendChild(document.createTextNode(shown(item, value)));
+              choiceGroup.appendChild(label);
+            });
+            noChoice.hidden = values.length > 0;
+            choiceGroup.value = values.indexOf(selectedValues[item.name]) < 0 ? null : selectedValues[item.name];
+          };
+          if (item.name === "effort") { drawEfforts = fill; }
+          fill();
+          options.appendChild(noChoice);
           choiceGroup.addEventListener("valuechange", function (event) {
             if (event.detail.reason === "imperative") { return; }
             if (pending) { event.preventDefault(); return; }
@@ -6228,16 +6901,21 @@
         if (!pending) { refresh(); }
       });
     }
-    function refresh() {
+    function refresh(quiet) {
       if (refreshing) { return; }
       refreshing = true;
-      if (latest) { draw(latest); }
+      if (latest && !quiet) { draw(latest); }
       api("api/config?id=" + encodeURIComponent(id)).then(function (state) {
         refreshing = false;
-        draw(state);
+        // A sent change that no longer waits has ended; it can be sent again.
+        (state.controls || []).forEach(function (item) { if (!item.next) { delete submittedValues[item.name]; } });
+        // Redrawing takes the focus and the filter text away.
+        if (!quiet || JSON.stringify(state) !== JSON.stringify(latest)) { draw(state); }
         scheduleModelRetry(state);
+        followNext(state);
       }).catch(function (e) {
         refreshing = false;
+        if (quiet && !e.status) { followNext(latest); return; } // no connection: look again
         clearModelRetry();
         content.textContent = "";
         content.appendChild(el("p", "", e.message || "This Config page is no longer current. Open it again from the topic."));
@@ -6253,7 +6931,7 @@
     var initialList = page.querySelector("[data-initial-annotate]");
     var initialData = JSON.parse(initialList.getAttribute("data-initial-annotate"));
     initialList.removeAttribute("data-initial-annotate");
-    setTitle(initialData.title);
+    pageHead("annotate", initialData.title);
     annotatePage({kind: "annotate"}, false, {list: initialList, data: initialData});
     return;
   }
@@ -6261,54 +6939,126 @@
     launch(goView, params.get("t") || "");
     return;
   }
-  api("api/page?id=" + encodeURIComponent(id))
-    .then(function (p) {
-      setTitle(p.title);
-      canOpenExternalHTML = p.can_open_external_html === true;
-      canOpenExternalVideo = p.can_open_external_video === true;
-      canOpenExternalPDF = p.can_open_external_pdf === true;
-      canOpenExternalBookmarks = p.can_open_external_bookmarks === true;
-      canOpenExternalAnswer = p.can_open_external_answer === true;
-      var from = params.get("from");
-      if (p.kind !== "control" && from === "board") {
-        rootBack = backToBoard;
-        var boardBack = el("button", "backlink", "‹ Back to Board");
-        boardBack.type = "button";
-        boardBack.setAttribute("aria-label", "Back to the Board");
-        boardBack.addEventListener("click", backToBoard);
-        title.parentNode.insertBefore(boardBack, title);
-      } else if (p.kind !== "control" && from === "panel") {
-        rootBack = backToPanel;
-        var back = el("button", "backlink", "‹ Panel");
-        back.type = "button";
-        back.setAttribute("aria-label", "Back to the control panel");
-        back.addEventListener("click", backToPanel);
-        title.parentNode.insertBefore(back, title);
-      } else if (fromKb) {
-        rootBack = closeMiniApp;
-        var closeButton = el("button", "backlink", "Close");
-        closeButton.type = "button";
-        closeButton.setAttribute("aria-label", "Close the Mini App");
-        closeButton.addEventListener("click", closeMiniApp);
-        title.parentNode.insertBefore(closeButton, title);
-      }
-      setBack(null);
-      if (p.kind === "screen") { liveScreen(); return; }
-      if (p.kind === "files") { fileBrowser(p.title || "Files", null, p.initial_file); return; }
-      if (p.kind === "changes") { changesView(); return; }
-      if (p.kind === "project") { projectView(p); return; }
-      if (p.kind === "config") { configPage(); return; }
-      if (p.kind === "control") { controlPanel(); return; }
-      if (p.kind === "annotate") { annotatePage(p, false); return; }
-      if (p.kind === "templates") { templatesPage(p); return; }
-      if (p.kind === "bookmarks") { bookmarksView(); return; }
-      page.className = "";
-      page.innerHTML = p.html; // rendered and escaped by rex-tg
-      scrollTables(page);
-      if (p.kind === "answer") { annotatePage(p, true); }
-      renderMermaid(page);
-    })
-    .catch(function (e) {
-      note(e.message || "This page could not be loaded.");
-    });
+  openPage("id=" + encodeURIComponent(id), id, null);
+
+  // openPage shows what this phone kept of the page, if anything, and then what
+  // the Mac answers. noPage gets the answer of a button that opens no page.
+  function openPage(query, name, noPage) {
+    var key = name ? snapPrefix + name : "", kept = key ? snapRead(key) : null, address = location.href;
+    if (kept) {
+      stale = true;
+      use(kept.open);
+      page.inert = true;
+      page.setAttribute("aria-busy", "true");
+    } else if (noPage) { skeletons(3); }
+    ask();
+
+    // Without the kept page, and at the address that was opened: a kept page of
+    // a keyboard button has put its own there.
+    function startOver() {
+      save(key, null);
+      try { history.replaceState(history.state, "", address); } catch (e) { /* the kept page's address */ }
+      location.reload();
+    }
+    // A page in a browser outside Telegram may read only itself.
+    function read() {
+      if (!externalMode) { return api("api/open?" + query, undefined, 12000); }
+      return api("api/page?" + query, undefined, 12000).then(function (p) { return { id: id, page: p }; });
+    }
+
+    function ask() {
+      read().then(function (r) {
+        freshAt = Math.round(performance.now());
+        if (!r.page) {
+          if (kept) { startOver(); return; }
+          noPage(r.launch || {});
+          return;
+        }
+        if (!kept) { use(r); }
+        else if (!refreshKept(r)) { startOver(); return; }
+        if (key) { snapKeep(key, r); }
+      }).catch(function (e) {
+        if (kept && (!e.status || e.status >= 500)) { waiting(true); setTimeout(ask, 5000); return; }
+        if (kept) { startOver(); return; }
+        page.removeAttribute("style");
+        if (noPage) { launchError(e.message || "This page could not be opened."); }
+        else { note(e.message || "This page could not be loaded."); }
+      });
+    }
+    // A page of another session or kind is not an update of the kept one.
+    function refreshKept(r) {
+      var a = kept.open.page, b = r.page;
+      if (r.id !== kept.open.id || a.kind !== b.kind || a.thread !== b.thread || a.conv !== b.conv || !onFresh) { return false; }
+      stale = false;
+      waiting(false);
+      page.inert = false;
+      page.removeAttribute("aria-busy");
+      Object.keys(b).forEach(function (k) { a[k] = b[k]; }); // the view holds this object
+      setLinks(b);
+      if (r.data) { ready[r.path] = r.data; }
+      onFresh();
+      return true;
+    }
+    function waiting(on) {
+      var line = document.getElementById("kept-note");
+      if (!on) { if (line) { line.remove(); } return; }
+      if (line) { return; }
+      line = el("p", "kept-note", "The Mac does not answer. These are the last known data.");
+      line.id = "kept-note";
+      line.setAttribute("role", "status");
+      page.parentNode.insertBefore(line, page);
+    }
+  }
+
+  function setLinks(p) {
+    canOpenExternalHTML = p.can_open_external_html === true;
+    canOpenExternalVideo = p.can_open_external_video === true;
+    canOpenExternalPDF = p.can_open_external_pdf === true;
+    canOpenExternalBookmarks = p.can_open_external_bookmarks === true;
+    canOpenExternalAnswer = p.can_open_external_answer === true;
+  }
+
+  function use(r) {
+    if (r.id !== id) { // from a keyboard button: a reload opens the page itself
+      id = r.id;
+      fromKb = true;
+      try { history.replaceState(history.state, "", appURL({ p: id, from: "kb" })); } catch (e) { /* the address stays */ }
+      params = new URLSearchParams(location.search);
+      page.removeAttribute("style");
+    }
+    page.className = "";
+    page.textContent = "";
+    if (r.data) { ready[r.path] = r.data; }
+    showPage(r.page);
+  }
+
+  function showPage(p) {
+    viewKind = p.kind;
+    pageHead(p.kind, p.title);
+    setLinks(p);
+    var from = params.get("from");
+    if (p.kind !== "control" && from === "board") {
+      rootBack = backToBoard;
+    } else if (p.kind !== "control" && from === "panel") {
+      rootBack = backToPanel;
+    } else if (fromKb && inTelegram) {
+      rootBack = closeMiniApp;
+    }
+    setBack(null);
+    if (p.kind === "screen") { liveScreen(); return; }
+    if (p.kind === "files") { fileBrowser(p.title || "Files", null, p.initial_file); return; }
+    if (p.kind === "changes") { changesView(); return; }
+    if (p.kind === "project") { projectView(p); return; }
+    if (p.kind === "config") { configPage(); return; }
+    if (p.kind === "control") { controlPanel(); return; }
+    if (p.kind === "annotate") { annotatePage(p, false); return; }
+    if (p.kind === "templates") { templatesPage(p); return; }
+    if (p.kind === "bookmarks") { bookmarksView(); return; }
+    page.className = "";
+    page.innerHTML = p.html; // rendered and escaped by rex-tg
+    scrollTables(page);
+    if (p.kind === "answer") { annotatePage(p, true); }
+    renderMermaid(page);
+    shownSoon();
+  }
 })();

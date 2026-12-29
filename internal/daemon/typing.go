@@ -639,25 +639,60 @@ func (d *daemon) startTyping(th store.Thread, in store.Inbound, res prepResult) 
 	}
 	pane, text, piVim, claudeVim, guard, errorRecovery, steered := res.pane, in.Body, res.rt == agents.Pi, res.rt == agents.Claude, res.guard, res.errorRecovery, res.steered
 	renames := isSessionRename(in)
+	switcher, sw := d.switchOf(res.rt, in)
+	var confirmed func() bool
+	if sw != nil {
+		text = switcher.SwitchText(in.Body)
+		if p := d.ctlPending[in.UpdateID]; text == in.Body {
+			confirmed = func() bool {
+				cur := d.controlValues(p.conv)
+				for k, v := range p.all() {
+					if cur[k] != v {
+						return false
+					}
+				}
+				return true
+			}
+			if confirmed() {
+				confirmed = nil // it has the value already: only the screen can tell
+			}
+		}
+	}
 	if renames {
 		d.autoNameRow(in.UpdateID, true)
 	}
 	d.spawn(func() {
 		defer cancel()
-		if renames {
+		if renames || sw != nil {
 			// The user can have begun to type since the command was queued.
 			draft, err := d.composerHasDraft(ctx, pane, res.rt)
 			if err != nil {
 				err = errRetryBefore
 			} else if draft {
 				err = errDraftBefore
+				if sw != nil {
+					err = errDraftSetting
+				}
 			}
 			if err != nil {
 				d.emit(evTyped{thread: th.ID, in: in, steered: steered, err: err})
 				return
 			}
 		}
+		if sw != nil {
+			before, err := d.rx.Capture(ctx, pane.Session, pane.Block)
+			if err != nil {
+				d.emit(evTyped{thread: th.ID, in: in, steered: steered, err: errRetryBefore})
+				return
+			}
+			sw.Before(before)
+		}
 		err := d.typeInto(ctx, th.ID, in.UpdateID, pane, text, delay, submit, piVim, claudeVim, guard, errorRecovery)
+		if err == nil && sw != nil {
+			step := d.followSwitch(ctx, th.ID, in.UpdateID, pane, sw, confirmed)
+			d.emit(evTyped{thread: th.ID, in: in, steered: steered, rt: res.rt, setting: &step})
+			return
+		}
 		d.emit(evTyped{thread: th.ID, in: in, steered: steered, err: err})
 	})
 }
@@ -670,6 +705,7 @@ var (
 	errRetryBefore   = errors.New("the pane could not be checked")
 	errPromptBefore  = errors.New("a prompt is on the screen")
 	errDraftBefore   = errors.New("the agent's input holds unsent text, so its session keeps its name; send /rename again later")
+	errDraftSetting  = errors.New("the agent's input holds unsent text, so the setting was not changed; try again later")
 	errStoppedAfter  = errors.New("the text was pasted but Enter was not pressed")
 	errRevokedBefore = errors.New("the message was revoked before it was typed")
 	errRevokedAfter  = errors.New("the text was pasted but the message was revoked before Enter")
@@ -1029,9 +1065,9 @@ func (d *daemon) onTyped(e evTyped) {
 			d.refuse(th, e.in, errTargetBefore.Error()+"; send it again")
 		}
 		return
-	case errors.Is(e.err, errDraftBefore):
+	case errors.Is(e.err, errDraftBefore), errors.Is(e.err, errDraftSetting):
 		if th, err := d.st.Thread(d.ctx, e.thread); err == nil {
-			d.refuse(th, e.in, errDraftBefore.Error())
+			d.refuse(th, e.in, e.err.Error())
 		}
 		return
 	case errors.Is(e.err, errGoneBefore):
@@ -1071,6 +1107,10 @@ func (d *daemon) onTyped(e evTyped) {
 		return
 	}
 	d.forget(e.in.UpdateID)
+	if e.setting != nil && !d.settingTyped(e.thread, e.in, e.rt, *e.setting) {
+		d.settingFailed(e.in)
+		return
+	}
 	reason := ""
 	if e.steered {
 		reason = store.InboundReasonSteered
@@ -1078,7 +1118,7 @@ func (d *daemon) onTyped(e evTyped) {
 	if err := d.st.SetInboundState(d.ctx, e.in.UpdateID, store.InboundDelivered, reason, now); err != nil {
 		d.log.Warn("typing: state", "err", err)
 	}
-	control := d.controlTyped(e.in.UpdateID, true)
+	control := d.controlTyped(e.in.UpdateID, true) || e.setting != nil
 	if dl != nil && dl.echoKey != "" {
 		// The agent recorded the prompt before the typing call returned.
 		if err := d.st.AckInbound(d.ctx, e.in.UpdateID, dl.echoKey); err != nil {

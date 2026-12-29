@@ -69,6 +69,10 @@ class FixtureServer(ThreadingHTTPServer):
         self.benchmark_replaced = False
         self.automation_history = False
         self.control_reads = 0
+        self.open_wait = 0.0
+        self.open_fail = 0
+        self.open_as = ""
+        self.version = ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -88,7 +92,36 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_json(self, payload, status=200, headers=None):
-        self.send_bytes(json.dumps(payload).encode(), "application/json; charset=utf-8", status, headers)
+        if getattr(self, "part", None) is not None:
+            self.part.append((status, payload))
+            return
+        # rex-tg never lets a browser keep data; a Back navigation would show it.
+        self.send_bytes(json.dumps(payload).encode(), "application/json; charset=utf-8", status, {"Cache-Control": "no-store", **({"X-Rex-App": self.server.version} if self.server.version else {}), **(headers or {})})
+
+    def ask_part(self, path):
+        self.path, self.part = path, []
+        self.do_GET()
+        answer, self.part = self.part[0], None
+        return answer
+
+    def open_page(self, query):
+        """What /api/open of rex-tg does: the page and its first data in one answer."""
+        page_id = query.get("id", [""])[0]
+        if not page_id:
+            status, launch = self.ask_part("/api/launch?" + urlsplit(self.path).query)
+            if status != 200 or "page" not in launch:
+                return (launch, status) if status != 200 else ({"launch": launch}, 200)
+            page_id = self.server.open_as or launch["page"]
+        status, page = self.ask_part("/api/page?id=" + page_id)
+        if status != 200:
+            return page, status
+        first = {"control": "api/control?id=%s", "annotate": "api/annotate?id=%s"}.get(page["kind"])
+        out = {"id": page_id, "page": page}
+        if first:
+            status, data = self.ask_part("/" + first % page_id)
+            if status == 200:
+                out.update(path=first % page_id, data=data)
+        return out, 200
 
     def do_GET(self):
         request = urlsplit(self.path)
@@ -213,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
             telegram_script = b'<script src="https://telegram.org/js/telegram-web-app.js"></script>'
             local = query.get("local") == ["1"]
             mock = b'<script src="/test/telegram.js"></script>' if query.get("mock_tg") == ["1"] else b""
-            body = body.replace(telegram_script, b"" if local else mock)
+            body = body.replace(telegram_script, b"" if local else mock).replace(b"/app.js\"", b"/app.js?v=0000\"")
             script_source = "'self'" if local else "'self' https://telegram.org"
             csp = "default-src 'none'; script-src " + script_source + "; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'"
             self.send_bytes(body, "text/html; charset=utf-8", headers={"Content-Security-Policy": csp, "Cache-Control": "no-store"})
@@ -226,6 +259,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/ui-sdk-0.1.0-beta.24.css":
             self.send_bytes((ROOT / "third_party/ui-sdk-0.1.0-beta.24.css").read_bytes(), "text/css; charset=utf-8", headers={"Cache-Control": "public, max-age=604800, immutable"})
+            return
+        if path == "/test/state/open":
+            self.server.open_wait = float(query.get("wait", ["0"])[0])
+            self.server.open_fail = int(query.get("fail", ["0"])[0])
+            self.server.open_as = query.get("as", [""])[0]
+            self.server.version = query.get("version", [""])[0]
+            self.send_json({"ok": True})
+            return
+        if path == "/api/open":
+            time.sleep(self.server.open_wait)
+            if self.server.open_fail:
+                self.send_json({"error": "Synthetic refusal."}, self.server.open_fail)
+                return
+            self.send_json(*self.open_page(query))
             return
         if path == "/api/page":
             page_id = query.get("id", [""])[0]
@@ -340,11 +387,20 @@ class Handler(BaseHTTPRequestHandler):
                     agent.update({
                         "pane": 7301 + index,
                         "label": "Synthetic pane label that is intentionally long enough to test truncation without hiding the runtime or pane number",
-                        "session": "Synthetic Rex session " + str(index + 1),
+                        "session": "Synthetic Rex session " + str(index // 6 + 1),
                         "tab": "Synthetic Rex tab " + str(index + 1),
+                        "rexId": "session:" + str(index // 6 + 1),
+                        "tabId": "window:" + str(index // 2 + 1),
+                        "tabPos": index % 6 // 2 + 1,
+                        "tabName": "" if index // 2 == 1 else "Synthetic Rex tab " + str(index // 2 + 1),
+                        "block": "rex-block-synthetic-" + str(index + 1).zfill(3),
                     })
+                state["sessions"] = [
+                    {"id": "session:1", "name": "Synthetic Rex session 1"},
+                    {"id": "session:2", "name": "Synthetic Rex session 2", "default": True},
+                ]
                 state["agents"][0]["title"] = "Synthetic API cache plan with a full title that stays available when the agent card expands"
-                state["agents"][10].update({"label": "Synthetic unlinked agent", "tab": "Synthetic unlinked agent", "ready": True})
+                state["agents"][10].update({"label": "Synthetic unlinked agent", "ready": True})
                 state["agents"][10]["conv"] = 511
                 state["topics"] = [
                     {
@@ -417,7 +473,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "The linked session changed."}, 409)
                 return
             known = {"501": "9101", "502": "9102", "503": "9103", "504": "9104", "505": "9105", "506": "9106", "508": "9108", "509": "9109", "510": "9110", "607": "9107"}
-            if query.get("go", [""])[0] == "annotate" and known.get(conv) == thread:
+            if query.get("go", [""])[0] == "annotate" and thread == "9105" and not conv:
+                self.send_json({"page": "fixture-annotate-505"})
+            elif query.get("go", [""])[0] == "annotate" and known.get(conv) == thread:
                 self.send_json({"page": "fixture-annotate-" + conv})
             else:
                 self.send_json({"error": "Synthetic session binding mismatch."}, 400)

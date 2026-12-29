@@ -151,7 +151,8 @@ func (d *daemon) agentPeekButton(cb *telegram.CallbackQuery, mode string, pane, 
 			if binding.Pane != nil {
 				agent.Pane = *binding.Pane
 				view.Pane = binding.Pane.ID
-				view.Rex = rexPaneIdentity(agent)
+				agent = d.arrange(d.ctx, []registry.AgentView{agent})[0]
+				view.Rex = rexPlaceText(agent.Place)
 				_, view.State = stateEmoji(binding.State)
 			} else {
 				view.Rex = "pane unavailable"
@@ -160,7 +161,7 @@ func (d *daemon) agentPeekButton(cb *telegram.CallbackQuery, mode string, pane, 
 				}
 			}
 			view.Name = agentDisplayName(agent)
-			view.Agent = runtimeName(binding.Conversation.Runtime)
+			view.Agent = programName(binding.Conversation.Runtime, agent.Pane)
 		}
 		text, markup := renderAgentPeek(view, messages, err)
 		if refresh {

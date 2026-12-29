@@ -10,25 +10,27 @@ import (
 	"rex-tg/internal/store"
 )
 
-func TestAgentDisplayNameAndRexPaneIdentity(t *testing.T) {
-	conv := &store.Conversation{ID: 4, CWD: "/work/api", Title: "Fix login"}
-	view := registry.AgentView{
-		Pane:    store.Pane{ID: 42, Block: "block-7", Label: "backend-auth"},
-		Runtime: agents.Claude, Conversation: conv,
+func TestAgentDisplayName(t *testing.T) {
+	conv := func(title string) *store.Conversation {
+		return &store.Conversation{ID: 4, CWD: "/work/api", Title: title}
 	}
-	if got := agentDisplayName(view); got != "Fix login" {
-		t.Errorf("unlinked title = %q", got)
+	cases := []struct {
+		name string
+		view registry.AgentView
+		want string
+	}{
+		{"session title", registry.AgentView{Conversation: conv("Fix login"), Title: "terminal title"}, "Fix login"},
+		{"the topic's own name is a detail", registry.AgentView{Conversation: conv("Fix login"), Thread: &store.Thread{Status: store.ThreadLive, Name: "api"}}, "Fix login"},
+		{"a name that the user gave", registry.AgentView{Conversation: conv("Fix login"), UserName: "Billing"}, "Billing"},
+		{"terminal title", registry.AgentView{Conversation: conv(""), Title: "✳ Review the tests"}, "Review the tests"},
+		{"pane name", registry.AgentView{Conversation: conv(""), Pane: store.Pane{Label: "backend-auth"}}, "backend-auth"},
+		{"no title", registry.AgentView{Conversation: conv(""), Pane: store.Pane{Label: "shell"}}, "No title yet"},
+		{"no session", registry.AgentView{}, "No title yet"},
 	}
-	if got := rexPaneIdentity(view); got != "backend-auth · pane #42" {
-		t.Errorf("pane identity = %q", got)
-	}
-	view.Thread = &store.Thread{Status: store.ThreadLive, Name: "Custom topic"}
-	if got := agentDisplayName(view); got != "Custom topic" {
-		t.Errorf("linked title = %q", got)
-	}
-	view.Thread.Name = offlineMark + "Custom topic"
-	if got := agentDisplayName(view); got != "Custom topic" {
-		t.Errorf("offline linked title = %q", got)
+	for _, c := range cases {
+		if got := agentDisplayName(c.view); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

@@ -29,6 +29,8 @@ type fakeRex struct {
 	sessionCalls int
 	blockCalls   int
 	resolveCalls int
+	afterBlocks  func(session string) // runs after a Blocks call answered
+	beforeBlocks func(session string) // runs before a Blocks call reads
 }
 
 func newFakeRex() *fakeRex {
@@ -43,10 +45,17 @@ func (f *fakeRex) Sessions(context.Context) ([]rex.Session, error) {
 }
 
 func (f *fakeRex) Blocks(_ context.Context, s string) ([]rex.Block, error) {
+	if f.beforeBlocks != nil {
+		f.beforeBlocks(s)
+	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.blockCalls++
-	return append([]rex.Block(nil), f.blocks[s]...), nil
+	out, after := append([]rex.Block(nil), f.blocks[s]...), f.afterBlocks
+	f.mu.Unlock()
+	if after != nil {
+		after(s)
+	}
+	return out, nil
 }
 
 func (f *fakeRex) Process(_ context.Context, s, b string) (rex.Process, error) {

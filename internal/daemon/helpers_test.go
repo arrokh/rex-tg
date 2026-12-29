@@ -191,6 +191,11 @@ var testTiming = daemon.Timing{
 	LiveCheck:        30 * time.Millisecond,
 	DeadlineWarn:     400 * time.Millisecond,
 	AlertFollow:      100 * time.Millisecond,
+	NoteCheck:        50 * time.Millisecond,
+	NoteAfter:        500 * time.Millisecond,
+	NoteKeyWait:      400 * time.Millisecond,
+	SwitchWait:       300 * time.Millisecond,
+	SwitchPoll:       10 * time.Millisecond,
 	LongPoll:         time.Second, // the shortest that Telegram takes
 	// The control panel's waits are never reached in the daemon tests.
 	ControlCoreWait: 5 * time.Second,
@@ -398,6 +403,21 @@ func buttonData(m tgtest.Message, sub string) string {
 	return ""
 }
 
+// openData is the first button of an /agents list that opens a topic.
+func openData(m tgtest.Message) string {
+	if m.Markup == nil {
+		return ""
+	}
+	for _, row := range m.Markup.InlineKeyboard {
+		for _, b := range row {
+			if strings.HasPrefix(b.CallbackData, "o:") {
+				return b.CallbackData
+			}
+		}
+	}
+	return ""
+}
+
 // --- Rex helpers ---
 
 type rexCall struct {
@@ -506,6 +526,7 @@ func (e *env) paneID() int64 {
 // --- pi transcript ---
 
 type piLog struct {
+	last time.Time // of the newest line
 	t    *testing.T
 	Path string
 	ID   string
@@ -546,27 +567,38 @@ func (p *piLog) nextID() string {
 	return fmt.Sprintf("%08x", p.n)
 }
 
+// now is the time of the next line, later than the line before: a real agent
+// does not answer in the millisecond of the prompt.
+func (p *piLog) now() string {
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	if !at.After(p.last) {
+		at = p.last.Add(time.Millisecond)
+	}
+	p.last = at
+	return at.Format("2006-01-02T15:04:05.000Z")
+}
+
 func jstr(s string) string { b, _ := json.Marshal(s); return string(b) }
 
 func (p *piLog) User(text string) {
 	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"user","content":[{"type":"text","text":%s}]}}`,
-		p.nextID(), now(), jstr(text)))
+		p.nextID(), p.now(), jstr(text)))
 }
 
 func (p *piLog) Final(text string) {
 	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[{"type":"text","text":%s}],"stopReason":"stop"}}`,
-		p.nextID(), now(), jstr(text)))
+		p.nextID(), p.now(), jstr(text)))
 }
 
 // ToolCall writes an assistant message that calls the bash tool.
 func (p *piLog) ToolCall(callID, cmd string) {
 	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[{"type":"toolCall","id":%q,"name":"bash","arguments":{"command":%s}}],"stopReason":"toolUse"}}`,
-		p.nextID(), now(), callID, jstr(cmd)))
+		p.nextID(), p.now(), callID, jstr(cmd)))
 }
 
 func (p *piLog) ToolResult(callID string) {
 	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"toolResult","toolCallId":%q,"content":[{"type":"text","text":"ok"}],"durationMs":120}}`,
-		p.nextID(), now(), callID))
+		p.nextID(), p.now(), callID))
 }
 
 // hookPi reports a pi session_start for the transcript.
@@ -602,7 +634,7 @@ func (e *env) openTopic() int64 {
 		return err == nil && ok && p.ConversationID != 0
 	})
 	list := e.agentsList()
-	data := buttonData(list, "Open")
+	data := openData(list)
 	if data == "" {
 		e.t.Fatalf("no open button in the agents list: %+v", list.Markup)
 	}
@@ -654,11 +686,11 @@ func (e *env) waitPaneState(state string) {
 // ReadCall writes an assistant message that calls pi's read tool on path.
 func (p *piLog) ReadCall(callID, path string) {
 	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","content":[{"type":"toolCall","id":%q,"name":"read","arguments":{"path":%s}}],"stopReason":"toolUse"}}`,
-		p.nextID(), now(), callID, jstr(path)))
+		p.nextID(), p.now(), callID, jstr(path)))
 }
 
 // ToolResultImage writes a tool result with a text block and an image block.
 func (p *piLog) ToolResultImage(callID, mime string, data []byte) {
 	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"toolResult","toolCallId":%q,"content":[{"type":"text","text":"Read image file"},{"type":"image","mimeType":%q,"data":%q}],"durationMs":20}}`,
-		p.nextID(), now(), callID, mime, base64.StdEncoding.EncodeToString(data)))
+		p.nextID(), p.now(), callID, mime, base64.StdEncoding.EncodeToString(data)))
 }

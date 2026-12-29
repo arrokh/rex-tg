@@ -101,7 +101,6 @@ func TestEffortCommandIsTypedAndChecked(t *testing.T) {
 	// The card of a control with fixed values has buttons, and /info shows
 	// the values that the transcript gave.
 	p.write(fmt.Sprintf(`{"type":"thinking_level_change","id":"t1","timestamp":%q,"thinkingLevel":"medium"}`, now()))
-	// The typed command stored "high" already, so wait for the new value.
 	e.waitFor("the level to be seen", func() bool { return strings.Contains(e.controlsSeen(), `"medium"`) })
 	e.say(thread, "/info")
 	e.waitText(thread, "Thinking level: <code>medium</code>")
@@ -195,7 +194,12 @@ func TestQueuedControlSurvivesARestart(t *testing.T) {
 	// Its 👍 comes once it is typed and its value is kept.
 	e.waitFor("the 👍", func() bool { m, _ := e.message(cmd); return m.Reaction == "👍" })
 	e.say(thread, "/info")
-	e.waitText(thread, "Thinking level: <code>high</code>")
+	e.waitText(thread, "→ <code>high</code> (typed, not confirmed yet)")
+	p.write(fmt.Sprintf(`{"type":"thinking_level_change","id":"t9","timestamp":%q,"thinkingLevel":"high"}`, now()))
+	e.waitFor("the confirmed value", func() bool {
+		v := e.controlsSeen()
+		return strings.Contains(v, `"effort":"high"`) && !strings.Contains(v, "typed:")
+	})
 	keys, _ := e.peek().KeysWithPrefix(context.Background(), "ctl_pending:")
 	if len(keys) != 0 {
 		t.Errorf("pending records left: %v", keys)

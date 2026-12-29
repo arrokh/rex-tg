@@ -176,6 +176,9 @@ func (d *daemon) onChanges(chs []registry.Change) {
 				processStartedDuringRun(c.ProcessStartedAt, d.startedAt) && !linked {
 				d.openTopic(c.PaneID, 0, "new_session", func(string, bool) {})
 			}
+		case registry.PaneMoved:
+			d.log.Info("rex tab moved to another session", "pane", c.PaneID)
+			d.moveKeepOpenProvenance(d.ctx, c)
 		case registry.PaneGone:
 			if c.Block != "" {
 				d.newAgentBlocks.Delete(c.Block)
@@ -277,6 +280,7 @@ func (d *daemon) syncNames() {
 		}
 		d.rename(th.ID)
 	}
+	d.checkTabMarks()
 }
 
 // nameSync has one worker per topic. Requests during an edit collapse
@@ -474,7 +478,7 @@ func (d *daemon) syncTab(th store.Thread, conv store.Conversation) {
 	if k < 0 {
 		return
 	}
-	current := windows[k].Label
+	current, _ := bareTab(windows[k].Label)
 	set, hasSet, _ := d.st.Get(d.ctx, tabSetKey(th.ID))
 	if hasSet && current != set && strings.TrimSpace(current) != "" && th.Status != store.ThreadOffline {
 		// Someone else named the tab (you, or an agent with rex window
@@ -514,7 +518,8 @@ func (d *daemon) syncTab(th store.Thread, conv store.Conversation) {
 		var others []string
 		for _, w := range windows {
 			if w.ID != window {
-				others = append(others, w.Label)
+				name, _ := bareTab(w.Label)
+				others = append(others, name)
 			}
 		}
 		if u, ok, _ := d.st.Get(d.ctx, tabUserKey(th.ID)); ok && strings.TrimSpace(u) != "" {
@@ -529,7 +534,7 @@ func (d *daemon) syncTab(th store.Thread, conv store.Conversation) {
 		}
 		return
 	}
-	if err := d.rx.RenameWindow(d.ctx, p.Session, window, label); err != nil {
+	if err := d.nameTab(p.Session, window, label, th.Status == store.ThreadLive); err != nil {
 		d.log.Warn("rename tab", "window", window, "err", err)
 		return
 	}
@@ -1105,6 +1110,7 @@ func (d *daemon) onTopicCreated(e evTopicCreated) {
 		d.log.Warn("start tailer", "thread", th.ID, "err", err)
 	}
 	d.rename(th.ID) // the tab takes the topic's name
+	d.checkTabMarks()
 }
 
 // introCard is the first message of a topic (design section 8.7).

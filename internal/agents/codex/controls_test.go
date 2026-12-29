@@ -34,7 +34,7 @@ func TestCommand(t *testing.T) {
 		{"effort needs the model", "effort", "high", map[string]string{"effort": "low"}, "", "send a message first, so rex-tg sees the model"},
 		{"model needs the effort", "model", "gpt-other", map[string]string{"model": "gpt-test"}, "", "send a message first"},
 		{"no state", "effort", "high", nil, "", "send a message first"},
-		{"bad level", "effort", "ultra", cur, "", "effort"},
+		{"bad level", "effort", "turbo", cur, "", "effort"},
 		{"bad model", "model", "a b", cur, "", "model"},
 		{"bad model in the transcript", "effort", "low", map[string]string{"model": "x y", "effort": "low"}, "", "model"},
 		{"unknown control", "fast", "on", cur, "", "fast"},
@@ -80,11 +80,11 @@ func TestChoicesFromModelCache(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cache := `{"models":[{"slug":"m-one","visibility":"list"},{"slug":"m-hidden","visibility":"hide"},{"slug":"m-two","visibility":"list"},{"slug":"","visibility":"list"}]}`
+	cache := `{"models":[{"slug":"gpt-6-sol","visibility":"list"},{"slug":"m-hidden","visibility":"hide"},{"slug":"gpt-6-luna","visibility":"list"},{"slug":"gpt-not-in-our-file","visibility":"list"},{"slug":"","visibility":"list"}]}`
 	if err := os.WriteFile(filepath.Join(dir, "models_cache.json"), []byte(cache), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := src.Choices(home, "model"), []string{"m-one", "m-two"}; !reflect.DeepEqual(got, want) {
+	if got, want := src.Choices(home, "model"), []string{"gpt-6-sol", "gpt-6-luna"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("Choices = %v, want %v", got, want)
 	}
 	if got := src.Choices(home, "effort"); got != nil {

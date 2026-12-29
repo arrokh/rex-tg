@@ -12,7 +12,7 @@ import (
 var controls = []agents.Control{
 	// pi knows hundreds of models, so there are no buttons by default.
 	{Name: "model", Title: "Model", Free: true},
-	{Name: "effort", Title: "Thinking level", Choices: []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}},
+	{Name: "effort", Title: "Thinking level", Choices: thinkingLevels},
 }
 
 // Controls lists the settings that /model and /effort change.

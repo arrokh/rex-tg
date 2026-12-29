@@ -51,6 +51,21 @@ type AgentView struct {
 	Resolution   string // hook, scan, guess, unresolved
 	Thread       *store.Thread
 	Subtitle     string // a safe Rex window, terminal, or pane label for display
+
+	// The daemon adds these for its lists.
+	Place    Place
+	Title    string // the title that the agent shows in its terminal, when the session has none
+	UserName string // the name that the user gave with /rename
+}
+
+// Place is where Rex shows a pane. A position counts from 1; 0 is unknown.
+type Place struct {
+	Session    string // the session's name, or ""
+	Window     string // the tab's ID
+	Tab        string // the tab's name, or ""
+	SessionPos int
+	TabPos     int
+	PanePos    int // in the tab
 }
 
 // ChangeKind names what happened.
@@ -67,6 +82,7 @@ const (
 	TopicLive      ChangeKind = "topic_live"
 	StateChanged   ChangeKind = "state_changed" // State "blocked" means a prompt is open
 	PaneGone       ChangeKind = "pane_gone"     // ConversationID is the session that ran there, if any
+	PaneMoved      ChangeKind = "pane_moved"    // the pane's tab moved to another Rex session; its agent runs on
 )
 
 // TailStart tells where the tailer of a session starts. All false means the
@@ -84,6 +100,7 @@ type Change struct {
 	ProcessStartedAt                 time.Time // SessionStarted: process start used to avoid auto-opening old sessions on restart
 	NewConversation                  bool      // SessionStarted: this conversation was first registered now
 	Reason                           string    // TopicOffline: why the session stopped (Reason* constants)
+	FromSession, ToSession           string    // PaneMoved: Rex session IDs
 }
 
 // Why a topic went offline (Change.Reason).
@@ -127,13 +144,15 @@ type paneMem struct {
 }
 
 // Registry is the pane and session registry. It is safe for concurrent use;
-// calls run one at a time.
+// calls run one at a time, but Scan reads Rex without the lock.
 type Registry struct {
 	st  *store.Store
 	rx  RexAPI
 	opt Options
 
+	scanMu          sync.Mutex // one scan at a time; taken before mu
 	mu              sync.Mutex
+	touched         map[string]bool // by block ID, while a scan reads Rex (see touch)
 	panes           map[int64]*paneMem
 	recreateTargets map[int64]RecreateResumeTarget
 }

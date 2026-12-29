@@ -72,8 +72,6 @@ func (f *fakeAnnotations) SaveDraft(_ context.Context, thread, conv int64, text 
 	return "d1", nil
 }
 
-func (f *fakeAnnotations) BotName() string { return "rex_bot" }
-
 const testKey = "k3y-0123456789abcdef"
 
 // newKeyServer serves an answer page, the control panel, and an Annotate
@@ -260,7 +258,7 @@ func TestAnnotate(t *testing.T) {
 	c := caller{t, srv.URL}
 	key := map[string]string{"X-Rex-Key": testKey}
 	code, body := c.do("GET", "/api/annotate?id=an1&before=20", key, "")
-	if code != http.StatusOK || body["bot"] != "rex_bot" || body["more"] != true || fa.before != 20 || fa.conv != 5 {
+	if code != http.StatusOK || body["more"] != true || fa.before != 20 || fa.conv != 5 {
 		t.Fatalf("list: %d %v before=%d conv=%d", code, body, fa.before, fa.conv)
 	}
 	items := body["items"].([]any)
@@ -440,7 +438,7 @@ func TestAnnotateSend(t *testing.T) {
 	signed := map[string]string{"X-Telegram-Init-Data": sign(t, fakeToken, fields(42, time.Now())), "Content-Type": "application/json"}
 	body := `{"act":"0123456789abcdef0123456789abcdef","text":"> THE END\n\nmore"}`
 
-	if code, p := c.do("GET", "/api/page?id=w1", signed, ""); code != http.StatusOK || p["thread"] != float64(7) || p["at"] != "Nov 16 10:20" || p["bot"] != "rex_bot" || p["can_send_notes"] != true {
+	if code, p := c.do("GET", "/api/page?id=w1", signed, ""); code != http.StatusOK || p["thread"] != float64(7) || p["at"] != "Nov 16 10:20" || p["can_send_notes"] != true {
 		t.Fatalf("page: %d %v", code, p)
 	}
 	if code, res := c.do("POST", "/api/annotate/send?id=w1", signed, body); code != http.StatusOK || res["ok"] != true || len(fc.did) != 1 {

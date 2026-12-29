@@ -249,7 +249,7 @@ func TestNewStartsAnAgentAndOpensItsTopic(t *testing.T) {
 		return args != nil
 	})
 	// pi's "[app]" tag repeats the folder's name, so it goes (tidyName).
-	if want := []string{"window", "rename", "-s", "S2", "W2", "Build the login page"}; !reflect.DeepEqual(args, want) {
+	if want := []string{"window", "rename", "-s", "S2", "W2", "Build the login page · rex-tg"}; !reflect.DeepEqual(args, want) {
 		t.Fatalf("rex %q,\nwant %q", args, want)
 	}
 }
@@ -264,7 +264,7 @@ func TestTopicSetupFailureClosesTheUninitializedTopic(t *testing.T) {
 	e.hookPi(p, "startup")
 	e.say(0, "/agents")
 	list := e.waitText(0, "Active agents")
-	open := buttonData(list, "Open")
+	open := openData(list)
 	if open == "" {
 		t.Fatalf("no Open button: %+v", list.Markup)
 	}

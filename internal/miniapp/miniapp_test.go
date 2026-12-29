@@ -240,7 +240,7 @@ func TestSplitChangesViewStartsWithTheFullListAndReadableControls(t *testing.T) 
 	if !strings.Contains(js, `split.handle.hidden = !showingItem;
     }
     syncSplit();
-    function setViewBack(back) {`) {
+    function setViewBack(back, file) {`) {
 		t.Fatal("split views must hide the empty detail pane before the first item opens")
 	}
 	css := string(appHTML)
@@ -254,18 +254,26 @@ func TestSplitChangesViewStartsWithTheFullListAndReadableControls(t *testing.T) 
 	}
 }
 
-func TestKeyboardLaunchHasCloseInsteadOfPanelBack(t *testing.T) {
-	js := string(appJS)
+// Telegram's own button goes back and closes, so the top bar has a back button
+// only in a browser. The page's settings are in one menu.
+func TestTopBarHasOneMenuAndNoCloseButton(t *testing.T) {
+	js, html := string(appJS), string(appHTML)
 	for _, want := range []string{
-		"else if (fromKb) {",
-		"rootBack = closeMiniApp;",
-		`el("button", "backlink", "Close")`,
-		`setAttribute("aria-label", "Close the Mini App")`,
-		"addEventListener(\"click\", closeMiniApp)",
+		"} else if (fromKb && inTelegram) {\n      rootBack = closeMiniApp;",
+		"else { topBack.hidden = !rootBack; }",
+		`menuItem(openIcon, "Open in browser", function () { openExternalFile(shownFile); })`,
 	} {
 		if !strings.Contains(js, want) {
-			t.Errorf("app.js lacks keyboard-launch close behavior %q", want)
+			t.Errorf("app.js lacks %q", want)
 		}
+	}
+	for _, old := range []string{`"backlink", "Close"`, `"‹ Panel"`, `"‹ Back to Board"`} {
+		if strings.Contains(js, old) {
+			t.Errorf("app.js still has the header button %s", old)
+		}
+	}
+	if n := strings.Count(html, "<ui-popover "); n != 1 || !strings.Contains(html, `aria-label="Page options"`) {
+		t.Errorf("app.html has %d header menus, want one named Page options", n)
 	}
 }
 

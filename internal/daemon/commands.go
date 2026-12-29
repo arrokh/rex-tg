@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -42,7 +41,7 @@ const (
 		"/unlink - stop mirroring this session\n" +
 		"/destroy confirm - delete this Telegram topic and its messages; leave the Rex pane open\n" +
 		"/queue - see waiting messages and send the eligible FIFO prefix now\n" +
-		"/last - post the newest answer held from the Mac, once, and show later Mac chats of this session here; /last off stops that\n" +
+		"/last - post the agent's last finished answer, and send new answers here until you type on the Mac\n" +
 		"/recreate - gracefully restart an idle, managed Pi, Claude Code, cux, or Codex session in a new tab, keeping its topic and history\n" +
 		"/bookmark or /b - save the message you are replying to\n" +
 		"/bookmarks - open saved messages\n" +
@@ -117,20 +116,6 @@ func (d *daemon) setPaused(v bool) {
 
 // --- /agents ---
 
-// stateRank orders the agents of /agents: the ones that wait for you first,
-// then working, idle, and the rest.
-func stateRank(state string) int {
-	switch state {
-	case "blocked":
-		return 0
-	case "working":
-		return 1
-	case "idle", "done":
-		return 2
-	}
-	return 3
-}
-
 func stateEmoji(state string) (string, string) {
 	switch state {
 	case "working":
@@ -139,46 +124,36 @@ func stateEmoji(state string) (string, string) {
 		return "🟡", "waiting for you"
 	case "error":
 		return "🔴", "error"
-	case "idle", "done":
+	case "done":
+		return "🔵", "done"
+	case "idle":
 		return "⚪", "idle"
 	}
 	return "⚪", "state unknown"
 }
 
 // renderAgents builds the /agents text and buttons (design section 8.7): the
-// agents that wait for you first, each with its state and how long it has
-// been in it. mac holds the topics whose session is in use on the Mac. Each
-// button reports the tap to the daemon, also for an agent that has a topic:
-// Telegram does not report a topic that the user deleted, so openTopic checks
-// it first and detaches a verified deletion without replacing the topic.
+// agents that wait for you first, then the others as Rex shows them, each with
+// its state and how long it has been in it. views are in Rex's order. mac
+// holds the topics whose session is in use on the Mac. The buttons carry the
+// numbers of the list. Each one reports the tap to the daemon, also for an
+// agent that has a topic: Telegram does not report a topic that the user
+// deleted, so openTopic checks it first and detaches a verified deletion
+// without replacing the topic.
 func (d *daemon) renderAgents(views []registry.AgentView, mac map[int64]bool, now time.Time) (string, *telegram.InlineKeyboardMarkup) {
-	views = slices.Clone(views)
-	slices.SortStableFunc(views, func(a, b registry.AgentView) int {
-		return cmp.Compare(stateRank(a.Pane.State), stateRank(b.Pane.State))
-	})
 	var b strings.Builder
 	if len(views) == 0 {
 		b.WriteString("No agents are running in Rex panes.")
 	} else {
 		fmt.Fprintf(&b, "<b>Active agents (%d)</b>", len(views))
 	}
-	var rows [][]telegram.InlineKeyboardButton
-	more := 0
-	for i, v := range views {
-		if len(rows) >= maxBoardAgents || b.Len() >= maxBoardText {
-			more = len(views) - i // Telegram takes 4096 characters and 100 buttons
-			break
-		}
-		emoji, state := stateEmoji(v.Pane.State)
+	shown := writeAgentList(&b, views, 1, maxBoardAgents, func(v registry.AgentView) string {
+		_, state := stateEmoji(v.Pane.State)
 		if since := agoText(now, v.Pane.StateAt); since != "" && v.Conversation != nil {
 			state += " · " + since
 		}
 		if v.Thread != nil && mac[v.Thread.ID] {
 			state += " · 💻 on the Mac"
-		}
-		var cwd string
-		if v.Conversation != nil {
-			cwd = v.Conversation.CWD
 		}
 		switch {
 		case v.Conversation == nil:
@@ -186,28 +161,23 @@ func (d *daemon) renderAgents(views []registry.AgentView, mac map[int64]bool, no
 		case v.Resolution == store.SourceGuess:
 			state += " (guess)"
 		}
-		name := agentDisplayName(v)
-		fmt.Fprintf(&b, "\n%s <b>%s</b> · %s\n   Rex: %s\n   %s",
-			emoji, esc(noAutoLink(name)), state, esc(noAutoLink(rexPaneIdentity(v))), agentHTML(v.Runtime, cwd))
-		if v.Conversation != nil {
-			thread := int64(0)
-			if v.Thread != nil && v.Thread.Status != store.ThreadClosed {
-				thread = v.Thread.ID
-			}
-			rows = append(rows, []telegram.InlineKeyboardButton{
-				{Text: "👁 Peek", CallbackData: fmt.Sprintf("pk:agents:%d:%d:%d", v.Pane.ID, v.Conversation.ID, thread)},
-				{Text: "Open " + format.Truncate(name, 45), CallbackData: fmt.Sprintf("o:%d", v.Pane.ID)},
-			})
-		} else {
-			rows = append(rows, []telegram.InlineKeyboardButton{{Text: "Open " + format.Truncate(name, 45), CallbackData: fmt.Sprintf("o:%d", v.Pane.ID)}})
+		return state
+	})
+	var buttons []telegram.InlineKeyboardButton
+	for i, v := range shown {
+		icon := "＋" // it gets a new topic
+		if v.Thread != nil && v.Thread.Status != store.ThreadClosed {
+			icon = "↗"
 		}
+		buttons = append(buttons, telegram.InlineKeyboardButton{Text: fmt.Sprintf("%s %d", icon, i+1), CallbackData: fmt.Sprintf("o:%d", v.Pane.ID)})
 	}
-	if more > 0 {
-		fmt.Fprintf(&b, "\n… and %d more (the ones that wait for you come first).", more)
+	if more := len(views) - len(shown); more > 0 {
+		fmt.Fprintf(&b, "\n\n… and %d more (the ones that wait for you come first).", more)
 	}
 	if len(views) > 0 {
-		b.WriteString("\n\n<i>This list updates by itself when agents change. Tap Refresh for current times.</i>")
+		b.WriteString("\n\n<i>↗ opens a topic, ＋ connects the agent in a new one. This list updates by itself when agents change. Tap Refresh for current times.</i>")
 	}
+	rows := slices.Collect(slices.Chunk(buttons, 4))
 	rows = append(rows, []telegram.InlineKeyboardButton{{Text: "↻ Refresh", CallbackData: "ag:r"}})
 	return b.String(), &telegram.InlineKeyboardMarkup{InlineKeyboard: rows}
 }
@@ -215,7 +185,7 @@ func (d *daemon) renderAgents(views []registry.AgentView, mac map[int64]bool, no
 // The list stays within Telegram's limits (4096 characters, 100 buttons): at
 // most maxBoardAgents agents, and no new one after maxBoardText characters.
 const (
-	maxBoardAgents = 20
+	maxBoardAgents = 40
 	maxBoardText   = 3500
 )
 
@@ -246,7 +216,7 @@ func (d *daemon) agentsView(mac map[int64]bool) (string, *telegram.InlineKeyboar
 	if err != nil {
 		return "", nil, "", err
 	}
-	d.labelRexPaneViews(ctx, views)
+	views = d.arrangeNow(ctx, views)
 	text, markup := d.renderAgents(views, mac, d.now())
 	return text, markup, d.boardDigest(views, mac), nil
 }

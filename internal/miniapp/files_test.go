@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func write(t *testing.T, path, text string) {
+func write(t testing.TB, path, text string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -173,12 +173,12 @@ func TestBrowseCanExplicitlyReadOneIgnoredRegularFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v, err := browse(context.Background(), root, "results/summary.md", nil, "results/summary.md")
+	v, err := browse(context.Background(), root, "results/summary.md", nil, "results/summary.md", nil)
 	if err != nil || !strings.Contains(v.HTML, "Explicit result") {
 		t.Fatalf("explicit ignored file: %+v, %v", v, err)
 	}
 	for _, rel := range []string{"results/other.md", "results/link.md", "results", ".env"} {
-		if v, err := browse(context.Background(), root, rel, nil, "results/summary.md"); err != ErrNoFile {
+		if v, err := browse(context.Background(), root, rel, nil, "results/summary.md", nil); err != ErrNoFile {
 			t.Errorf("explicit ignored read %q: %+v, %v; want ErrNoFile", rel, v, err)
 		}
 	}

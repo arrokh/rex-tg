@@ -90,6 +90,4 @@ type Annotations interface {
 	// Telegram (sendData). A draft alone sends nothing; current pages use the
 	// page-bound, Tailscale-authenticated send action.
 	SaveDraft(ctx context.Context, thread, conv int64, text string) (id string, err error)
-	// BotName is the bot's username without "@", for t.me links.
-	BotName() string
 }

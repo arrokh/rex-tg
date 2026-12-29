@@ -42,6 +42,11 @@ type Timing struct {
 	ControlOpenWait  time.Duration // how long the panel's open waits for the topic (30 s)
 	ControlRunWait   time.Duration // how long a panel request waits for a background action (35 s)
 	AutoNameWait     time.Duration // how long /rename without a name waits for the name (90 s)
+	NoteCheck        time.Duration // how often the screen is read for a note of Claude Code (3 s)
+	NoteAfter        time.Duration // how long after the last work it is read (60 s)
+	NoteKeyWait      time.Duration // how long a note may take to accept a digit (3 s)
+	SwitchWait       time.Duration // how long the agent may take to react to a setting change (6 s)
+	SwitchPoll       time.Duration // how often the screen is read during a setting change (80 ms)
 	VoiceModelPoll   time.Duration // how often setup checks a model Hex downloads in the background (2 s)
 	// PromptRecheck is how often the screen of a blocked pane is read to see
 	// whether its prompt was answered, in its first minute (3 s).
@@ -87,6 +92,11 @@ func (t Timing) withDefaults() Timing {
 	def(&t.ControlOpenWait, 30*time.Second)
 	def(&t.ControlRunWait, 35*time.Second)
 	def(&t.AutoNameWait, 90*time.Second)
+	def(&t.NoteCheck, 3*time.Second)
+	def(&t.NoteAfter, time.Minute)
+	def(&t.NoteKeyWait, 3*time.Second)
+	def(&t.SwitchWait, 6*time.Second)
+	def(&t.SwitchPoll, 80*time.Millisecond)
 	def(&t.VoiceModelPoll, 2*time.Second)
 	return t
 }

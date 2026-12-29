@@ -28,7 +28,7 @@ import (
 // (pressRow). pi shows ten rows at most, and the window follows the cursor.
 // With a timeout, the title ends in " (12s)".
 
-// pickPrefix starts the pseudo key of an answer of a pi dialog; the rest is
+// pickPrefix starts the pseudo key of an answer without a number; the rest is
 // the answer's text, which is also its row id (promptRows).
 const pickPrefix = "rex-tg:pick:"
 

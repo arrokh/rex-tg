@@ -239,6 +239,9 @@ func TestBatchFailureReplaysTrackerOnceAndRestoresSnapshot(t *testing.T) {
 		snapshot, found = readSnapshot()
 		return found && len(snapshot.Calls) == 1 && snapshot.Calls[0].ID == "retry-call"
 	})
+	// The counts are recorded right after the commit; a stop in between would
+	// lose them. The progress message comes after both.
+	e.waitText(thread, "go test ./internal/daemon")
 
 	e.stop()
 	e.startWith(opt)
@@ -268,4 +271,32 @@ func TestBatchFailureReplaysTrackerOnceAndRestoresSnapshot(t *testing.T) {
 	if pi.Outcomes["final"] != 1 || pi.ToolCalls["shell"] != 1 || pi.ToolResults["ok"] != 1 || pi.VisibleAnswers != 1 {
 		t.Fatalf("failed-batch replay or saved-cursor restart duplicated activity: %+v", pi)
 	}
+}
+
+// A late "working" can start a turn that never was, and rex-tg can stop before
+// it saved the end of that turn. The pane is saved as idle, so no later change
+// ends the turn: the start must do it, or "Working…" stays in the topic.
+func TestRestartEndsATurnThatTheIdlePaneDoesNotHave(t *testing.T) {
+	e, p, thread := piTopic(t, "pi-phantom-turn")
+	p.User("fix the login page")
+	p.Final("fixed the login page")
+	e.waitText(thread, "fixed the login page")
+	e.waitFor("the idle pane", func() bool {
+		pane, _, err := e.peek().PaneByBlock(context.Background(), "local", rexBlock)
+		return err == nil && pane.State == "idle"
+	})
+	ended := func() bool {
+		v, _, err := e.peek().Get(context.Background(), "turn:1")
+		return err == nil && strings.Contains(v, `"phase":"ended"`)
+	}
+	e.waitFor("the end of the turn", ended)
+	e.stop()
+	sqliteExec(t, e.cfg.DBPath(), fmt.Sprintf(`UPDATE kv SET value='{"phase":"active","start":"%s"}' WHERE key='turn:1'`,
+		time.Now().UTC().Format(time.RFC3339Nano)))
+	e.start()
+	e.waitFor("the restart", func() bool { return len(e.tg.Calls("getMe")) >= 2 })
+	e.waitFor("the end of the turn that never was", ended)
+	p.User("and the reset page?")
+	p.Final("fixed the reset page")
+	e.waitText(thread, "fixed the reset page")
 }

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -139,22 +138,6 @@ func TestRenameSessionQueuesOnlyWithoutADraft(t *testing.T) {
 	}
 	if len(f.d.events) != 0 {
 		t.Error("a refused rename was queued")
-	}
-}
-
-// Another session ends the focus of /last for good.
-func TestMacFollowEndsWithTheSession(t *testing.T) {
-	f := newRenameFixture(t, false, false)
-	if err := f.d.st.Set(f.d.ctx, macFollowKey(f.th.ID), fmt.Sprint(f.conv.ID)); err != nil {
-		t.Fatal(err)
-	}
-	if !f.d.followsMac(f.th) {
-		t.Fatal("the session is not followed")
-	}
-	other := f.th
-	other.CurrentConversationID++
-	if f.d.followsMac(other) || f.d.followsMac(f.th) {
-		t.Error("the focus outlived the session")
 	}
 }
 

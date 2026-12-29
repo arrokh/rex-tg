@@ -141,9 +141,9 @@ func TestRexPaneNamesPreferTabThenTerminalTitleThenPaneLabel(t *testing.T) {
 	if rx.calls[rexPaneKey(session, terminalBlock)] != 1 || rx.calls[rexPaneKey(session, paneBlock)] != 1 {
 		t.Errorf("cached title calls = %+v", rx.calls)
 	}
-	text, _ := d.renderAgents(views, nil, time.Now())
-	if !strings.Contains(text, "<b>Main task</b>") || !strings.Contains(text, "Rex: Fix the login flow · pane #2") {
-		t.Errorf("/agents did not preserve the primary name and pane number: %s", text)
+	text, _ := d.renderAgents(d.arrange(context.Background(), views), nil, time.Now())
+	if !strings.Contains(text, "<b>Main task</b>") || !strings.Contains(text, "Tab 2 · unnamed tab") {
+		t.Errorf("/agents did not show the title and the tab: %s", text)
 	}
 	if strings.Contains(text, terminalBlock) || strings.Contains(text, "⑂") {
 		t.Errorf("/agents exposed an ID or Claude suffix: %s", text)

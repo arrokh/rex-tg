@@ -840,20 +840,43 @@ func TestTelegramMessageEndsTheMacHold(t *testing.T) {
 	}
 }
 
-func TestMacPromptDuringATelegramTurnKeepsItShown(t *testing.T) {
+// The newest prompt decides where a turn is shown, also inside one turn.
+func TestNewestPromptDecides(t *testing.T) {
 	x := newH(t, turn.Config{}, macHold)
 	x.k.Event(prompt("p1", "from the phone"), true, at(0))
 	x.ticks(0, 3)
-	as := x.ev(prompt("p2", "steer from the mac"), 4)
-	if types(as) != "MacNotice" {
+	if as := x.ev(prompt("p2", "steer from the mac"), 4); types(as) != "RemoveProgress,MacNotice" {
 		t.Fatalf("Mac prompt mid-turn: %s", types(as))
 	}
-	as = x.ev(text("a1", agents.Final, "answer for the phone"), 5)
-	if p := find[turn.Post](t, as); p.Markdown != "answer for the phone" {
-		t.Errorf("the Telegram turn's answer was held: %s", types(as))
+	if got := x.ticks(4, 9); len(got) != 0 {
+		t.Errorf("a held turn shows %s", types(got))
 	}
-	if strings.Contains(types(as), "MacNotice") {
-		t.Errorf("Working/Done changed the static Mac notice: %s", types(as))
+	if as := x.k.Event(prompt("p3", "and from the phone again"), true, at(10)); types(as) != "MacBack" {
+		t.Errorf("Telegram prompt mid-turn: %s", types(as))
+	}
+	if got := x.ticks(10, 16); types(got) != "ShowProgress" {
+		t.Errorf("the turn is back in Telegram: %s", types(got))
+	}
+	if p := find[turn.Post](t, x.ev(text("a1", agents.Final, "the answer"), 17)); p.Markdown != "the answer" {
+		t.Errorf("answer = %+v", p)
+	}
+}
+
+// /last counts as a message from Telegram: the turn that still runs is shown.
+func TestLastBringsARunningTurnToTelegram(t *testing.T) {
+	x := newH(t, turn.Config{}, macHold)
+	if as := x.k.ToTelegram(); as != nil {
+		t.Errorf("without a hold: %s", types(as))
+	}
+	x.ev(prompt("p1", "on the mac"), 0)
+	if as := x.k.ToTelegram(); types(as) != "MacBack" {
+		t.Errorf("/last: %s", types(as))
+	}
+	if p := find[turn.Post](t, x.ev(text("a1", agents.Final, "done"), 2)); p.Markdown != "done" {
+		t.Errorf("answer = %+v", p)
+	}
+	if as := x.ev(prompt("p2", "next, on the mac"), 9); types(as) != "MacNotice" {
+		t.Errorf("the next Mac prompt: %s", types(as))
 	}
 }
 

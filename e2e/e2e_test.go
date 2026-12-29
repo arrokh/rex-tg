@@ -380,7 +380,7 @@ func runFlow(t *testing.T, runtime string) {
 				}
 				for _, row := range m.Markup.InlineKeyboard {
 					for _, b := range row {
-						if strings.HasPrefix(b.Text, "Open") && strings.HasPrefix(b.CallbackData, "o:") {
+						if strings.HasPrefix(b.CallbackData, "o:") {
 							openBtn, agentsMsgID = b.CallbackData, m.ID
 							return true
 						}
@@ -473,6 +473,39 @@ func runFlow(t *testing.T, runtime string) {
 			t.Errorf("reactions for %q: got %q, want exactly one 👍", p, strings.Join(got, ""))
 		}
 	}
+
+	// The tab moves to another Rex session. The topic stays linked: no notice,
+	// and the next prompt reaches the same agent.
+	if out, err := rexCmd(sock, "new", "other", "--json", "--shell=none", "--", "/bin/cat").CombinedOutput(); err != nil {
+		t.Fatalf("rex new other: %v\n%s", err, out)
+	}
+	// The tab of the attached agent is marked, also in the user's own session.
+	marked := func(session string) bool {
+		out, err := rexCmd(sock, "window", "ls", "-s", session, "--json").Output()
+		return err == nil && strings.Contains(string(out), ` · rex-tg"`)
+	}
+	eventually(t, 40*time.Second, "the mark on the agent's tab", func() bool { return marked("e2e") })
+	msgsBefore := len(tg.Messages(chatID))
+	if out, err := rexCmd(sock, "window", "move", "-s", "e2e", "1", "--to", "other").CombinedOutput(); err != nil {
+		t.Fatalf("rex window move: %v\n%s", err, out)
+	}
+	time.Sleep(2 * time.Second) // several scans, and time for a wrong notice
+	for _, m := range tg.Messages(chatID)[msgsBefore:] {
+		if m.FromBot {
+			t.Errorf("message after the tab moved: %q", m.Text)
+		}
+	}
+	p4 := "prompt after the move"
+	tg.PushMessage(chatID, threadID, ownerID, p4)
+	eventually(t, 30*time.Second, "ECHO answer after the move", func() bool {
+		return botMessageContaining(tg, chatID, threadID, "ECHO: "+p4) != nil
+	})
+	if !marked("other") {
+		t.Error("the tab lost its mark when it moved")
+	}
+	// Without a topic, the tab gets its own name back.
+	tg.PushMessage(chatID, threadID, ownerID, "/unlink")
+	eventually(t, 20*time.Second, "the mark to go", func() bool { return !marked("other") })
 }
 
 // singleConfirmed reports whether the ordinary message received only the

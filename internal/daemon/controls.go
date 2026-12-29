@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,7 +71,15 @@ func (d *daemon) ctlMerge(conv int64, add map[string]string, onlyMissing bool) {
 			}
 		}
 	}
-	if !agents.MergeSeen(cur, add) {
+	changed := agents.MergeSeen(cur, add)
+	for k := range add {
+		// The agent's own word ends the wait for a typed value.
+		if !onlyMissing && cur[typedKey(k)] != "" {
+			delete(cur, typedKey(k))
+			changed = true
+		}
+	}
+	if !changed {
 		return
 	}
 	b, err := json.Marshal(cur)
@@ -211,6 +220,14 @@ func (d *daemon) topicControl(th store.Thread, orig int64, name string) (store.C
 		d.replyTopic(th, tag, escapef("This agent has no /%s setting.", name))
 		return conv, c, nil, false
 	}
+	// The buttons are the models that this very session can use.
+	if cc, _, ok := d.configControl(conv, name); ok && len(cc.Choices) > 0 && len(cc.Choices) <= maxControlButtons {
+		c.Choices = cc.Choices
+	}
+	if name == "effort" {
+		model := expectedValues(d.currentValues(conv, ctrl))["model"]
+		c.Choices = slices.DeleteFunc(slices.Clone(c.Choices), func(v string) bool { return d.effortProblem(conv.Runtime, model, v) != "" })
+	}
 	return conv, c, ctrl, true
 }
 
@@ -227,7 +244,14 @@ func (d *daemon) applyControl(th store.Thread, conv store.Conversation, c agents
 		d.replyTopic(th, tag, esc(err.Error()))
 		return
 	}
-	text, err := ctrl.Command(c.Name, v, d.currentValues(conv, ctrl))
+	cur := expectedValues(d.currentValues(conv, ctrl))
+	if c.Name == "effort" {
+		if why := d.effortProblem(conv.Runtime, cur["model"], v); why != "" {
+			d.replyTopic(th, tag, "⛔ "+esc(why))
+			return
+		}
+	}
+	text, err := ctrl.Command(c.Name, v, cur)
 	if err != nil {
 		d.replyTopic(th, tag, "⛔ "+esc(err.Error()))
 		return
@@ -241,11 +265,8 @@ func (d *daemon) applyControl(th store.Thread, conv store.Conversation, c agents
 		}
 	}
 	d.replyTopic(th, tag, "⚙️ Sending <code>"+format.Escape(text)+"</code> to the agent.")
-	// Some agents record a setting only at their next turn (Codex). The new
-	// value is kept once the command is typed (onTyped), so a second change
-	// right after does not undo the first. A command that is refused,
-	// cancelled, or expires changes nothing. The transcript corrects the
-	// value when it shows another one.
+	// The value counts once the agent confirms it (settingTyped). A command
+	// that is refused, cancelled, or expires changes nothing.
 	d.emit(evQueueText{threadID: th.ID, orig: orig, tgMsg: tgMsg, text: text, kind: kindControl, action: inbound.ActText,
 		ctl: &ctlSet{conv: conv.ID, name: c.Name, value: v}})
 }
@@ -266,21 +287,21 @@ func (d *daemon) controlTyped(row int64, typed bool) bool {
 	if !ok {
 		return false
 	}
-	delete(d.ctlPending, row)
+	d.dropPending(row)
 	if !typed {
 		d.autoNameRow(row, false)
 	}
+	if typed {
+		d.ctlMerge(p.conv, p.all(), false)
+	}
+	return true
+}
+
+func (d *daemon) dropPending(row int64) {
+	delete(d.ctlPending, row)
 	if err := d.st.Delete(d.ctx, ctlPendingKey(row)); err != nil {
 		d.log.Warn("control: forget the pending command", "err", err)
 	}
-	if typed {
-		values := p.values
-		if len(values) == 0 && p.name != "" {
-			values = map[string]string{p.name: p.value}
-		}
-		d.ctlMerge(p.conv, values, false)
-	}
-	return true
 }
 
 // ctlPendingKey keeps a queued control command in the store, so a stop
@@ -366,7 +387,7 @@ func (d *daemon) controlCard(conv store.Conversation, c agents.Control, ctrl age
 	cur := d.currentValues(conv, ctrl)[c.Name]
 	shown := "not seen yet"
 	if cur != "" {
-		shown = "<code>" + format.Escape(cur) + "</code>"
+		shown = "<code>" + format.Escape(c.Label(cur)) + "</code>"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "<b>%s</b>: %s", format.Escape(c.Title), shown)
@@ -385,7 +406,7 @@ func (d *daemon) controlCard(conv store.Conversation, c agents.Control, ctrl age
 	}
 	per, longest := 3, 0
 	for _, ch := range c.Choices {
-		longest = max(longest, len([]rune(ch)))
+		longest = max(longest, len([]rune(c.Label(ch))))
 	}
 	if longest > 14 {
 		per = 2
@@ -395,9 +416,9 @@ func (d *daemon) controlCard(conv store.Conversation, c agents.Control, ctrl age
 		if i >= maxControlButtons {
 			break
 		}
-		label := ch
+		label := c.Label(ch)
 		if ch == cur {
-			label = "✓ " + ch
+			label = "✓ " + label
 		}
 		btn := telegram.InlineKeyboardButton{Text: label, CallbackData: controlData(c.Name, i, ch)}
 		if i%per == 0 {
@@ -488,9 +509,18 @@ func (d *daemon) controlsLine(conv store.Conversation) string {
 	vals := d.controlValues(conv.ID)
 	var parts []string
 	for _, c := range ctrl.Controls() {
-		if v := vals[c.Name]; v != "" {
-			parts = append(parts, fmt.Sprintf("%s: <code>%s</code>", format.Escape(c.Title), format.Escape(v)))
+		v, typed := vals[c.Name], vals[typedKey(c.Name)]
+		if v == "" && typed == "" {
+			continue
 		}
+		text := format.Escape(c.Title) + ":"
+		if v != "" {
+			text += " <code>" + format.Escape(c.Label(v)) + "</code>"
+		}
+		if typed != "" {
+			text += " → <code>" + format.Escape(c.Label(typed)) + "</code> (typed, not confirmed yet)"
+		}
+		parts = append(parts, text)
 	}
 	return strings.Join(parts, " · ")
 }

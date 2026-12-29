@@ -305,9 +305,8 @@ func (d *daemon) tracker(th store.Thread) *turn.Tracker {
 }
 
 func (d *daemon) settings(th store.Thread) turn.Settings {
-	follow := d.followsMac(th)
 	return turn.Settings{Mode: th.Mode, Verbose: th.Verbose, Reasoning: th.Reasoning,
-		ShowMacPrompts: d.cfg.Display.ShowMacPrompts || follow, MacNotice: d.cfg.Display.MacNotice && !follow}
+		ShowMacPrompts: d.cfg.Display.ShowMacPrompts, MacNotice: d.cfg.Display.MacNotice}
 }
 
 // saveSnapshot stores the tracker's state when it changed.
@@ -571,7 +570,7 @@ func (d *daemon) onBatch(ev evBatch) {
 	now := d.now()
 	base := d.tracker(th)
 	tr := base.Clone()
-	tr.SetSettings(d.settings(th)) // another session ends the focus of /last
+	tr.SetSettings(d.settings(th))
 	// Keep the candidate isolated from every other tracker update until its
 	// cursor, outbox rows, and snapshot commit. Only then publish diagnostics.
 	d.trackers[th.ID] = tr
@@ -671,6 +670,9 @@ func (d *daemon) onBatch(ev evBatch) {
 					}
 				}
 			}
+			if e.Kind == agents.UserPrompt && d.typedInTerminal(th.ID, now) {
+				tr.TerminalPrompt()
+			}
 			actions := tr.Event(e, echo, now)
 			if steered {
 				tr.SteeredPrompt()
@@ -737,6 +739,26 @@ func (d *daemon) restoreSignal(th store.Thread) {
 	d.regq.push(regJob{run: func(ctx context.Context) ([]registry.Change, error) {
 		return d.reg.RestoreSignal(ctx, s.Conv, s.Signal)
 	}})
+}
+
+// endLostTurn ends a restored turn whose pane was saved as settled (startup).
+// The old process stopped before it saved the end, and the registry reports no
+// change for a state that it already has. When the last transcript signal is a
+// newer "working", restoreSignal continues the turn.
+func (d *daemon) endLostTurn(th store.Thread) {
+	tr := d.tracker(th)
+	if !tr.Running() {
+		return
+	}
+	pane, ok, err := d.st.PaneByConversation(d.ctx, th.CurrentConversationID)
+	if err != nil || !ok {
+		return
+	}
+	switch st := turn.State(pane.State); st {
+	case turn.StateIdle, turn.StateDone, turn.StateError:
+		d.perform(th, tr.State(st, d.now()))
+		d.saveSnapshot(th.ID, tr)
+	}
 }
 
 // retryBatch stops the follower and restarts it from the last durable cursor.

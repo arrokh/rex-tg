@@ -60,10 +60,10 @@ func TestRenderAttachablePaginates(t *testing.T) {
 		}
 	}
 	text, markup := renderAttachable(views, 18)
-	if !strings.Contains(text, "20 available") || !strings.Contains(text, "Rex: pane-18 · pane #19") || len(markup.InlineKeyboard) != 3 {
+	if !strings.Contains(text, "20 available") || !strings.Contains(text, "19. ⚪ <b>pane-18</b>") || len(markup.InlineKeyboard) != 2 {
 		t.Fatalf("last page = %q, markup=%+v", text, markup)
 	}
-	if b := markup.InlineKeyboard[2][0]; b.Text != "‹ Previous" || b.CallbackData != "ap:0" {
+	if b := markup.InlineKeyboard[1][0]; b.Text != "‹ Previous" || b.CallbackData != "ap:0" {
 		t.Fatalf("previous-page button = %+v", b)
 	}
 }

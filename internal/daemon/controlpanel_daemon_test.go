@@ -243,7 +243,7 @@ func TestControlPanel(t *testing.T) {
 	if got := e.fake.BlockLabels()[rexBlock]; got != "Billing API" || e.countRex("block", "rename") != 1 {
 		t.Errorf("block label %q after %d renames", got, e.countRex("block", "rename"))
 	}
-	if got := e.tabRenames(); !slices.Equal(got, []string{"Billing API"}) {
+	if got := e.tabRenames(); !slices.Equal(got, []string{"Billing API · rex-tg"}) {
 		t.Errorf("tab renames %q, want one", got)
 	}
 	e.setTab("Billing API")
@@ -375,6 +375,21 @@ func TestControlPanel(t *testing.T) {
 	}
 	if again := do(newAct); again != r {
 		t.Errorf("repeated new: %+v, first %+v", again, r)
+	}
+
+	// It can go to another Rex session, as a new tab.
+	e.fake.On([]string{"window", "new"}, `{"window_id":"W9","block_ids":["B9"]}`, 0)
+	if r = do(miniapp.ControlAction{Op: miniapp.OpNew, Act: act(), Agent: "pi", Path: proj, Session: "gone"}); r.OK || !strings.Contains(r.Message, "session is gone") {
+		t.Errorf("new in a session that is gone: %+v", r)
+	}
+	if args := e.rexCommand("window", "new"); args != nil {
+		t.Errorf("a tab was made for a session that is gone: %q", args)
+	}
+	if r = do(miniapp.ControlAction{Op: miniapp.OpNew, Act: act(), Agent: "pi", Path: proj, Session: rexSess}); !r.OK || r.Block != "B9" {
+		t.Errorf("new in a chosen session: %+v", r)
+	}
+	if args := e.rexCommand("window", "new"); !slices.Contains(args, "--session="+rexSess) {
+		t.Errorf("rex %q: not in the chosen session", args)
 	}
 
 	// Things that are not there fail cleanly.

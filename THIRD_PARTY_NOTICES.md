@@ -16,7 +16,7 @@ Telegram-launched Mini App pages load Telegram's Web App JavaScript SDK from Tel
 
 ## Go dependencies
 
-Exact direct and indirect dependency versions are in [go.mod](go.mod); [go.sum](go.sum) records module checksums. Dependencies include TOML and JSON utilities, fsnotify, goldmark, image/text packages, log rotation, and SQLite with its support libraries. **They are not all covered by rex-tg's MIT license.**
+Exact direct and indirect dependency versions are in [go.mod](go.mod); [go.sum](go.sum) records module checksums. Dependencies include TOML and JSON utilities, a WebSocket library (`github.com/coder/websocket`, ISC), fsnotify, goldmark, image/text packages, log rotation, and SQLite with its support libraries. **They are not all covered by rex-tg's MIT license.**
 
 Go fetches each module's source and license files into its module cache. For a release, inventory the exact dependency graph and retain all copyright, license, and attribution material required by those versions. For example, from a development checkout:
 

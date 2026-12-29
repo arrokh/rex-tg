@@ -139,6 +139,8 @@ func TestControlActionCheck(t *testing.T) {
 		{Op: OpPage, Act: act, Kind: PageFiles},
 		{Op: OpNew, Act: act, Agent: "claude", Path: "relative/app"},
 		{Op: OpNew, Act: act, Path: "/Users/me/app"},
+		{Op: OpNew, Act: act, Agent: "claude", Path: "/Users/me/app", Session: "--all"},
+		{Op: OpNew, Act: act, Agent: "claude", Path: "/Users/me/app", Session: "a b"},
 		{Op: OpUnlink, Act: act},
 		{Op: OpBoardSeen, Act: act, Thread: 2, Conv: 4},
 		{Op: OpBoardSeen, Act: act, Thread: 2, Conv: 4, DoneAt: "not-a-time"},

@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -222,7 +223,7 @@ func TestHookFindsMovedBlockWhenRexSessionIsMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantKinds(t, ch, SessionStopped, SessionStarted)
+	wantKinds(t, ch, PaneMoved, SessionStopped, SessionStarted)
 	if got := e.pane("b1"); got.Session != movedSession || got.ConversationID != e.conv(agents.Pi, "p2").ID {
 		t.Fatalf("pane after moved-block hook = %+v", got)
 	}
@@ -243,7 +244,7 @@ func TestHookFindsMovedBlockWhenRexSessionIsStale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantKinds(t, ch, SessionStopped, SessionStarted)
+	wantKinds(t, ch, PaneMoved, SessionStopped, SessionStarted)
 	if got := e.pane("b1"); got.Session != movedSession || got.ConversationID != e.conv(agents.Pi, "p2").ID {
 		t.Fatalf("pane after stale-session hook = %+v", got)
 	}
@@ -724,6 +725,7 @@ func TestBlockClosedPaneGoneAndTopicOffline(t *testing.T) {
 	e.claudeHook("b1", "SessionStart", "c1", "startup", e.at(1))
 	c1 := e.conv(agents.Claude, "c1")
 	th := e.link(c1)
+	e.rx.removeBlock(sess1, "b1")
 	ch := e.event(rex.BlockClosed, "b1")
 	wantKinds(t, ch, PaneGone, TopicOffline)
 	if ch[0].ConversationID != c1.ID {
@@ -741,6 +743,108 @@ func TestBlockClosedPaneGoneAndTopicOffline(t *testing.T) {
 	}
 	if ch := e.event(rex.BlockClosed, "never-seen"); len(ch) != 0 {
 		t.Errorf("unknown block changed %v", kinds(ch))
+	}
+}
+
+// moveBlock moves a block to another session, as Rex does with a moved tab:
+// the block ID and the process stay the same.
+func moveBlock(f *fakeRex, from, to, block string) {
+	fg := f.procs[block].Foreground
+	f.removeBlock(from, block)
+	f.setBlock(to, block, fg)
+}
+
+func TestTabMovedToAnotherSessionKeepsTopic(t *testing.T) {
+	const sess2 = "session:22222222-2222-2222-2222-222222222222"
+	for _, how := range []string{"event", "scan", "hook", "back again"} {
+		t.Run(how, func(t *testing.T) {
+			e := newEnv(t)
+			e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))
+			e.claudeHook("b1", "SessionStart", "c1", "startup", e.at(1))
+			c1 := e.conv(agents.Claude, "c1")
+			th := e.link(c1)
+			moveBlock(e.rx, sess1, sess2, "b1")
+			var ch []Change
+			want := sess2
+			switch how {
+			case "event":
+				ch = e.event(rex.BlockClosed, "b1")
+			case "scan":
+				ch = mustScan(e)
+			case "hook":
+				ch = e.claudeHook("b1", "UserPromptSubmit", "c1", "", e.at(2))
+			case "back again":
+				moveBlock(e.rx, sess2, sess1, "b1")
+				ch, want = e.event(rex.BlockClosed, "b1"), sess1
+			}
+			moves := 0
+			for _, c := range ch {
+				switch c.Kind {
+				case PaneGone, TopicOffline, SessionStopped, SessionStarted:
+					t.Errorf("unexpected change %s", c.Kind)
+				case PaneMoved:
+					moves++
+					if c.FromSession != sess1 || c.ToSession != sess2 || c.ConversationID != c1.ID {
+						t.Errorf("move = %+v", c)
+					}
+				}
+			}
+			if (moves == 1) != (want == sess2) {
+				t.Errorf("moves = %d", moves)
+			}
+			if p := e.pane("b1"); !p.GoneAt.IsZero() || p.ConversationID != c1.ID || p.Session != want {
+				t.Errorf("pane = %+v", p)
+			}
+			if e.thread(th.ID).Status != store.ThreadLive {
+				t.Error("the topic must stay live")
+			}
+		})
+	}
+}
+
+// A tab can move between the reads of two session lists, so that a scan sees
+// it in neither.
+func TestScanKeepsPaneThatMovedMeanwhile(t *testing.T) {
+	const sess0 = "session:00000000-0000-0000-0000-000000000000"
+	e := newEnv(t)
+	e.rx.setBlock(sess0, "other", rex.ProcInfo{Name: "zsh", PID: 7})
+	e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))
+	e.claudeHook("b1", "SessionStart", "c1", "startup", e.at(1))
+	th := e.link(e.conv(agents.Claude, "c1"))
+	// The lists are read at once: hold the old session's list until the tab
+	// left it for the new session, whose list was already read.
+	moved := make(chan struct{})
+	e.rx.beforeBlocks = func(s string) {
+		if s == sess1 {
+			<-moved
+		}
+	}
+	e.rx.afterBlocks = func(s string) {
+		if s == sess0 {
+			moveBlock(e.rx, sess1, sess0, "b1")
+			close(moved)
+		}
+	}
+	mustScan(e)
+	if p := e.pane("b1"); !p.GoneAt.IsZero() || p.Session != sess0 {
+		t.Errorf("pane = %+v", p)
+	}
+	if e.thread(th.ID).Status != store.ThreadLive {
+		t.Error("the topic must stay live")
+	}
+}
+
+// When Rex cannot say where the block is, nothing is marked gone.
+func TestBlockClosedWithoutAnswerKeepsPane(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))
+	e.claudeHook("b1", "SessionStart", "c1", "startup", e.at(1))
+	e.rx.resolveErr = errors.New("no answer")
+	if _, err := e.reg.RexEvent(context.Background(), rex.Event{Type: rex.BlockClosed, SessionID: sess1, BlockID: "b1"}); err == nil {
+		t.Error("want the error")
+	}
+	if p := e.pane("b1"); !p.GoneAt.IsZero() {
+		t.Errorf("pane = %+v", p)
 	}
 }
 
@@ -990,4 +1094,13 @@ func TestHookResolvesWithMissingTranscript(t *testing.T) {
 		}
 		e.invariants()
 	})
+}
+
+func mustScan(e *env) []Change {
+	e.t.Helper()
+	ch, err := e.reg.Scan(e.ctx)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return ch
 }

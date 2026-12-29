@@ -197,7 +197,7 @@ func (e *stopEnv) openReadyAgent() {
 				}
 				for _, row := range m.Markup.InlineKeyboard {
 					for _, b := range row {
-						if strings.HasPrefix(b.Text, "Open") && strings.HasPrefix(b.CallbackData, "o:") {
+						if strings.HasPrefix(b.CallbackData, "o:") {
 							openBtn, listID = b.CallbackData, m.ID
 							return true
 						}

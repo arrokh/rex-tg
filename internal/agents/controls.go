@@ -16,6 +16,29 @@ type Control struct {
 	Title   string   // shown to the user: "Model", "Thinking effort"
 	Choices []string // values offered as buttons; may be empty (free text only)
 	Free    bool     // a value outside Choices is allowed when it passes CheckValue
+
+	Labels  map[string]string // how a choice is shown, when not as it is
+	Aliases map[string]string // other names of a choice, in lower case
+}
+
+// ModelControl is the model setting of an agent with a model file.
+func ModelControl(ms []Model, aliases map[string]string, free bool) Control {
+	c := Control{Name: "model", Title: "Model", Free: free, Aliases: aliases, Labels: map[string]string{}}
+	for _, m := range ms {
+		c.Choices = append(c.Choices, m.ID)
+		if m.Name != "" {
+			c.Labels[m.ID] = m.Name
+		}
+	}
+	return c
+}
+
+// Label is how a value is shown to the user.
+func (c Control) Label(value string) string {
+	if l := c.Labels[value]; l != "" {
+		return l
+	}
+	return value
 }
 
 // Controller is implemented by adapters whose agent takes typed commands for
@@ -69,8 +92,11 @@ func (c Control) CheckValue(value string) (string, error) {
 	if v == "" {
 		return "", errors.New("no value")
 	}
+	if to := c.Aliases[strings.ToLower(v)]; to != "" {
+		v = to
+	}
 	for _, ch := range c.Choices {
-		if strings.EqualFold(ch, v) {
+		if strings.EqualFold(ch, v) || strings.EqualFold(c.Labels[ch], v) {
 			return ch, nil
 		}
 	}

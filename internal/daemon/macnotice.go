@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -29,9 +30,9 @@ import (
 
 // macAnswerData is the callback data of the "📄 Last answer" button.
 const (
-	macAnswerData       = "ma"
-	noHeldMacAnswerText = "There is no held Mac answer to post."
-	macFollowText       = "Chats typed on the Mac in this session now come here too. /last off stops that."
+	macAnswerData = "ma"
+	macBackText   = "New answers come here until you type on the Mac."
+	lastKeyPrefix = "last:" // the outbox key of a repeated answer: last:<update>:<event key>
 )
 
 var errMacNoticeObsolete = errors.New("obsolete Mac notice update")
@@ -350,110 +351,138 @@ func macMarkup(button bool) *telegram.InlineKeyboardMarkup {
 	}}
 }
 
-func macFollowKey(thread int64) string { return fmt.Sprintf("mac_follow:%d", thread) }
-
-// followsMac reports whether /last moved the focus of this topic's session to
-// Telegram: its Mac turns are then shown, not held. The stored value names the
-// conversation, so the focus ends when the agent starts another session. It is
-// then forgotten, so a return to the old session does not bring it back (core).
-func (d *daemon) followsMac(th store.Thread) bool {
-	v, ok, err := d.st.Get(d.ctx, macFollowKey(th.ID))
-	if err != nil || !ok || th.CurrentConversationID <= 0 {
-		return false
-	}
-	if v == fmt.Sprint(th.CurrentConversationID) {
-		return true
-	}
-	if err := d.forgetMacFollow(th.ID); err != nil {
-		d.log.Warn("mac follow: forget", "err", err)
-	}
-	return false
+// evLastAnswer is the session's last finished answer, read for /last or for
+// the "📄 Last answer" button.
+type evLastAnswer struct {
+	thread int64
+	conv   int64
+	update int64  // /last: its update
+	button string // the button: its callback id
+	answer heldAnswer
+	err    error
 }
 
-func (d *daemon) forgetMacFollow(thread int64) error {
-	return d.st.Delete(d.ctx, macFollowKey(thread))
+var errNoAnswerYet = errors.New("the session has no finished answer")
+
+// readLastAnswer reads the last finished answer of a topic's session from the
+// agent's own transcript, in a worker: the file can be long (core).
+func (d *daemon) readLastAnswer(th store.Thread, ev evLastAnswer) {
+	ev.thread, ev.conv = th.ID, th.CurrentConversationID
+	held, hasHeld := d.heldAnswer(th.ID)
+	d.spawn(func() {
+		c, err := d.st.Conversation(d.ctx, ev.conv)
+		if err == nil {
+			var found []transcriptAnswer
+			found, _, err = d.transcriptAnswers(d.ctx, c, 0, 1)
+			switch {
+			case err != nil:
+			case len(found) == 0:
+				err = errNoAnswerYet
+			default:
+				ev.answer = heldAnswer{Key: found[0].key, Markdown: found[0].text}
+			}
+		}
+		if err != nil && !errors.Is(err, errNoAnswerYet) && hasHeld {
+			ev.answer, err = held, nil // the copy kept for this hold
+		}
+		if ev.err = err; err != nil {
+			d.log.Debug("last answer", "thread", ev.thread, "err", err)
+		}
+		d.emit(ev)
+	})
 }
 
-// lastCommand posts the newest answer held for a Mac turn in this topic, and
-// moves the session's focus to Telegram until /last off or another session
-// (core).
+func lastAnswerProblem(err error) string {
+	if errors.Is(err, errNoAnswerYet) {
+		return "This session has no finished answer yet."
+	}
+	return "Could not read this session's transcript, so there is no answer to post."
+}
+
+// lastCommand posts the last finished answer of the topic's session, also
+// when the topic has it already, and ends the hold (core).
 func (d *daemon) lastCommand(th store.Thread, updateID int64, args string) {
 	reply := func(text string) { d.replyTopic(th, fmt.Sprintf("%d:last", updateID), text) }
-	switch args {
-	case "":
-	case "off":
-		if !d.followsMac(th) {
-			reply("Nothing to stop: /last is not on for this session.")
-			return
-		}
-		if err := d.forgetMacFollow(th.ID); err != nil {
-			d.log.Warn("mac follow: forget", "err", err)
-			reply("Could not save the setting. Try again.")
-			return
-		}
-		d.applySettings(th)
-		reply("Chats typed on the Mac no longer move here.")
-		return
-	default:
-		reply("Usage: /last or /last off")
+	if args != "" {
+		reply("Usage: /last")
 		return
 	}
-
-	text := noHeldMacAnswerText
-	if a, ok := d.heldAnswer(th.ID); ok {
-		text = ""
-		queued, err := d.queueHeldAnswer(th, a)
-		if err != nil {
-			reply("Could not post the held answer now. It is kept. Send /last again.")
-			return
-		}
-		if !queued {
-			text = "That answer is posted already."
-		}
+	if th.CurrentConversationID <= 0 {
+		reply("This topic has no agent session yet.")
+		return
 	}
-	follow := macFollowText
-	switch {
-	case th.CurrentConversationID <= 0:
-		follow = "This topic has no agent session to follow yet."
-	case d.followsMac(th):
-		follow = "Chats typed on the Mac already come here. /last off stops that."
-	default:
-		if err := d.st.Set(d.ctx, macFollowKey(th.ID), fmt.Sprint(th.CurrentConversationID)); err != nil {
-			d.log.Warn("mac follow: save", "err", err)
-			follow = "Could not save the new focus, so chats typed on the Mac stay there. Send /last again."
-			break
-		}
-		// The tracker drops its hold, so a held turn that still runs shows
-		// its answer. The notice then has nothing more to say.
-		d.applySettings(th)
-		d.endMacNotice(th)
-		d.boardDirty()
-	}
-	if text != "" {
-		text += " "
-	}
-	reply(text + follow)
+	d.readLastAnswer(th, evLastAnswer{update: updateID})
 }
 
-// applySettings gives a topic's tracker its display settings now, and keeps
-// the result for a restart (core).
-func (d *daemon) applySettings(th store.Thread) {
+// onLastAnswer goes on with /last or the button once the answer is read (core).
+func (d *daemon) onLastAnswer(ev evLastAnswer) {
+	th, err := d.st.Thread(d.ctx, ev.thread)
+	open := err == nil && th.Status != store.ThreadClosed
+	if ev.button != "" {
+		d.answerCallback(ev.button, d.lastAnswerTapped(th, open, ev), false)
+		return
+	}
+	if !open {
+		return
+	}
+	reply := func(text string) { d.replyTopic(th, fmt.Sprintf("%d:last", ev.update), text) }
+	if th.CurrentConversationID != ev.conv {
+		reply("The agent started another session. Send /last again.")
+		return
+	}
+	text := ""
+	if ev.err != nil {
+		text = lastAnswerProblem(ev.err) + " "
+	} else {
+		if err := d.postLastAnswer(th, ev); err != nil {
+			reply("Could not post the answer now. Send /last again.")
+			return
+		}
+		if p, ok, err := d.st.PaneByConversation(d.ctx, ev.conv); err == nil && ok && p.State == "working" {
+			text = "The agent is still working; this is its last finished answer. "
+		}
+	}
+	// /last is a message from Telegram, so it ends the hold like any other: a
+	// turn that still runs shows its answer. The next prompt on the Mac holds
+	// again.
 	t := d.tracker(th)
-	t.SetSettings(d.settings(th))
+	d.perform(th, t.ToTelegram())
 	d.saveSnapshot(th.ID, t)
+	if d.cfg.Display.MacNotice {
+		text += macBackText
+	}
+	if text = strings.TrimSpace(text); text != "" {
+		reply(text)
+	}
 }
 
-// queueHeldAnswer puts a held answer in the outbox with the same stable key
-// used by the notice button, so /last and a button tap cannot post duplicates.
-// queued is false when the answer was posted before. The error is about the
-// answer itself: a picture or a file button that fails does not hold it back.
-func (d *daemon) queueHeldAnswer(th store.Thread, a heldAnswer) (bool, error) {
+// postLastAnswer puts the answer of a /last in the outbox (core). The first
+// post has the answer's own key, so the turn tracker cannot post it once more
+// when it comes to that line. A repeat has a key of its own command: each
+// /last sends once.
+func (d *daemon) postLastAnswer(th store.Thread, ev evLastAnswer) error {
+	_, posted, err := d.answerRow(d.ctx, th.ID, ev.answer.Key)
+	if err != nil {
+		return err
+	}
+	key := ev.answer.Key
+	if posted {
+		key = fmt.Sprintf("%s%d:%s", lastKeyPrefix, ev.update, key)
+	}
+	_, err = d.queueAnswer(th, key, ev.answer.Markdown)
+	return err
+}
+
+// queueAnswer puts an answer in the outbox. queued is false when the key was
+// posted before. The error is about the answer itself: a picture or a file
+// button that fails does not hold it back.
+func (d *daemon) queueAnswer(th store.Thread, key, markdown string) (bool, error) {
 	queued := false
 	var failed error
-	for _, it := range d.work(th, []turn.Action{turn.Post{Key: "held:" + a.Key, Kind: "answer", Markdown: a.Markdown}}) {
+	for _, it := range d.work(th, []turn.Action{turn.Post{Key: key, Kind: "answer", Markdown: markdown}}) {
 		if _, created, err := d.st.Enqueue(d.ctx, it); err != nil {
 			d.log.Warn("enqueue", "thread", th.ID, "kind", it.Kind, "err", err)
-			if it.Key == "held:"+a.Key {
+			if it.Key == key {
 				failed = err
 			}
 		} else if created {
@@ -466,28 +495,41 @@ func (d *daemon) queueHeldAnswer(th store.Thread, a heldAnswer) (bool, error) {
 	return queued, failed
 }
 
-// macAnswerButton is "📄 Last answer": it posts the newest held answer, like
-// any answer. Its outbox key comes from the answer, so a second tap or /last
-// does not post it again.
+// macAnswerButton is "📄 Last answer": it posts the last finished answer from
+// the same source as /last, but only when the topic does not have it, so a
+// second tap posts nothing.
 func (d *daemon) macAnswerButton(cb *telegram.CallbackQuery) {
 	th, ok := d.threadOfMessage(cb.Message)
-	if !ok {
+	switch {
+	case !ok:
 		d.answerCallback(cb.ID, "This topic is closed.", false)
-		return
+	case !d.hasHeldAnswer(th.ID):
+		d.answerCallback(cb.ID, "This button is no longer in use. Send /last.", false)
+	default:
+		d.readLastAnswer(th, evLastAnswer{button: cb.ID})
 	}
-	a, ok := d.heldAnswer(th.ID)
-	if !ok {
-		d.answerCallback(cb.ID, noHeldMacAnswerText, false)
-		return
+}
+
+// lastAnswerTapped posts the answer for the button and returns what the tap
+// says (core).
+func (d *daemon) lastAnswerTapped(th store.Thread, open bool, ev evLastAnswer) string {
+	switch {
+	case !open:
+		return "This topic is closed."
+	case th.CurrentConversationID != ev.conv:
+		return "The agent started another session."
+	case ev.err != nil:
+		return lastAnswerProblem(ev.err)
 	}
-	queued, err := d.queueHeldAnswer(th, a)
-	if err != nil {
-		d.answerCallback(cb.ID, "Could not post the answer now. Try again.", false)
-		return
+	_, posted, err := d.answerRow(d.ctx, th.ID, ev.answer.Key)
+	if err == nil && !posted {
+		_, err = d.queueAnswer(th, ev.answer.Key, ev.answer.Markdown)
 	}
-	if !queued {
-		d.answerCallback(cb.ID, "That answer is posted already.", false)
-		return
+	switch {
+	case err != nil:
+		return "Could not post the answer now. Try again."
+	case posted:
+		return "That answer is posted already. /last sends it again."
 	}
-	d.answerCallback(cb.ID, "", false)
+	return ""
 }
