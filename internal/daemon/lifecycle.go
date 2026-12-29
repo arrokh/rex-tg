@@ -137,7 +137,7 @@ func (d *daemon) startup(ctx context.Context) error {
 		if th.Status != store.ThreadLive {
 			continue
 		}
-		d.tracker(th)
+		d.endLostTurn(th)
 		d.restoreSignal(th) // before the first scan, which sees what changed since
 		conv, err := d.st.Conversation(ctx, th.CurrentConversationID)
 		if err != nil {

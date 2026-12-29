@@ -742,6 +742,26 @@ func (d *daemon) restoreSignal(th store.Thread) {
 	}})
 }
 
+// endLostTurn ends a restored turn whose pane was saved as settled (startup).
+// The old process stopped before it saved the end, and the registry reports no
+// change for a state that it already has. When the last transcript signal is a
+// newer "working", restoreSignal continues the turn.
+func (d *daemon) endLostTurn(th store.Thread) {
+	tr := d.tracker(th)
+	if !tr.Running() {
+		return
+	}
+	pane, ok, err := d.st.PaneByConversation(d.ctx, th.CurrentConversationID)
+	if err != nil || !ok {
+		return
+	}
+	switch st := turn.State(pane.State); st {
+	case turn.StateIdle, turn.StateDone, turn.StateError:
+		d.perform(th, tr.State(st, d.now()))
+		d.saveSnapshot(th.ID, tr)
+	}
+}
+
 // retryBatch stops the follower and restarts it from the last durable cursor.
 // The staged tracker is discarded by the caller before this runs.
 func (d *daemon) retryBatch(convID int64, err error) {
