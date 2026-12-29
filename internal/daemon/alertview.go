@@ -209,14 +209,22 @@ func cutAtColumn(l string, col int) (head, rest string) {
 // runeWidth is the number of terminal columns a character takes.
 func runeWidth(r rune) int { return termimg.RuneWidth(r) }
 
-// parsePromptView reads a prompt from the bottom lines of a screen. It finds
-// the last list of numbered answers, takes the prompt's lines above it (up to
-// a rule, the agent's output, or maxQuestionLines), and the descriptions,
-// the text field, and the "Next" row below.
+// parsePromptView reads a prompt from the bottom lines of a screen.
 func parsePromptView(lines []string, shortcuts bool) promptView {
 	if d := parsePiDialog(lines); d.ok {
 		return d.view()
 	}
+	if c := parseBareChoices(lines); c.ok {
+		return c.view(lines)
+	}
+	return parseNumberedPrompt(lines, shortcuts)
+}
+
+// parseNumberedPrompt reads a prompt whose answers have numbers. It finds
+// the last list of numbered answers, takes the prompt's lines above it (up to
+// a rule, the agent's output, or maxQuestionLines), and the descriptions,
+// the text field, and the "Next" row below.
+func parseNumberedPrompt(lines []string, shortcuts bool) promptView {
 	var v promptView
 	lines = cutPreview(lines)
 	clean := make([]string, len(lines))
@@ -306,8 +314,8 @@ func parsePromptView(lines []string, shortcuts bool) promptView {
 	for _, l := range clean[start:first] {
 		t := strings.TrimSpace(l)
 		switch {
-		case t == "" || footerLine(t):
-			n++
+		case t == "" || footerLine(t) || strings.Trim(t, "╌┄┈") == "":
+			n++ // a dashed line sets off a tool's input, as a blank line does
 		case strings.Contains(t, "←") && strings.Contains(t, "→") && strings.ContainsAny(t, "☐☒✔"),
 			// One question: its tab alone, as the first line above it (a
 			// checklist line further down is no tab).
@@ -402,6 +410,15 @@ func parsePromptView(lines []string, shortcuts bool) promptView {
 	return v
 }
 
+// numbered puts the answer's number before its text; an answer without a
+// number has only its text.
+func (o viewOption) numbered(sep string) string {
+	if o.num == "" {
+		return o.label
+	}
+	return o.num + sep + o.label
+}
+
 // alertOptions are the buttons of a view: one per answer (a box to tick
 // shows ☐ or ☑), "Next ➡" when answers are ticked, and Esc. A text field
 // gets no button: a reply with text does that (alertNote).
@@ -411,7 +428,7 @@ func (v promptView) alertOptions() []store.AlertOption {
 		if o.input {
 			continue
 		}
-		label := o.num + " " + o.label
+		label := o.numbered(" ")
 		switch o.box {
 		case 1:
 			label = "☐ " + label
@@ -514,7 +531,7 @@ func alertHTML(v promptView, agent, kind string, dl *alertDeadline) string {
 	// few words.
 	described := false
 	for _, o := range v.options {
-		width := utf8.RuneCountInString(o.num + " " + o.label)
+		width := utf8.RuneCountInString(o.numbered(" "))
 		if o.box != 0 {
 			width += 2 // checkbox and space
 		}
@@ -527,7 +544,7 @@ func alertHTML(v promptView, agent, kind string, dl *alertDeadline) string {
 			if o.input {
 				continue
 			}
-			line := o.num + ". " + o.label
+			line := o.numbered(". ")
 			if o.box == 2 {
 				line = "☑ " + line
 			}
@@ -592,6 +609,9 @@ func alertHead(v promptView, agent, kind string) string {
 func promptRows(lines []string) (rows []string, cursor int) {
 	if d := parsePiDialog(lines); d.ok {
 		return d.rows(), d.cursor
+	}
+	if c := parseBareChoices(lines); c.ok {
+		return c.rows(), c.cursor
 	}
 	cursor = -1
 	lines = cutPreview(lines) // a preview box beside the answers is no row

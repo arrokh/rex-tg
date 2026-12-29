@@ -239,6 +239,9 @@ func TestBatchFailureReplaysTrackerOnceAndRestoresSnapshot(t *testing.T) {
 		snapshot, found = readSnapshot()
 		return found && len(snapshot.Calls) == 1 && snapshot.Calls[0].ID == "retry-call"
 	})
+	// The counts are recorded right after the commit; a stop in between would
+	// lose them. The progress message comes after both.
+	e.waitText(thread, "go test ./internal/daemon")
 
 	e.stop()
 	e.startWith(opt)
