@@ -93,7 +93,7 @@ func TestRouteTextButtons(t *testing.T) {
 	if r := inbound.RouteText("🎛 Panel", false, "bot"); r.Kind != inbound.RouteCommand || r.Command != "rt" {
 		t.Errorf("main chat panel: %+v", r)
 	}
-	if r := inbound.RouteText("🖥 Screen", false, "bot"); r.Command != inbound.CmdTopicOnly || r.Args != "screen" {
+	if r := inbound.RouteText("🖥 Terminal", false, "bot"); r.Command != inbound.CmdTopicOnly || r.Args != "screen" {
 		t.Errorf("main chat screen: %+v", r)
 	}
 	for _, name := range []string{"project", "config"} {
@@ -101,7 +101,7 @@ func TestRouteTextButtons(t *testing.T) {
 			t.Errorf("button-only name /%s was treated as a bot command: %+v", name, r)
 		}
 	}
-	if r := inbound.RouteText("🖥 Screen please", true, "bot"); r.Kind != inbound.RouteAgentText {
+	if r := inbound.RouteText("🖥 Terminal please", true, "bot"); r.Kind != inbound.RouteAgentText {
 		t.Errorf("text that starts like a label: %+v", r)
 	}
 	if r := inbound.RouteText("⚙️ Config", true, "bot"); r.Kind != inbound.RouteCommand || r.Command != "config" {

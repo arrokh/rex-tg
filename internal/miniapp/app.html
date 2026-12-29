@@ -172,6 +172,32 @@
   .term-wrap .xterm { padding: 0; }
   .term-wrap .xterm-viewport { overflow: hidden !important; background: transparent !important; }
   pre.screen { margin: 0; padding: 0; background: none; color: #d4d4d4; font-size: 0.8125rem; line-height: 1.2; white-space: pre; }
+  /* the Terminal: the pane fills the space above the keys */
+  body.terminal { position: fixed; left: 0; right: 0; top: 0; padding-bottom: 0; }
+  body.terminal .top { margin-bottom: 0; }
+  .terminal-box { flex: 1; min-height: 0; margin: 0 -16px; padding: 6px 8px; overflow-x: auto; overflow-y: hidden; touch-action: none; overscroll-behavior: contain; }
+  .terminal-box .xterm { height: 100%; }
+  .terminal-box .xterm-viewport { background: transparent !important; scrollbar-width: none; }
+  .terminal-box textarea { font-size: 16px !important; } /* iOS zooms the page for smaller text */
+  .terminal-note {
+    flex: none; margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 16%, var(--bg)); color: var(--fg);
+    font: 14px/1.35 -apple-system, system-ui, sans-serif;
+  }
+  .terminal-note[hidden] { display: none; }
+  .terminal-keys {
+    flex: none; display: flex; gap: 6px; margin: 0 -16px; padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); overflow-x: auto; scrollbar-width: none;
+    border-top: 1px solid color-mix(in srgb, var(--hint) 18%, transparent);
+  }
+  .terminal-keys::-webkit-scrollbar { display: none; }
+  .terminal-keys button {
+    flex: none; min-width: 44px; height: 44px; padding: 0 11px; border: none; border-radius: 10px; background: var(--code); color: var(--fg);
+    font: 600 15px/1 -apple-system, system-ui, sans-serif; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+  }
+  .terminal-keys button svg { display: block; width: 22px; height: 22px; }
+  .terminal-keys button[aria-pressed="true"] { background: var(--btn); color: var(--btn-fg); }
+  .terminal-keys button:active { opacity: 0.55; }
+  .terminal-keys button:disabled { opacity: 0.4; }
+  .terminal-keys button:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
   .jump {
     position: absolute; right: 26px; bottom: 26px; z-index: 2; width: 40px; height: 40px; border-radius: 20px;
     border: none; background: var(--link); color: #fff; font: 600 20px/1 -apple-system, system-ui, sans-serif;

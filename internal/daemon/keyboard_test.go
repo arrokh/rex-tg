@@ -73,7 +73,7 @@ func TestKeyboardWebAppURLs(t *testing.T) {
 		t.Fatalf("rows: %+v", kb.Keyboard)
 	}
 	want := map[string]string{
-		"🎛 Panel": "panel", "🖥 Screen": "screen", "📁 Project": "project", "✍️ Annotate": "annotate", "🔖 Bookmarks": "bookmarks", "🧩 Templates": "templates",
+		"🎛 Panel": "panel", "🖥 Terminal": "screen", "📁 Project": "project", "✍️ Annotate": "annotate", "🔖 Bookmarks": "bookmarks", "🧩 Templates": "templates",
 	}
 	for _, row := range kb.Keyboard {
 		for _, b := range row {

@@ -124,6 +124,12 @@ type Server struct {
 	// so refusals are logged at most once a minute.
 	refusedAt atomic.Int64
 	refused   atomic.Int64 // refusals since that log line
+
+	terminals       Terminals // the Terminal (terminal.go; nil: off)
+	publicHost      string    // the Mini App's public host
+	terminalMu      sync.Mutex
+	terminalTickets map[string]terminalTicket
+	openTerminals   atomic.Int32
 }
 
 // New makes a server. botToken is used only to derive the key that checks
@@ -307,6 +313,7 @@ var (
 // /external/bookmarks (owner-authenticated Bookmarks page),
 // /external/answer?id=… (owner-authenticated Whole answer page),
 // /external/file?id=…&path=… (owner-authenticated HTML, video, or PDF),
+// POST /api/terminal?id=… and /api/terminal/ws (terminal.go),
 // /api/changes?id=…&base=…[&path=…][&new=1], /api/bookmarks?id=…&topic=…&before=…,
 // GET and POST /api/bookmark?id=…&bookmark=…, local browser bootstrap at
 // /api/local/open and /api/local/redeem, /api/local/attach (rex-tg attach), and the control panel's /api/control?id=…,
@@ -396,6 +403,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/dashboard/export", s.dashboardExport)
 	mux.HandleFunc("GET /api/page", s.page)
 	mux.HandleFunc("GET /api/screen", s.liveScreen)
+	mux.HandleFunc("POST /api/terminal", s.terminalTicketFor)
+	mux.HandleFunc("GET /api/terminal/ws", s.terminalSocket)
 	mux.HandleFunc("GET /api/files", s.fileView)
 	mux.HandleFunc("GET /external/bookmarks", s.externalBookmarks)
 	mux.HandleFunc("GET /external/answer", s.externalAnswer)
@@ -452,12 +461,16 @@ var notInTailnetHTML = []byte(`<!doctype html><html lang="en"><head><meta charse
 `)
 
 func (s *Server) headers(w http.ResponseWriter, ctype string) {
+	socket := "" // an older WebKit does not count wss: as 'self'
+	if s.publicHost != "" {
+		socket = " wss://" + s.publicHost
+	}
 	h := w.Header()
 	h.Set("Content-Type", ctype)
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'"+socket+"; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'")
 }
 
 // allowed checks that a request is the owner's: signed by Telegram, or

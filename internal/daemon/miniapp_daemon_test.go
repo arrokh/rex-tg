@@ -460,7 +460,7 @@ func TestScreenOpensTheLiveScreen(t *testing.T) {
 	e.setScreen("$ make test\nsecret sk-ant-" + "api03-abcdefghijklmnopqrstuvwxyz123456\n")
 	e.say(thread, "/screen")
 	var u string
-	e.waitFor("the live screen button", func() bool { u = webAppURL(e, thread, "🖥 Live screen"); return u != "" })
+	e.waitFor("the live screen button", func() bool { u = webAppURL(e, thread, "🖥 Terminal"); return u != "" })
 	id := pageID(u)
 	if code, _ := miniGet(t, e, addr, "/api/screen?id="+id, ownerID+1); code != http.StatusForbidden {
 		t.Errorf("another user: %d", code)

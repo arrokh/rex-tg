@@ -193,7 +193,7 @@ func (d *daemon) tryPair(m *telegram.Message) {
 	d.kb.ownerChat.Store(d.ownerChat)
 	d.log.Info("paired", "owner", m.From.ID)
 	d.sayKeys(m.Chat.ID, m.MessageThreadID, "✅ Paired. Use /agents to list the agents in your Rex panes. /help lists the commands. "+
-		"The buttons under the message box open the panel, the screen, the project, Annotate, Bookmarks, and Templates.")
+		"The buttons under the message box open the panel, the Terminal, the project, Annotate, Bookmarks, and Templates.")
 	d.keyboardShown(ctx)
 	owner := m.Chat.ID
 	d.spawn(func() {

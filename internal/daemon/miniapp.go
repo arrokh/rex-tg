@@ -149,6 +149,7 @@ func (d *daemon) serveMiniApp(ctx context.Context) {
 	owner := func() int64 { return d.kvInt("owner_user_id") }
 	app := miniapp.NewWithSecret(d.miniSecret, owner, func(id string) (miniapp.Page, bool) { return loadPage(d.st, id) }, d.log).
 		WithScreen(d.liveScreen).
+		WithTerminal(d, miniAppHost(d.cfg.MiniApp.URL)).
 		WithFiles(func() bool { return d.cfg.MiniApp.Files }, format.Redact).
 		WithChanges(func() bool { return d.cfg.MiniApp.Changes }, format.Redact, d.lastTurn).
 		WithControl(newControlPanel(d), d.home).

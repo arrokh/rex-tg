@@ -1,0 +1,294 @@
+package miniapp
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// The Terminal is the live pane of a topic's agent: its real output, at the
+// size of the page, with input. The output is not redacted, so it opens only
+// for the owner's own Tailscale login (terminalOK). Every other reader gets
+// the redacted preview (liveScreen).
+//
+// The page asks POST /api/terminal?id=… for a ticket, with its usual headers,
+// because a browser's WebSocket cannot send them. The ticket is the first
+// message on GET /api/terminal/ws; it works once and for a short time, and is
+// never in an address.
+
+// Terminals opens terminals (the daemon).
+type Terminals interface {
+	OpenTerminal(ctx context.Context, p Page, cols, rows int) (Terminal, error)
+}
+
+// Terminal is one open pane. Input and Lock run one at a time.
+type Terminal interface {
+	Events() <-chan TerminalEvent // closed at the end
+	Resize(cols, rows int) error  // takes the pane at this size
+	Release()                     // gives the pane back to the Mac
+	Lock() string                 // why typing is off now; "" when it is on
+	Input(data string) InputResult
+	Close()
+}
+
+// TerminalEvent is one step of the output; see rex.LiveEvent.
+type TerminalEvent struct {
+	Data, Seed []byte
+	Cols, Rows int
+	Exit       bool
+}
+
+// InputResult says what happened to typed data.
+type InputResult int
+
+// Results of Terminal.Input.
+const (
+	InputTyped   InputResult = iota
+	InputRefused             // not typed
+	InputUnknown             // it may have been typed: never sent again
+)
+
+const (
+	terminalTicketTime = 30 * time.Second
+	terminalTick       = time.Second
+	terminalWrite      = 10 * time.Second
+	maxTerminals       = 6
+	maxTerminalInput   = 64 << 10
+)
+
+type terminalTicket struct {
+	page    Page
+	expires time.Time
+	ok      func() bool // whether the one who asked may still use it
+}
+
+// WithTerminal turns on the Terminal. host is the Mini App's public host.
+func (s *Server) WithTerminal(t Terminals, host string) *Server {
+	s.terminals, s.publicHost = t, host
+	return s
+}
+
+// terminalOK tells whether r may open the unredacted Terminal: a local browser
+// session of rex-tg open, or the owner through a Tailscale login that is known
+// to be the owner's.
+func (s *Server) terminalOK(r *http.Request) bool {
+	if hasExternalMode(r) {
+		return false
+	}
+	if s.localSessionOK(r) {
+		return true
+	}
+	login := tailnetLogin(r)
+	if !s.tailnet || s.logins == nil || !fromTailnet(r) || !s.logins.OwnerLoginOK(login) {
+		return false
+	}
+	if s.keyed(r) {
+		return s.logins.KeyLoginOK(r.Header.Get("X-Rex-Key"), login)
+	}
+	user, err := CheckInitData(r.Header.Get("X-Telegram-Init-Data"), s.secret, s.now(), MaxAge)
+	return err == nil && s.owner() != 0 && user == s.owner()
+}
+
+// terminalTicketFor answers POST /api/terminal?id=….
+func (s *Server) terminalTicketFor(w http.ResponseWriter, r *http.Request) {
+	if !s.allowed(w, r) {
+		return
+	}
+	p, ok := s.loadKind(w, r, KindScreen)
+	if !ok {
+		return
+	}
+	if s.terminals == nil || !s.terminalOK(r) {
+		http.Error(w, `{"error":"The Terminal opens only on your own Tailscale account."}`, http.StatusForbidden)
+		return
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		http.Error(w, `{"error":"Try again."}`, http.StatusInternalServerError)
+		return
+	}
+	asked := r.Clone(context.Background())
+	ticket := hex.EncodeToString(b)
+	s.terminalMu.Lock()
+	if s.terminalTickets == nil {
+		s.terminalTickets = map[string]terminalTicket{}
+	}
+	for k, t := range s.terminalTickets {
+		if s.now().After(t.expires) {
+			delete(s.terminalTickets, k)
+		}
+	}
+	s.terminalTickets[ticket] = terminalTicket{page: p, expires: s.now().Add(terminalTicketTime), ok: func() bool { return s.terminalOK(asked) }}
+	s.terminalMu.Unlock()
+	_ = json.NewEncoder(w).Encode(map[string]string{"ticket": ticket})
+}
+
+func (s *Server) redeemTerminal(ticket string) (terminalTicket, bool) {
+	s.terminalMu.Lock()
+	defer s.terminalMu.Unlock()
+	t, ok := s.terminalTickets[ticket]
+	delete(s.terminalTickets, ticket)
+	return t, ok && !s.now().After(t.expires) && t.ok()
+}
+
+// terminalIn is a text message from the page. Typed data comes as binary
+// messages, one answer each.
+type terminalIn struct {
+	Type   string `json:"type"` // "", size, or release
+	Ticket string `json:"ticket"`
+	Cols   int    `json:"cols"`
+	Rows   int    `json:"rows"`
+}
+
+// terminalOut is a text message to the page. The seed and the output are
+// binary messages; a seed message comes before the seed.
+type terminalOut struct {
+	Type   string `json:"type"` // size, seed, exit, lock, input, or error
+	Cols   int    `json:"cols,omitempty"`
+	Rows   int    `json:"rows,omitempty"`
+	Reason string `json:"reason,omitempty"` // lock: "" when typing is on
+	Result string `json:"result,omitempty"` // input: typed, refused, or unknown
+}
+
+func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request) {
+	opt := &websocket.AcceptOptions{}
+	if s.publicHost != "" {
+		opt.OriginPatterns = []string{s.publicHost}
+	}
+	if s.terminals == nil || r.Header.Get("Origin") == "" {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	web, err := websocket.Accept(w, r, opt) // refuses another origin
+	if err != nil {
+		return
+	}
+	defer func() { _ = web.CloseNow() }()
+	web.SetReadLimit(maxTerminalInput)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hctx, stop := context.WithTimeout(ctx, 5*time.Second)
+	kind, b, err := web.Read(hctx)
+	stop()
+	var hello terminalIn
+	if err != nil || kind != websocket.MessageText || json.Unmarshal(b, &hello) != nil {
+		return
+	}
+	ticket, ok := s.redeemTerminal(hello.Ticket)
+	if !ok {
+		_ = web.Close(websocket.StatusPolicyViolation, "ticket")
+		return
+	}
+	if s.openTerminals.Add(1) > maxTerminals {
+		s.openTerminals.Add(-1)
+		_ = web.Close(websocket.StatusTryAgainLater, "too many terminals")
+		return
+	}
+	defer s.openTerminals.Add(-1)
+
+	send := func(kind websocket.MessageType, b []byte) {
+		c, stop := context.WithTimeout(ctx, terminalWrite)
+		defer stop()
+		if web.Write(c, kind, b) != nil { // safe for concurrent use
+			cancel()
+		}
+	}
+	say := func(m terminalOut) {
+		b, _ := json.Marshal(m)
+		send(websocket.MessageText, b)
+	}
+	t, err := s.terminals.OpenTerminal(ctx, ticket.page, hello.Cols, hello.Rows)
+	if err != nil {
+		say(terminalOut{Type: "error", Reason: err.Error()})
+		_ = web.Close(websocket.StatusNormalClosure, "")
+		return
+	}
+	defer t.Close()
+
+	// The page's messages, in their order.
+	type message struct {
+		typed bool
+		data  []byte
+	}
+	in := make(chan message, 64)
+	go func() {
+		defer cancel()
+		for {
+			kind, b, err := web.Read(ctx)
+			if err != nil {
+				return
+			}
+			select {
+			case in <- message{kind == websocket.MessageBinary, b}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		defer cancel()
+		for e := range t.Events() {
+			switch {
+			case e.Seed != nil:
+				say(terminalOut{Type: "seed"})
+				send(websocket.MessageBinary, e.Seed)
+			case e.Data != nil:
+				send(websocket.MessageBinary, e.Data)
+			case e.Exit:
+				say(terminalOut{Type: "exit"})
+			case e.Cols > 0:
+				say(terminalOut{Type: "size", Cols: e.Cols, Rows: e.Rows})
+			}
+		}
+	}()
+	lock := "unknown"
+	checkLock := func() {
+		if l := t.Lock(); l != lock {
+			lock = l
+			say(terminalOut{Type: "lock", Reason: l})
+		}
+	}
+	checkLock()
+	tick := time.NewTicker(terminalTick)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if !ticket.ok() { // /rekey, unpair, or an old signature
+				_ = web.Close(websocket.StatusPolicyViolation, "access ended")
+				return
+			}
+			checkLock()
+		case m := <-in:
+			if m.typed {
+				res := InputRefused
+				if ticket.ok() {
+					res = t.Input(string(m.data))
+				}
+				say(terminalOut{Type: "input", Result: [...]string{"typed", "refused", "unknown"}[res]})
+				if res != InputTyped {
+					checkLock()
+				}
+				continue
+			}
+			var c terminalIn
+			if json.Unmarshal(m.data, &c) != nil {
+				continue
+			}
+			switch c.Type {
+			case "size":
+				_ = t.Resize(c.Cols, c.Rows)
+			case "release":
+				t.Release()
+			}
+		}
+	}
+}

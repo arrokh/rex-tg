@@ -1,0 +1,200 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"rex-tg/internal/miniapp"
+	"rex-tg/internal/registry"
+	"rex-tg/internal/rex"
+	"rex-tg/internal/store"
+)
+
+// The Mini App's Terminal: the live pane of a topic's agent. The user types to
+// the agent only. Before each input rex-tg checks that the topic's own agent
+// is in front of the pane; a shell never gets a key.
+
+const (
+	terminalCall = 8 * time.Second
+	// terminalPromptTime is how long after an Enter in the Terminal a new
+	// prompt in the transcript counts as typed there.
+	terminalPromptTime = 2 * time.Minute
+
+	lockStopped = "The agent stopped. You can read the screen, but you cannot type."
+	lockPaused  = "Typing is paused. Send /unpause in the chat."
+	lockUnknown = "Rex does not answer, so typing is off."
+)
+
+// shownError is an error that the page shows as it is.
+type shownError string
+
+func (e shownError) Error() string { return string(e) }
+
+func miniAppHost(address string) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+// livePane is the part of rex.Live that a terminal uses.
+type livePane interface {
+	Events() <-chan rex.LiveEvent
+	Resize(ctx context.Context, cols, rows int) error
+	Release(ctx context.Context) error
+	Process(ctx context.Context) (rex.Process, error)
+	Write(ctx context.Context, data string) error
+	Close()
+}
+
+type paneTerminal struct {
+	d      *daemon
+	thread int64
+	conv   int64
+	pane   store.Pane
+	live   livePane
+	out    chan miniapp.TerminalEvent
+	end    chan struct{}
+	once   sync.Once
+}
+
+// OpenTerminal opens the pane of a topic's agent (any goroutine).
+func (d *daemon) OpenTerminal(ctx context.Context, p miniapp.Page, cols, rows int) (miniapp.Terminal, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*terminalCall)
+	defer cancel()
+	th, err := d.st.Thread(ctx, p.Thread)
+	if err != nil {
+		return nil, shownError("This topic is gone.")
+	}
+	if th.Status == store.ThreadClosed {
+		return nil, shownError("This topic is closed.")
+	}
+	f, pane, err := d.baseFacts(ctx, th)
+	if err != nil || !f.PaneExists {
+		return nil, shownError("There is no pane for this topic now.")
+	}
+	w, err := d.rx.Whoami(ctx)
+	if err != nil {
+		return nil, shownError("Rex is not reachable.")
+	}
+	live, err := rex.DialLive(ctx, w.Endpoint, pane.Session, pane.Block, cols, rows)
+	if err != nil {
+		d.log.Warn("terminal: open", "thread", th.ID, "err", err)
+		return nil, shownError("Rex did not open the pane.")
+	}
+	d.log.Info("terminal opened", "thread", th.ID)
+	return newPaneTerminal(d, th, pane, live), nil
+}
+
+func newPaneTerminal(d *daemon, th store.Thread, pane store.Pane, live livePane) *paneTerminal {
+	t := &paneTerminal{d: d, thread: th.ID, conv: th.CurrentConversationID, pane: pane, live: live,
+		out: make(chan miniapp.TerminalEvent), end: make(chan struct{})}
+	go func() {
+		defer close(t.out)
+		for e := range live.Events() {
+			select {
+			case t.out <- miniapp.TerminalEvent(e):
+			case <-t.end:
+				return
+			case <-d.ctx.Done():
+				return
+			}
+		}
+	}()
+	return t
+}
+
+func (t *paneTerminal) Events() <-chan miniapp.TerminalEvent { return t.out }
+
+func (t *paneTerminal) Close() {
+	t.once.Do(func() {
+		close(t.end)
+		t.live.Close()
+	})
+}
+
+func (t *paneTerminal) Resize(cols, rows int) error {
+	ctx, cancel := context.WithTimeout(t.d.ctx, terminalCall)
+	defer cancel()
+	return t.live.Resize(ctx, cols, rows)
+}
+
+func (t *paneTerminal) Release() {
+	ctx, cancel := context.WithTimeout(t.d.ctx, terminalCall)
+	defer cancel()
+	_ = t.live.Release(ctx)
+}
+
+func (t *paneTerminal) Lock() string {
+	ctx, cancel := context.WithTimeout(t.d.ctx, terminalCall)
+	defer cancel()
+	return t.lock(ctx)
+}
+
+// lock is why nothing may be typed now, or "". The topic must still have the
+// same session in the same pane, and that agent must be in front.
+func (t *paneTerminal) lock(ctx context.Context) string {
+	if t.d.paused.Load() {
+		return lockPaused
+	}
+	th, err := t.d.st.Thread(ctx, t.thread)
+	if err != nil || th.Status != store.ThreadLive || th.CurrentConversationID != t.conv {
+		return lockStopped
+	}
+	pane, ok, err := t.d.st.PaneByConversation(ctx, t.conv)
+	if err != nil || !ok || !pane.GoneAt.IsZero() || pane.Block != t.pane.Block {
+		return lockStopped
+	}
+	proc, err := t.live.Process(ctx)
+	if err != nil {
+		return lockUnknown
+	}
+	if !registry.AgentInFront(proc, pane.PID, pane.ProcessName) {
+		return lockStopped
+	}
+	return ""
+}
+
+// Input types data once, or not at all. It never types it again.
+func (t *paneTerminal) Input(data string) miniapp.InputResult {
+	// Ctrl+Z would suspend the agent and leave the user at the shell.
+	data = strings.ReplaceAll(data, "\x1a", "")
+	if data == "" {
+		return miniapp.InputRefused
+	}
+	ctx, cancel := context.WithTimeout(t.d.ctx, terminalCall)
+	defer cancel()
+	unlock, err := t.d.beginPaneInput(ctx, t.pane.Session, t.pane.Block)
+	if err != nil {
+		return miniapp.InputRefused
+	}
+	defer unlock()
+	if t.lock(ctx) != "" {
+		return miniapp.InputRefused
+	}
+	if strings.ContainsAny(data, "\r\n") {
+		t.d.terminalEnter.Store(t.thread, t.d.now())
+	}
+	err = t.live.Write(ctx, data)
+	var refused *rex.CallError
+	switch {
+	case err == nil:
+		return miniapp.InputTyped
+	case errors.As(err, &refused):
+		return miniapp.InputRefused
+	default:
+		return miniapp.InputUnknown
+	}
+}
+
+// typedInTerminal tells whether a prompt that rex-tg did not type itself came
+// from the topic's Terminal.
+func (d *daemon) typedInTerminal(thread int64, now time.Time) bool {
+	at, ok := d.terminalEnter.Load(thread)
+	return ok && now.Sub(at.(time.Time)) < terminalPromptTime
+}

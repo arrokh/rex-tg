@@ -671,6 +671,9 @@ func (d *daemon) onBatch(ev evBatch) {
 					}
 				}
 			}
+			if e.Kind == agents.UserPrompt && d.typedInTerminal(th.ID, now) {
+				tr.TerminalPrompt()
+			}
 			actions := tr.Event(e, echo, now)
 			if steered {
 				tr.SteeredPrompt()
