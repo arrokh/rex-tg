@@ -317,6 +317,7 @@ In a linked topic, open the **Config** tab inside **📁 Project** to change the
 - Questions that allow free text get a `✍ Other…` button. Your next message becomes the answer. This is not tested yet (spike S2).
 - Time limits: a Claude Code safety check blocks the request by itself after a while (`automatically block this request in 2:00`). The alert then says `⏳ Answer within 2:00 (by 07:00:57)`, one reminder comes 30 seconds before, and if the time runs out the topic says `⌛ Blocked`.
 - Reply to a permission prompt with text to answer No with a note: rex-tg refuses it with Esc, then types your text as your next message, when the agent waits for it. A reply that starts with yes, ok, ya, iya, lanjut, or gas presses nothing: tap Yes for that. It works like Claude Code's "Tab to amend" for No, and Codex's "No, and tell Codex what to do differently". For Yes with a note, tap Yes and send the note as a message.
+- Claude Code shows some confirmations without numbers, such as the one before a tool deletes something. A tap on `Yes` or `No` moves the cursor to that answer, reads the screen again, and presses Enter only when the cursor is on it and the prompt is still the same. Otherwise rex-tg does not press Enter and tells you.
 - Codex prints the key of each answer, such as `(y)` or `(esc)`; its buttons press that key.
 - Alerts read like the prompt: who asks, what it wants to do (the command in monospace), warnings, and the question in bold; the answers are the buttons. Once answered, an alert shrinks to one line with the question and your answer, so old prompts do not fill the topic.
 - A Claude question offers `Chat about this`: tap it to talk the question over instead of answering. On a question with previews, the button is `💬 Chat about this`; rex-tg moves the cursor there and presses Enter.
@@ -327,6 +328,7 @@ In a linked topic, open the **Config** tab inside **📁 Project** to change the
 | Agent | Buttons | Reply with text |
 | --- | --- | --- |
 | Claude Code | `1 Yes`, `2 Yes, and don't ask again …`, `3 No`, `Esc` | No (Esc) + your note |
+| Claude Code confirmation without numbers (`No`, `Yes`) | `No`, `Yes`, `Esc` | No (Esc) + your note |
 | Claude Code question | one per answer (☐ to tick, `Next ➡`), `Esc` | your own answer ("Type something") |
 | Codex | `Yes, proceed` (y), `don't ask again` (p), `No …` (Esc) | No (Esc) + your note |
 | pi extension dialog (a select, or a confirm) | one per answer, `Esc` | — (tap an answer) |

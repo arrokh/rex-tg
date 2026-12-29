@@ -516,6 +516,7 @@ When the prompt ends, by a button or on the Mac, rex-tg removes the buttons from
 | Agent | Prompt | What rex-tg offers |
 | --- | --- | --- |
 | Claude Code | Permission: `1. Yes`, `2. Yes, and don't ask again …`, `3. No` | A button per answer (the digit, which Claude Code takes without Enter), `Esc`; a reply refuses (Esc) and sends your note |
+| Claude Code | Confirmation without numbers: `❯ No`, `Yes`, then `tab to amend · esc to cancel` | `No`, `Yes`, `Esc`. No digit reaches these answers: a tap moves the cursor row by row, with the screen read after each key, and presses Enter only on the chosen row of the same prompt. The layout is read strictly: the hints are the last line, each answer starts with Yes or No, one has the cursor, and the question is right above. Anything else gets no buttons |
 | Claude Code | Safety check: `1. Yes`, `2. No`, with a time limit | The same, plus the time limit, a reminder 30 s before, and `⌛ Blocked` |
 | Claude Code | Plan: `Yes, …` answers, `No, keep planning` | A button per answer; `/deny` and a reply press Esc, never "No, refine with Ultraplan" |
 | Claude Code | Question (AskUserQuestion; reported as a permission, told apart by its layout) | A button per answer (the digit); a reply is your own answer, typed into "Type something" |
