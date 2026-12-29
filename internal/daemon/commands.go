@@ -41,7 +41,7 @@ const (
 		"/unlink - stop mirroring this session\n" +
 		"/destroy confirm - delete this Telegram topic and its messages; leave the Rex pane open\n" +
 		"/queue - see waiting messages and send the eligible FIFO prefix now\n" +
-		"/last - post the agent's last finished answer, and show later Mac chats of this session here; /last off stops that\n" +
+		"/last - post the agent's last finished answer, and send new answers here until you type on the Mac\n" +
 		"/recreate - gracefully restart an idle, managed Pi, Claude Code, cux, or Codex session in a new tab, keeping its topic and history\n" +
 		"/bookmark or /b - save the message you are replying to\n" +
 		"/bookmarks - open saved messages\n" +

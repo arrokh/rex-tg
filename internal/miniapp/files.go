@@ -108,12 +108,14 @@ func relSlash(base, p string) string {
 // Browse shows rel inside root: a folder's entries or a file's content.
 // redact cleans a text file's content before it is shown (nil: as it is).
 func Browse(ctx context.Context, root, rel string, redact func(string) string) (View, error) {
-	return browse(ctx, root, rel, redact, "")
+	return browse(ctx, root, rel, redact, "", nil)
 }
 
 // browse may include one explicitly offered ignored file. The caller binds
 // this exception to the exact regular file saved on the page.
-func browse(ctx context.Context, root, rel string, redact func(string) string, offeredFile string) (View, error) {
+// cache keeps the views of text files between calls (nil: none); all of its
+// calls must have the same redact.
+func browse(ctx context.Context, root, rel string, redact func(string) string, offeredFile string, cache *viewCache) (View, error) {
 	rel = cleanFilePath(rel)
 	offeredFile = cleanFilePath(offeredFile)
 	base, err := filepath.EvalSymlinks(root)
@@ -157,7 +159,7 @@ func browse(ctx context.Context, root, rel string, redact func(string) string, o
 	if fi.IsDir() {
 		return listDir(ctx, base, rel, realRel, real, repo)
 	}
-	return showFile(real, rel, redact)
+	return showFile(real, rel, redact, cache)
 }
 
 // cleanFilePath keeps a browser path relative to its page root.
@@ -385,7 +387,7 @@ func openRegularNoSymlink(root, rel string) (*os.File, os.FileInfo, error) {
 // showFile shows the file real. It opens the file without following a
 // link and without waiting (a FIFO put there since the checks does not
 // block), and shows it only when what it opened is a regular file.
-func showFile(real, rel string, redact func(string) string) (View, error) {
+func showFile(real, rel string, redact func(string) string, cache *viewCache) (View, error) {
 	v := View{Path: rel}
 	f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -413,6 +415,16 @@ func showFile(real, rel string, redact func(string) string) (View, error) {
 		}
 		v.HTML = `<img class="image" alt="" src="data:` + mime + ";base64," + base64.StdEncoding.EncodeToString(data) + `">`
 		return v, nil
+	}
+	// Only a text's view is cached, and only a redacted one.
+	var key viewKey
+	keep := false
+	if cache != nil && redact != nil {
+		if key, keep = newViewKey(real, rel, fi); keep {
+			if got, ok := cache.get(key); ok {
+				return got, nil
+			}
+		}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxTextBytes))
 	if err != nil {
@@ -443,6 +455,14 @@ func showFile(real, rel string, redact func(string) string) (View, error) {
 		v.externalHTML = text
 	default:
 		v.HTML = `<pre class="code">` + html.EscapeString(text) + `</pre>`
+	}
+	if keep {
+		// Not when the file changed while it was read.
+		if after, err := f.Stat(); err == nil {
+			if k, ok := newViewKey(real, rel, after); ok && k == key {
+				cache.put(key, v)
+			}
+		}
 	}
 	return v, nil
 }
@@ -517,14 +537,18 @@ func (c *capped) Write(p []byte) (int, error) {
 // gitOut runs git in dir and keeps the first max bytes of its output; over
 // tells that there was more (then err is nil).
 func gitOut(ctx context.Context, dir string, limit time.Duration, max int, stdin string, args ...string) (out []byte, over bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
+	// The wait for a slot has a limit of its own: the calls of one request can
+	// wait for each other.
+	wait, stop := context.WithTimeout(ctx, 2*limit)
+	defer stop()
 	select { // a few at a time, however many requests come
 	case gitSlots <- struct{}{}:
 		defer func() { <-gitSlots }()
-	case <-ctx.Done():
-		return nil, false, ctx.Err()
+	case <-wait.Done():
+		return nil, false, wait.Err()
 	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 	if stdin != "" {

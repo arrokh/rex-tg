@@ -31,7 +31,7 @@ func (s *Server) SetDashboard(read func(context.Context, string, string) (metric
 
 func (s *Server) dashboardShell(w http.ResponseWriter, r *http.Request) {
 	s.headers(w, "text/html; charset=utf-8")
-	shell := dashboardHTML
+	var shell []byte
 	localValues, localMarked := r.URL.Query()["local"]
 	if localMarked {
 		if len(localValues) != 1 || localValues[0] != "1" || !s.localShellRequest(r) {
@@ -45,6 +45,9 @@ func (s *Server) dashboardShell(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		shell = localDashboardShell(w)
+	} else {
+		writeUnlessKnown(w, r, dashboardPage, version(dashboardPage), "no-cache")
+		return
 	}
 	_, _ = w.Write(shell)
 }
@@ -53,7 +56,7 @@ func localDashboardShell(w http.ResponseWriter) []byte {
 	w.Header().Set("X-Frame-Options", "DENY")
 	policy := strings.Replace(w.Header().Get("Content-Security-Policy"), " https://telegram.org", "", 1)
 	w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
-	return bytes.Replace(dashboardHTML, []byte(telegramWebAppScript), nil, 1)
+	return bytes.Replace(dashboardPage, []byte(telegramWebAppScript), nil, 1)
 }
 
 func (s *Server) dashboardSummary(w http.ResponseWriter, r *http.Request) {

@@ -90,6 +90,7 @@ func (r *Registry) TranscriptSignal(ctx context.Context, convID int64, sig Signa
 	if err != nil || !ok {
 		return nil, err
 	}
+	r.touch(pane.Block)
 	return r.transcriptSignal(ctx, pane, r.memFor(ctx, pane), sig)
 }
 
@@ -105,6 +106,7 @@ func (r *Registry) RestoreSignal(ctx context.Context, convID int64, sig Signal) 
 	if err != nil || !ok {
 		return nil, err
 	}
+	r.touch(pane.Block)
 	mem := r.memFor(ctx, pane)
 	// The database keeps milliseconds.
 	if !sig.At.Truncate(time.Millisecond).After(mem.stateAt) {
@@ -149,6 +151,10 @@ const (
 )
 
 func (r *Registry) Ready(ctx context.Context, paneID int64, now time.Time) (bool, string, error) {
+	// Not from before a running scan: the scan may be reading that a prompt is
+	// open now, and a message typed on the old state would answer it.
+	r.scanMu.Lock()
+	defer r.scanMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	pane, err := r.st.Pane(ctx, paneID)
@@ -184,6 +190,14 @@ func (r *Registry) MarkTyped(ctx context.Context, paneID int64, now time.Time) e
 	defer r.mu.Unlock()
 	if err := r.st.SetPaneBusyUntil(ctx, paneID, now.Add(r.opt.BusyAfterTyping)); err != nil {
 		return fmt.Errorf("registry: mark typed: %w", err)
+	}
+	// A status that a scan read before the typing must not end the busy window.
+	if r.touched != nil {
+		pane, err := r.st.Pane(ctx, paneID)
+		if err != nil {
+			return fmt.Errorf("registry: mark typed: %w", err)
+		}
+		r.touch(pane.Block)
 	}
 	return nil
 }

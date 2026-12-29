@@ -305,9 +305,8 @@ func (d *daemon) tracker(th store.Thread) *turn.Tracker {
 }
 
 func (d *daemon) settings(th store.Thread) turn.Settings {
-	follow := d.followsMac(th)
 	return turn.Settings{Mode: th.Mode, Verbose: th.Verbose, Reasoning: th.Reasoning,
-		ShowMacPrompts: d.cfg.Display.ShowMacPrompts || follow, MacNotice: d.cfg.Display.MacNotice && !follow}
+		ShowMacPrompts: d.cfg.Display.ShowMacPrompts, MacNotice: d.cfg.Display.MacNotice}
 }
 
 // saveSnapshot stores the tracker's state when it changed.
@@ -571,7 +570,7 @@ func (d *daemon) onBatch(ev evBatch) {
 	now := d.now()
 	base := d.tracker(th)
 	tr := base.Clone()
-	tr.SetSettings(d.settings(th)) // another session ends the focus of /last
+	tr.SetSettings(d.settings(th))
 	// Keep the candidate isolated from every other tracker update until its
 	// cursor, outbox rows, and snapshot commit. Only then publish diagnostics.
 	d.trackers[th.ID] = tr

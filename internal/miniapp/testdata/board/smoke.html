@@ -370,6 +370,7 @@
     var answerBlock = annotateDoc.querySelector(".ans [data-bk]");
     report(!!answerBlock, "synthetic Annotate answer exposes a note target");
     answerBlock.click();
+    var focusInTap = annotateDoc.activeElement; // no wait: iOS counts only the tap itself
     await waitFor(function () { return annotateDoc.querySelector(".nhead"); }, "the Add a note drawer");
     await checkSheet(annotateDoc, ".drawer-sheet", "Add a note drawer");
     var noteInput = annotateDoc.querySelector(".drawer-sheet .atxt");
@@ -379,6 +380,7 @@
       Array.prototype.every.call(annotateDoc.querySelectorAll(".drawer-sheet .nhead button"), function (b) { return b.offsetWidth >= 44 && b.offsetHeight >= 44; }),
       "a new note has large Cancel and Save icons above the text, and Save waits for text");
     var noteField = annotateDoc.querySelector(".drawer-sheet textarea");
+    report(focusInTap === noteField && annotateDoc.activeElement === noteField, "a tap puts the focus in the note at once, so iOS shows its keyboard");
     var pressEnter = function (init) {
       return !annotateDoc.querySelector(".drawer-sheet textarea").dispatchEvent(new (annotateDoc.defaultView.KeyboardEvent)("keydown", Object.assign({ key: "Enter", bubbles: true, cancelable: true }, init)));
     };
@@ -972,6 +974,44 @@
     var folderList = doc.querySelector(".rlist[role=list]");
     report(newAgentErrors.length === 0 && folderList.firstElementChild.getAttribute("role") === "listitem",
       "New agent handles an empty folder list without errors");
+
+    // The last known page: at once, not usable, and then the Mac's answer.
+    var openAnnotate = async function (state) {
+      await fetch("/test/state/open?" + state);
+      frame.src = "/app?p=fixture-annotate-505&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key") + "&n=" + state;
+    };
+    var lastPage = function () { var d = appDocument(), p = d && d.getElementById("page"); return currentQuery().get("n") && p ? p : null; };
+    var lastPage0 = function () { var d = appDocument(), p = d && d.getElementById("page"); return p && !p.inert && p.querySelector(".ans") ? p : null; };
+    var kept = function () { return Object.keys(localStorage).filter(function (k) { return k.indexOf("rex-tg.last.") === 0; }); };
+    await openAnnotate("wait=0");
+    await waitFor(function () { return currentQuery().get("n") === "wait=0" && lastPage() && lastPage().querySelector(".ans") && !lastPage().inert && kept().indexOf("rex-tg.last.fixture-annotate-505") >= 0; }, "the page that is kept");
+    await openAnnotate("wait=1.5");
+    await waitFor(function () { return currentQuery().get("n") === "wait=1.5" && lastPage() && lastPage().querySelector(".ans"); }, "the last known answers");
+    report(lastPage().inert && lastPage().getAttribute("aria-busy") === "true", "the last known answers show before the Mac answers, and cannot be used yet");
+    await waitFor(function () { return !lastPage().inert; }, "the Mac's answer");
+    report(lastPage().querySelectorAll(".ans-card").length === 1 && !lastPage().hasAttribute("aria-busy"), "the Mac's answer takes over without doubling the answers");
+    // A keyboard button whose topic has a new session since the last time.
+    var button = "/app?go=annotate&t=9105&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
+    frame.src = button;
+    await waitFor(function () { return currentQuery().get("p") === "fixture-annotate-505" && lastPage0() && kept().indexOf("rex-tg.last.annotate:9105") >= 0; }, "the page of a keyboard button, without a second load");
+    await fetch("/test/state/open?as=fixture-annotate-506");
+    frame.src = button + "&again=1";
+    await waitFor(function () { return currentQuery().get("p") === "fixture-annotate-506" && lastPage0() && lastPage0().textContent.indexOf("session 506") >= 0; }, "the new session of the topic");
+    report(lastPage0().textContent.indexOf("session 505") < 0, "a keyboard button never ends on the old session");
+    // A page kept from an older rex-tg loads itself again, once.
+    await fetch("/test/state/open?version=abc123");
+    frame.src = "/app?p=fixture-annotate-505&mock_tg=1&k=x&n=version";
+    await waitFor(function () { return currentQuery().get("n") === "version" && frame.contentWindow.sessionStorage.getItem("rex-tg.version") === "abc123" && lastPage() && !lastPage().inert && lastPage().querySelector(".ans"); }, "the page after its reload");
+    var loads = frame.contentWindow.performance.timeOrigin;
+    await new Promise(function (done) { setTimeout(done, 500); });
+    report(frame.contentWindow.performance.timeOrigin === loads, "an older page loads itself again only once");
+    await openAnnotate("fail=503");
+    await waitFor(function () { return currentQuery().get("n") === "fail=503" && lastPage() && appDocument().getElementById("kept-note"); }, "the note about old data");
+    report(lastPage().inert && !!lastPage().querySelector(".ans"), "without the Mac the last known answers stay, with a note, and cannot be used");
+    await openAnnotate("fail=403");
+    await waitFor(function () { return currentQuery().get("n") === "fail=403" && lastPage() && lastPage().textContent.indexOf("Synthetic refusal.") >= 0; }, "the refusal");
+    report(kept().length === 0 && !lastPage().querySelector(".ans"), "a refusal removes everything that the phone kept");
+    await fetch("/test/state/open?");
 
     result.dataset.result = "passed";
     result.textContent = "PASS — synthetic Board browser checks completed.";

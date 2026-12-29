@@ -116,6 +116,11 @@ func (d *daemon) startup(ctx context.Context) error {
 	d.setCommands(ctx, d.tg)
 	d.showKeyboard(ctx)
 
+	if old, err := d.st.KeysWithPrefix(ctx, "mac_follow:"); err == nil { // written by v0.7 and v0.8
+		for _, k := range old {
+			_ = d.st.Delete(ctx, k)
+		}
+	}
 	threads, err := d.st.Threads(ctx)
 	if err != nil {
 		return fmt.Errorf("daemon: list topics: %w", err)
