@@ -92,7 +92,7 @@
     } catch (e) { /* a clean browser profile starts empty */ }
     frame.src = "/app?p=fixture-control&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key") + "#fixture-fragment";
     await waitFor(function () {
-      return appDocument() && appDocument().getElementById("title") && appDocument().getElementById("title").textContent === "Synthetic Panel";
+      return appDocument() && appDocument().getElementById("title") && appDocument().getElementById("title").textContent === "Panel";
     }, "the synthetic Panel page");
     var doc = appDocument();
     var boardTab = Array.prototype.slice.call(doc.querySelectorAll('[role="tab"]')).find(function (tab) {
@@ -200,8 +200,8 @@
     boardTab.click();
     await waitFor(function () { return doc.querySelector(".board-filter-item ui-radio") && boardCards().length === 10; }, "the Board and UI SDK filter");
 
-    var openBrowser = doc.querySelector(".board-heading button");
-    report(!openBrowser.hidden && openBrowser.textContent === "Open in browser", "keyed Telegram Board offers Open in browser");
+    var openBrowser = doc.querySelector(".opt-item:not([hidden])");
+    report(!!openBrowser && openBrowser.textContent === "Open in browser", "keyed Telegram Board offers Open in browser");
     openBrowser.click();
     var browserURL = new URL(frame.contentWindow.fixtureOpenedLink);
     report(browserURL.origin === location.origin && browserURL.searchParams.get("p") === "fixture-control" &&
@@ -214,7 +214,7 @@
       return appDocument() !== doc && boardCards().length === 10;
     }, "external browser opens directly on the Board");
     doc = appDocument();
-    report(doc.querySelector(".board-heading button").hidden, "the external Board does not offer to open another browser");
+    report(!doc.querySelector(".opt-item:not([hidden])"), "the external Board does not offer to open another browser");
 
     var cards = boardCards();
     var statuses = cards.map(function (card) { return card.getAttribute("data-board-status"); });
@@ -429,7 +429,7 @@
     report(seenActions.length === 1 && seenActions[0].op === "board_seen" && /^[0-9a-f]{32}$/.test(seenActions[0].act) &&
       seenActions[0].thread === 9105 && seenActions[0].conv === 505 && seenActions[0].done_at === "2026-05-20T10:10:00Z",
       "Annotate marks only the exact Done topic and session as opened");
-    appDocument().querySelector('.backlink[aria-label="Back to the Board"]').click();
+    appDocument().querySelector('#top-back:not([hidden])').click();
     await waitFor(function () {
       return currentQuery().get("p") === "fixture-control" &&
         appDocument().querySelector('[data-board-thread="9105"][data-board-conv="505"][data-board-status="idle"]');
@@ -556,7 +556,7 @@
         appDocument().body.textContent.indexOf("Synthetic history for session 607") >= 0;
     }, "Annotate pinned to the current conversation");
     var annotateDoc = appDocument();
-    report(!!annotateDoc.querySelector('.backlink[aria-label="Back to the Board"]'), "Board-launched Annotate provides a Board return action");
+    report(!!annotateDoc.querySelector('#top-back:not([hidden])'), "Board-launched Annotate provides a Board return action");
     var reviewTrigger = Array.prototype.find.call(annotateDoc.querySelectorAll(".abar button"), function (button) {
       return button.textContent.indexOf("Review") >= 0;
     });
@@ -604,7 +604,7 @@
     localStorage.removeItem(reviewStorageKey);
     report(!reviewShortcutSent, "Meta+Enter and Control+Enter in a confirmation cannot send Review notes");
     report(normalReviewSend, "Meta+Enter inside the Review drawer still sends exactly once");
-    appDocument().querySelector('.backlink[aria-label="Back to the Board"]').click();
+    appDocument().querySelector('#top-back:not([hidden])').click();
     await waitFor(function () {
       return currentQuery().get("p") === "fixture-control" &&
         appDocument().querySelector('[data-board-thread="9107"][data-board-conv="607"]');
@@ -654,14 +654,14 @@
     frame.src = "/app?p=fixture-control&tab=board&local=1#rex-tg-local=" + localTicket;
     await waitFor(function () {
       return appDocument() !== previousDoc && appDocument().getElementById("title") &&
-        appDocument().getElementById("title").textContent === "Synthetic Panel" && boardCards().length === 10;
+        appDocument().getElementById("title").textContent === "Panel" && boardCards().length === 10;
     }, "the local Board session");
     doc = appDocument();
     var localQuery = currentQuery();
     report(localQuery.get("local") === "1" && !localQuery.has("k") && !frame.contentWindow.location.hash,
       "local Board clears the one-time ticket and uses no keyboard key in its URL");
     report(!doc.querySelector('script[src*="telegram.org"]'), "local Board does not load Telegram's remote script");
-    report(doc.querySelector(".board-heading button").hidden, "local Board does not offer the keyed Open in browser action");
+    report(!doc.querySelector(".opt-item:not([hidden])"), "local Board does not offer the keyed Open in browser action");
     var localRedeems = await fetch("/test/local-redeems").then(function (r) { return r.json(); });
     report(localRedeems.length === 1 && localRedeems[0] === localTicket, "local Board redeems the ticket in a POST body");
     var localDoneCard = doc.querySelector('[data-board-thread="9105"][data-board-conv="505"][data-board-status="done"]');
@@ -682,7 +682,7 @@
     frame.src = "/app?p=fixture-files&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
     await waitFor(function () {
       return appDocument() !== filesDoc && appDocument().getElementById("title") &&
-        appDocument().getElementById("title").textContent === "Synthetic files" &&
+        appDocument().getElementById("title").textContent === "Files" &&
         appDocument().querySelector('ui-tree[aria-label="Files"] ui-tree-item[value="src"]');
     }, "the SDK file tree");
     doc = appDocument();
@@ -747,7 +747,7 @@
     frame.src = "/app?p=fixture-changes&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
     await waitFor(function () {
       return appDocument() !== changesDoc && appDocument().getElementById("title") &&
-        appDocument().getElementById("title").textContent === "Synthetic changes" &&
+        appDocument().getElementById("title").textContent === "Changes" &&
         appDocument().querySelector('ui-tree[aria-label="Changed files"] ui-tree-item[value="src"]');
     }, "the SDK changes tree");
     doc = appDocument();
@@ -780,7 +780,7 @@
     frame.src = "/app?p=fixture-control&tab=automations&mock_tg=1&k=" + encodeURIComponent("fixture-" + "key");
     await waitFor(function () {
       return appDocument() !== automationDoc && appDocument().getElementById("title") &&
-        appDocument().getElementById("title").textContent === "Synthetic Panel" &&
+        appDocument().getElementById("title").textContent === "Panel" &&
         appDocument().querySelector(".auto-form ui-select");
     }, "the automation form selects");
     doc = appDocument();

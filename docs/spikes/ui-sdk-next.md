@@ -31,7 +31,7 @@ The current branch implements the four phases above with the locally bundled bet
 - **Phase 3 — navigation and settings:** Toolbar groups display settings. Command opens views and revalidates the exact topic/session pair; it does not send prompts.
 - **Phase 4 — confirmations, history, and layout:** Alert Dialog handles app-owned confirmation fallback. Timeline shows only available run records, labels its limited history, and never retries an unknown outcome. Resizable Changes panes are enabled at desktop widths; at phone and iPad widths, the selected change uses the existing full-width detail view.
 
-The locally served UI-SDK JavaScript is 509,453 bytes raw and 177,766 bytes gzip (SHA-256 `31cdaaf3e6deef131658040b46ceef6de5a0421eec2c4bc026030e44b5dd9d16` for the raw file). It is bundled locally; the app adds no CDN dependency.
+The locally served UI-SDK JavaScript is 519,092 bytes raw and 180,337 bytes gzip (SHA-256 `ef540dc81aac49a4466f2471c0fb8030e92ea1c3f51a6622b80ac05850e4e21c` for the raw file). It is bundled locally; the app adds no CDN dependency.
 
 The three shortcut helpers above added 52 gzip bytes in a separate import experiment: named imports from `@ui-sdk/web` exposed as `window.testShortcuts={ariaKeyshortcuts,formatShortcut,registerShortcut}`. This is not the cost of implementing shortcuts or a command palette.
 

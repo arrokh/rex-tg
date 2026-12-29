@@ -62,18 +62,73 @@
     try { return unescape(encodeURIComponent(s)).length; } catch (e) { return s.length * 3; }
   }
 
+  // The options menu of the top bar. menuItem adds an action of the page.
+  var optionsMenu = document.getElementById("options");
+  var optionsBox = optionsMenu.querySelector("ui-popover-content");
+  var iconStart = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+  var openIcon = iconStart + '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
+  function optionButton(text, label) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.setAttribute("aria-label", label);
+    return b;
+  }
+  function optionLabel(text) {
+    var l = document.createElement("span");
+    l.className = "opt-label";
+    l.textContent = text;
+    optionsBox.appendChild(l);
+  }
+  optionLabel("Text size");
+  var smallerButton = optionButton("A−", "Smaller text"), resetButton = optionButton("100%", "Normal text size"), biggerButton = optionButton("A+", "Bigger text");
+  var sizeRow = document.createElement("div");
+  sizeRow.className = "opt-row";
+  sizeRow.setAttribute("role", "group");
+  sizeRow.setAttribute("aria-label", "Text size");
+  [smallerButton, resetButton, biggerButton].forEach(function (b) { sizeRow.appendChild(b); });
+  optionsBox.appendChild(sizeRow);
+  optionLabel("Theme");
+  var themeControl = document.createElement("ui-segmented-control");
+  themeControl.className = "opt-row";
+  themeControl.setAttribute("aria-label", "Theme");
+  [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].forEach(function (entry) {
+    var item = document.createElement("ui-segmented-control-item");
+    item.setAttribute("value", entry[0]);
+    item.textContent = entry[1];
+    themeControl.appendChild(item);
+  });
+  optionsBox.appendChild(themeControl);
+  var optionItems = document.createElement("div");
+  optionItems.className = "opt-items";
+  optionsBox.appendChild(optionItems);
+  function menuItem(icon, text, run) {
+    var b = document.createElement("button"), label = document.createElement("span");
+    b.type = "button";
+    b.className = "opt-item";
+    b.innerHTML = icon; // constant icons
+    label.textContent = text;
+    b.appendChild(label);
+    b.addEventListener("click", function () { optionsMenu.open = false; run(); });
+    optionItems.appendChild(b);
+    b.setText = function (t) { label.textContent = t; };
+    return b;
+  }
+
   var scale = 1, scaleHooks = [];
-  var resetButton = document.getElementById("reset");
   function setScale(s) {
     scale = Math.round(Math.min(1.6, Math.max(0.6, s)) * 10) / 10;
     root.style.setProperty("--scale", String(scale));
     save("rex-tg.scale", scale === 1 ? null : String(scale));
     resetButton.textContent = Math.round(scale * 100) + "%";
+    resetButton.setAttribute("aria-label", "Text size " + resetButton.textContent + ". Tap for 100%");
+    smallerButton.disabled = scale <= 0.6;
+    biggerButton.disabled = scale >= 1.6;
     scaleHooks.forEach(function (f) { f(); });
   }
-  document.getElementById("smaller").addEventListener("click", function () { setScale(scale - 0.1); });
-  document.getElementById("bigger").addEventListener("click", function () { setScale(scale + 0.1); });
-  document.getElementById("reset").addEventListener("click", function () { setScale(1); });
+  smallerButton.addEventListener("click", function () { setScale(scale - 0.1); });
+  biggerButton.addEventListener("click", function () { setScale(scale + 0.1); });
+  resetButton.addEventListener("click", function () { setScale(1); });
   setScale(parseFloat(load("rex-tg.scale")) || 1);
 
   // Follow Telegram's scheme in a Mini App, or the system preference in a browser.
@@ -105,10 +160,6 @@
     });
     return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2] < 0.35;
   }
-  var themeButton = document.getElementById("theme");
-  // The button shows what a tap gives: the sun in the dark, the moon in the light.
-  var sunIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></svg>';
-  var moonIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5 8.5 8.5 0 1 0 20.5 14.6z"/></svg>';
   function setTheme(t) {
     var storedTheme = t === "dark" || t === "light" ? t : null;
     if (storedTheme) { root.setAttribute("data-theme", storedTheme); }
@@ -116,8 +167,7 @@
     else { root.setAttribute("data-theme", telegramDark() ? "dark" : "light"); }
     root.setAttribute("data-effective-theme", backgroundIsDark() ? "dark" : "light");
     save("rex-tg.theme", storedTheme);
-    themeButton.innerHTML = isDark() ? sunIcon : moonIcon; // constant icons
-    themeButton.setAttribute("aria-label", isDark() ? "Light theme" : "Dark theme");
+    themeControl.value = storedTheme || "auto";
     if (tg && tg.setHeaderColor) {
       try {
         var bg = getComputedStyle(root).getPropertyValue("--bg").trim();
@@ -127,12 +177,10 @@
     }
     refreshMermaidTheme(page);
   }
-  themeButton.addEventListener("click", function () {
-    var want = isDark() ? "light" : "dark";
-    // Tapping back to Telegram's own scheme follows Telegram again.
-    setTheme(want === (telegramDark() ? "dark" : "light") ? null : want);
+  themeControl.addEventListener("valuechange", function (event) {
+    if (event.detail.reason !== "imperative") { setTheme(event.detail.value === "auto" ? null : event.detail.value); }
   });
-  if (tg && tg.onEvent) { tg.onEvent("themeChanged", function () { setTheme(root.getAttribute("data-theme")); }); }
+  if (tg && tg.onEvent) { tg.onEvent("themeChanged", function () { setTheme(load("rex-tg.theme") || (tg.colorScheme ? null : root.getAttribute("data-theme"))); }); }
   setTheme(load("rex-tg.theme"));
   var systemColorScheme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
   if (systemColorScheme && !(tg && tg.colorScheme)) {
@@ -453,27 +501,44 @@
     page.textContent = msg;
   }
 
-  function setTitle(t) {
-    title.removeAttribute("aria-hidden");
-    title.textContent = t || "rex-tg";
-    document.title = t || "rex-tg";
+  // The top bar: the name of the page, and one line about its topic, folder,
+  // or session.
+  var subtitle = document.getElementById("subtitle");
+  function setTitle(name) {
+    title.textContent = name || "rex-tg";
+    document.title = title.textContent + (subtitle.textContent ? " · " + subtitle.textContent : "");
+  }
+  function setSubtitle(text) {
+    subtitle.textContent = text || "";
+    subtitle.hidden = !text;
+    setTitle(title.textContent);
+  }
+  var kindTitle = {
+    answer: "Answer", diff: "Changes", screen: "Screen", files: "Files", changes: "Changes", project: "Project",
+    control: "Panel", config: "Config", annotate: "Annotate", templates: "Templates", bookmarks: "Bookmarks"
+  };
+  var pageName = "rex-tg", pageAbout = "";
+  // pageHead shows a page's own title ("⚙️ Config · topic") as its name and
+  // what it is about.
+  function pageHead(kind, t) {
+    var name = kindTitle[kind] || "rex-tg", about = String(t || "");
+    if (kind !== "answer") { about = about.replace(/^(?:✍️|⚙️|🧩|📁|📂|📝|🔖)\s*/, ""); }
+    if (about.indexOf(name + " · ") === 0) { about = about.slice(name.length + 3); }
+    pageName = name;
+    pageAbout = kind === "control" || about === name ? "" : about;
+    showPageHead();
+  }
+  function showPageHead() {
+    setTitle(pageName);
+    setSubtitle(pageAbout);
   }
 
-  function clearRepeatedPageTitle(pageTitle, contentText, whole) {
+  // hideRepeatedSubtitle drops an answer's own first line from the bar when
+  // the page starts with it.
+  function hideRepeatedSubtitle(pageTitle, contentText) {
     function clean(s) { return String(s || "").replace(/\s+/g, " ").trim(); }
-    var label = clean(pageTitle), content = clean(contentText);
-    if (!label || !content) { return; }
-    var suffix = label.slice(-1) === "…" ? 1 : label.slice(-3) === "..." ? 3 : 0;
-    var prefix = suffix ? label.slice(0, -suffix).trim() : label;
-    if (!prefix) { return; }
-    var next = content.charAt(prefix.length);
-    var boundary = !next || /\s/.test(next) || ".,!?;:()[]{}".indexOf(next) >= 0;
-    var repeats = content === label || (content.indexOf(prefix) === 0 &&
-      (whole || prefix.length >= 16) && (suffix > 0 || boundary));
-    if (repeats) {
-      title.textContent = "";
-      title.setAttribute("aria-hidden", "true");
-    }
+    var label = clean(pageTitle).replace(/(?:…|\.\.\.)$/, "").trim();
+    if (label && clean(contentText).indexOf(label) === 0) { setSubtitle(""); }
   }
 
   // --- the live screen ---
@@ -654,22 +719,15 @@
     document.body.classList.add("fill");
     page.className = "";
     page.textContent = "";
-    var bar = el("div", "bar");
-    var status = el("span", "status", "Loading…");
-    var chips = el("div", "chips");
-    var pause = el("button", "chip", "Pause");
-    var fit = el("button", "chip", "Fit width");
-    pause.setAttribute("aria-pressed", "false");
-    fit.setAttribute("aria-pressed", "false");
-    chips.appendChild(pause);
-    chips.appendChild(fit);
-    bar.appendChild(status);
-    bar.appendChild(chips);
+    var topic = subtitle.textContent;
+    function setStatus(text) { setSubtitle(topic ? text + " · " + topic : text); }
+    setStatus("Loading…");
+    var pause = menuItem(iconStart + '<path d="M8 5v14M16 5v14"/></svg>', "Pause", togglePause);
+    var fit = menuItem(iconStart + '<path d="M4 5v14M20 5v14M8 12h8M8 12l2.5-2.5M8 12l2.5 2.5M16 12l-2.5-2.5M16 12l-2.5 2.5"/></svg>', "Fit width", function () { setFit(!fitOn); });
     var wrap = el("div", "term-wrap");
     var jump = el("button", "jump", "↓");
     jump.hidden = true;
     jump.setAttribute("aria-label", "To the bottom");
-    page.appendChild(bar);
     page.appendChild(wrap);
     page.appendChild(jump);
 
@@ -728,18 +786,17 @@
 
     function setFit(on) {
       fitOn = on;
-      fit.classList.toggle("on", fitOn);
+      fit.setText(fitOn ? "Fit width: on" : "Fit width: off");
       wrap.classList.toggle("fit-width", fitOn);
       if (fitOn) { wrap.scrollLeft = 0; }
       fit.setAttribute("aria-pressed", String(fitOn));
       save("rex-tg.fit", fitOn ? "1" : "0");
       draw();
     }
-    fit.addEventListener("click", function () { setFit(!fitOn); });
     setFit(fitOn);
     // A+ should still zoom when Fit width is active. Otherwise the width cap
     // keeps the measured font unchanged and makes the control seem broken.
-    document.getElementById("bigger").addEventListener("click", function () {
+    biggerButton.addEventListener("click", function () {
       if (fitOn) { setFit(false); }
     });
     scaleHooks.push(draw);
@@ -750,19 +807,16 @@
       clearTimeout(timer);
       timer = setTimeout(refresh, 2000);
     }
-    pause.addEventListener("click", function () {
+    function togglePause() {
       paused = !paused;
-      pause.classList.toggle("on", paused);
-      pause.textContent = paused ? "Resume" : "Pause";
-      pause.setAttribute("aria-pressed", String(paused));
+      pause.setText(paused ? "Resume" : "Pause");
       if (paused) {
         clearTimeout(timer);
-        status.textContent = "⏸ Paused" + (last && last.at ? " · " + last.at : "");
-        status.className = "status";
+        setStatus("⏸ Paused" + (last && last.at ? " · " + last.at : ""));
       } else {
         refresh();
       }
-    });
+    }
     function refresh() {
       if (paused) { return; }
       if (document.hidden) { schedule(); return; }
@@ -770,20 +824,17 @@
         .then(function (s) {
           if (paused) { return; }
           if (s.error) {
-            status.textContent = s.error;
-            status.className = "status off";
+            setStatus(s.error);
             return;
           }
           if (!last || last.text !== s.text || last.vt !== s.vt) {
             last = s;
             draw();
           }
-          status.textContent = "● Live · " + s.at;
-          status.className = "status live";
+          setStatus("● Live · " + s.at);
         })
         .catch(function (e) {
-          status.textContent = e.message || "Could not read the screen.";
-          status.className = "status off";
+          setStatus(e.message || "Could not read the screen.");
         })
         .then(schedule);
     }
@@ -812,11 +863,16 @@
   // Telegram's back button runs the one action set last (none: hidden).
   // rootBack returns panel-opened pages to the panel and closes keyboard-opened
   // pages; a view can set a more local action while it is open.
+  // A browser has no such button, so the top bar shows one there.
   var backAction = null, rootBack = null;
+  var inTelegram = !!(tg && tg.platform && tg.platform !== "unknown");
+  var topBack = document.getElementById("top-back");
+  topBack.addEventListener("click", function () { if (rootBack) { rootBack(); } });
   if (tg && tg.BackButton) { tg.BackButton.onClick(function () { if (backAction) { backAction(); } }); }
   function setBack(f) {
     backAction = f || rootBack;
-    if (tg && tg.BackButton) { if (backAction) { tg.BackButton.show(); } else { tg.BackButton.hide(); } }
+    if (inTelegram && tg.BackButton) { if (backAction) { tg.BackButton.show(); } else { tg.BackButton.hide(); } }
+    else { topBack.hidden = !rootBack; }
   }
   function backToPanel() {
     if (history.length > 1) { history.back(); } else if (tg && tg.close) { tg.close(); }
@@ -844,6 +900,20 @@
 
   // Project tabs keep their own back action while hidden.
   var viewBack = new WeakMap();
+  // The open file of a file browser: the top bar names it, and the options
+  // menu opens it in a browser when it is of a kind that can.
+  var viewFile = new WeakMap(), shownFile = "";
+  var fileItem = menuItem(openIcon, "Open in browser", function () { openExternalFile(shownFile); });
+  fileItem.hidden = true;
+  function showFileHead(mount) {
+    shownFile = viewFile.get(mount) || "";
+    fileItem.hidden = !shownFile || !opensInBrowser(shownFile);
+    document.body.classList.toggle("file-open", !!shownFile);
+    if (!shownFile) { showPageHead(); return; }
+    var parts = shownFile.split("/");
+    setTitle(parts.pop());
+    setSubtitle([pageAbout].concat(parts).filter(Boolean).join(" › "));
+  }
 
   // views makes the two views of a tree page: the list, and one item.
   function views(mount, options) {
@@ -890,19 +960,20 @@
       split.handle.hidden = !showingItem;
     }
     syncSplit();
-    function setViewBack(back) {
+    function setViewBack(back, file) {
       viewBack.set(mount, back);
-      if (!mount.hidden) { setBack(back); }
+      viewFile.set(mount, file || "");
+      if (!mount.hidden) { setBack(back); showFileHead(mount); }
     }
     return {
       list: list, item: item,
-      showItem: function (back) {
+      showItem: function (back, file) {
         if (!list.hidden) { scrollY = window.scrollY; }
         list.hidden = true;
         item.hidden = false;
         syncSplit();
         window.scrollTo(0, 0);
-        setViewBack(back);
+        setViewBack(back, file);
       },
       showList: function () {
         item.hidden = true;
@@ -1041,8 +1112,11 @@
     if (tg && typeof tg.openLink === "function") { tg.openLink(url); }
     else { window.open(url, "_blank", "noopener,noreferrer"); }
   }
+  function opensInBrowser(path) {
+    return (canOpenExternalHTML && isHTMLFile(path)) || (canOpenExternalVideo && isVideoFile(path)) || (canOpenExternalPDF && isPDFFile(path));
+  }
   function addExternalFileButton(box, path) {
-    if (!(canOpenExternalHTML && isHTMLFile(path)) && !(canOpenExternalVideo && isVideoFile(path)) && !(canOpenExternalPDF && isPDFFile(path))) { return null; }
+    if (!opensInBrowser(path)) { return null; }
     var open = button("Open in browser", "btn small");
     open.addEventListener("click", function () { openExternalFile(path); });
     box.appendChild(open);
@@ -1064,7 +1138,7 @@
 
   function openMentionFile(path) {
     if (externalAnswerMode) {
-      if ((canOpenExternalHTML && isHTMLFile(path)) || (canOpenExternalVideo && isVideoFile(path)) || (canOpenExternalPDF && isPDFFile(path))) {
+      if (opensInBrowser(path)) {
         openExternalFile(path);
       } else {
         toast({ ok: false, message: "Only HTML, video, and PDF files can open in the external browser." });
@@ -1285,12 +1359,11 @@
     }
 
     function showFile(path) {
-      v.showItem(v.showList);
+      v.showItem(v.showList, path);
       var head = el("div", "itembar");
       var back = chip("‹ Files");
       back.addEventListener("click", v.showList);
       head.appendChild(back);
-      addExternalFileButton(head, path);
       head.appendChild(el("code", "path", path));
       v.item.appendChild(head);
       var body = el("div", "content", "");
@@ -1671,10 +1744,7 @@
     var filter = uiSelect("bookmark-select", "", "All topics", [{ value: "", label: "All topics" }]);
     var filterLabel = uiField("Source topic", filter, "bookmark-filter");
     var topicOptions = [{ value: "", label: "All topics" }];
-    var openBrowser = button("Open in browser", "btn wide");
-    openBrowser.hidden = !canOpenExternalBookmarks || externalBookmarksMode;
-    openBrowser.setAttribute("aria-label", "Open bookmarks in an external browser");
-    openBrowser.addEventListener("click", openExternalBookmarksPage);
+    if (canOpenExternalBookmarks && !externalBookmarksMode) { menuItem(openIcon, "Open in browser", openExternalBookmarksPage); }
     var status = el("p", "note bookmark-status", "Loading bookmarks…");
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
@@ -1686,7 +1756,6 @@
     var moreButton = button("Load older bookmarks", "btn wide");
     moreButton.hidden = true;
     v.list.appendChild(filterLabel);
-    v.list.appendChild(openBrowser);
     v.list.appendChild(status);
     v.list.appendChild(empty);
     v.list.appendChild(rows);
@@ -1706,6 +1775,11 @@
       }
       window.scrollTo(0, y);
     }
+    function showTopic() {
+      var chosen = topicOptions.find(function (item) { return item.value === selectedTopic; });
+      setSubtitle(chosen ? chosen.label : "All topics");
+    }
+    showTopic();
     function setTopics(topics) {
       var keep = selectedTopic;
       var keepOption = topicOptions.find(function (item) { return item.value === keep; });
@@ -1716,6 +1790,7 @@
       setUISelectItems(filter, topicOptions);
       if (topicOptions.some(function (item) { return item.value === keep; })) { filter.value = keep; }
       else { selectedTopic = ""; filter.value = ""; }
+      showTopic();
     }
     function drawItems() {
       rows.textContent = "";
@@ -1877,6 +1952,7 @@
     filter.addEventListener("valuechange", function (event) {
       if (event.detail.reason === "imperative") { return; }
       selectedTopic = String(event.detail.value || "");
+      showTopic();
       status.setAttribute("role", "status");
       fetchList(true);
     });
@@ -1914,6 +1990,7 @@
         else { configPage(pane); }
       }
       setBack(viewBack.get(mounted[which]));
+      showFileHead(mounted[which]);
     }
     tabs.addEventListener("valuechange", function (event) {
       if (event.detail.value) { show(event.detail.value); }
@@ -2597,9 +2674,7 @@
     var boardTitleHeading = el("h2", "board-title", "Agent Board");
     boardTitleHeading.tabIndex = -1;
     boardHeading.appendChild(boardTitleHeading);
-    var boardBrowser = button("Open in browser", "btn small");
-    boardBrowser.hidden = !tg || !keyMode;
-    boardBrowser.addEventListener("click", function () {
+    var boardBrowser = menuItem(openIcon, "Open in browser", function () {
       if (!tg || !keyMode) { return; }
       // Use the same keyed Panel, without copying any Telegram URL fragment.
       var url = new URL(location.origin);
@@ -2612,7 +2687,6 @@
       }
       window.open(url.href, "_blank", "noopener,noreferrer");
     });
-    boardHeading.appendChild(boardBrowser);
     boardHead.appendChild(boardHeading);
     boardHead.appendChild(el("p", "board-subtitle", "Open a linked conversation or send a prompt. Waiting needs your input. Done moves to Idle when you open Annotate."));
     var boardFilterField = el("ui-field", "board-filter-field");
@@ -3403,6 +3477,7 @@
       newView.hidden = t !== "new";
       automationView.hidden = t !== "automations";
       chipsRow.hidden = t !== "agents" || !state || !state.agents.length;
+      boardBrowser.hidden = t !== "board" || !tg || !keyMode;
       if (t === "new" && newPanel) { newPanel.shown(); newPanel.update(); }
       if (state && changed) { drawHead(); drawActiveTab(); }
       document.body.classList.toggle("on-new", t === "new");
@@ -3517,6 +3592,7 @@
       tabAgents.setAttribute("aria-label", "Agents, " + state.agents.length);
       var n = {};
       state.agents.forEach(function (a) { var k = stateKind(a.state); n[k] = (n[k] || 0) + 1; });
+      setSubtitle(state.agents.length + (state.agents.length === 1 ? " agent" : " agents") + (n.waiting ? " · " + n.waiting + " waiting" : ""));
       Object.keys(filters).forEach(function (k) { if (!n[k]) { delete filters[k]; } });
       chipsRow.hidden = tab !== "agents" || !state.agents.length;
       if (tab !== "agents") { return; }
@@ -4500,6 +4576,7 @@
     document.body.classList.remove("fill");
     setBack(null);
     setTitle(viewName[go] || "rex-tg");
+    setSubtitle("");
     skeletons(3);
     api("api/launch?go=" + encodeURIComponent(go) + (thread ? "&t=" + encodeURIComponent(thread) : ""))
       .then(function (r) {
@@ -4697,17 +4774,13 @@
     }
 
     if (!whole && pg.can_open_external_annotate) {
-      var browser = el("div", "answer-browser-action");
-      var openBrowser = button("Open in browser", "btn small");
-      openBrowser.addEventListener("click", function () {
+      menuItem(openIcon, "Open in browser", function () {
         var url = new URL("/app?p=" + encodeURIComponent(id) + "&from=external-annotate", window.location.href).href;
         if (tg && typeof tg.openLink === "function") {
           try { tg.openLink(url); return; } catch (e) { /* use the browser fallback */ }
         }
         window.open(url, "_blank", "noopener,noreferrer");
       });
-      browser.appendChild(openBrowser);
-      page.insertBefore(browser, list);
     }
 
     var bar = el("div", "abar");
@@ -4753,7 +4826,7 @@
         try { target.focus(); } catch (e2) { /* focus is unavailable */ }
       }
     }
-    var oldest = 0, more = true, loading = false, failed = "", firstLoad = true, titleChecked = false;
+    var oldest = 0, more = true, loading = false, failed = "", firstLoad = true;
     var picked = null, pickBody = null, pickLast = null;
 
     function syncBar() {
@@ -5508,18 +5581,13 @@
       drawFoot();
       api("api/annotate?id=" + encodeURIComponent(id) + (oldest ? "&before=" + encodeURIComponent(oldest) : ""))
         .then(function (r) {
-          if (r.title && firstLoad) { setTitle(r.title); }
+          if (r.title && firstLoad) { pageHead("annotate", r.title); }
           firstLoad = false;
           bot = r.bot || bot;
           (r.items || []).forEach(function (it) {
             list.appendChild(card(it));
             oldest = it.id;
           });
-          if (!titleChecked && r.items && r.items.length) {
-            var firstAnswer = list.querySelector(".ans-card .ans");
-            clearRepeatedPageTitle(r.title || (pg && pg.title), firstAnswer && firstAnswer.textContent, false);
-            titleChecked = true;
-          }
           more = !!r.more && !!(r.items && r.items.length);
           refreshBadges();
           focusInitialBlock();
@@ -5577,13 +5645,9 @@
     if (whole) {
       var one = { id: 1, at: (pg && pg.at) || "" };
       page.className = "ans";
-      clearRepeatedPageTitle(pg && pg.title, page.textContent, true);
+      hideRepeatedSubtitle(pg && pg.title, page.textContent);
       if (canOpenExternalAnswer && !externalAnswerMode) {
-        var browserAction = el("div", "answer-browser-action");
-        var openAnswer = button("Open in browser", "btn small");
-        openAnswer.addEventListener("click", openExternalAnswerPage);
-        browserAction.appendChild(openAnswer);
-        page.insertBefore(browserAction, page.firstChild);
+        menuItem(openIcon, "Open in browser", openExternalAnswerPage);
       }
       wireFileMentions(page, "");
       if (!externalAnswerMode) {
@@ -6253,7 +6317,7 @@
     var initialList = page.querySelector("[data-initial-annotate]");
     var initialData = JSON.parse(initialList.getAttribute("data-initial-annotate"));
     initialList.removeAttribute("data-initial-annotate");
-    setTitle(initialData.title);
+    pageHead("annotate", initialData.title);
     annotatePage({kind: "annotate"}, false, {list: initialList, data: initialData});
     return;
   }
@@ -6263,7 +6327,7 @@
   }
   api("api/page?id=" + encodeURIComponent(id))
     .then(function (p) {
-      setTitle(p.title);
+      pageHead(p.kind, p.title);
       canOpenExternalHTML = p.can_open_external_html === true;
       canOpenExternalVideo = p.can_open_external_video === true;
       canOpenExternalPDF = p.can_open_external_pdf === true;
@@ -6272,25 +6336,10 @@
       var from = params.get("from");
       if (p.kind !== "control" && from === "board") {
         rootBack = backToBoard;
-        var boardBack = el("button", "backlink", "‹ Back to Board");
-        boardBack.type = "button";
-        boardBack.setAttribute("aria-label", "Back to the Board");
-        boardBack.addEventListener("click", backToBoard);
-        title.parentNode.insertBefore(boardBack, title);
       } else if (p.kind !== "control" && from === "panel") {
         rootBack = backToPanel;
-        var back = el("button", "backlink", "‹ Panel");
-        back.type = "button";
-        back.setAttribute("aria-label", "Back to the control panel");
-        back.addEventListener("click", backToPanel);
-        title.parentNode.insertBefore(back, title);
-      } else if (fromKb) {
+      } else if (fromKb && inTelegram) {
         rootBack = closeMiniApp;
-        var closeButton = el("button", "backlink", "Close");
-        closeButton.type = "button";
-        closeButton.setAttribute("aria-label", "Close the Mini App");
-        closeButton.addEventListener("click", closeMiniApp);
-        title.parentNode.insertBefore(closeButton, title);
       }
       setBack(null);
       if (p.kind === "screen") { liveScreen(); return; }

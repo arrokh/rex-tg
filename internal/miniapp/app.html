@@ -52,43 +52,58 @@
     font: 1rem/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     overflow-wrap: anywhere;
   }
-  /* the top bar: the title, the text size, and the theme. The bar's own
-     sizes are in px: they do not grow with the text. */
+  /* the top bar: the page's name, what it is about, and its options. The
+     bar's own sizes are in px: they do not grow with the text. */
   .top {
     position: sticky; top: 0; z-index: 3; background: var(--bg);
     display: flex; align-items: center; gap: 10px; padding: 10px 0 9px; margin: 0 0 8px;
     border-bottom: 1px solid color-mix(in srgb, var(--hint) 18%, transparent);
   }
-  h1.title {
-    flex: 1; min-width: 0; font-size: 17px; line-height: 1.3; margin: 0; font-weight: 650;
-    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  .headline { flex: 1; min-width: 0; }
+  h1.title, .subtitle { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  h1.title { font-size: 17px; line-height: 1.3; font-weight: 650; }
+  .subtitle { font-size: 13px; line-height: 1.35; color: var(--hint); font-variant-numeric: tabular-nums; }
+  .subtitle[hidden], .top-back[hidden] { display: none; }
+  .top-back, .options-button {
+    flex: none; width: 44px; height: 44px; padding: 0; border: none; border-radius: 12px; background: none; color: var(--fg);
+    display: flex; align-items: center; justify-content: center; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
   }
-  .tools { display: flex; align-items: center; gap: 8px; flex: none; }
-  .tools button {
-    min-width: 38px; min-height: 34px; padding: 0 8px; border-radius: 14px;
-    font: 600 14px/1 -apple-system, system-ui, sans-serif; color: var(--fg);
-    background: none; border: none; margin: 0; cursor: pointer;
+  .top-back { margin: -4px -6px -4px -12px; color: var(--link); }
+  .options-button { margin: -4px -10px -4px 0; }
+  .top-back svg, .options-button svg { width: 22px; height: 22px; }
+  .tools ui-popover-trigger[data-open] .options-button { color: var(--link); }
+  .top-back:focus-visible, .options-button:focus-visible, .page-options button:focus-visible,
+  .page-options ui-segmented-control-item:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+  /* the options menu; the overlay host is above everything on the page */
+  .page-options:not([hidden]) { display: block; }
+  .page-options {
+    box-sizing: border-box; width: 256px; max-width: calc(100vw - 24px); padding: 10px; border-radius: 14px; background: var(--code); color: var(--fg);
+    border: 1px solid color-mix(in srgb, var(--hint) 30%, transparent); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+    font: 15px/1.3 -apple-system, system-ui, sans-serif; z-index: 60;
+  }
+  .page-options:focus { outline: none; }
+  .page-options .opt-label { display: block; margin: 2px 4px 5px; font-size: 12px; font-weight: 600; color: var(--hint); }
+  .page-options .opt-row {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; padding: 3px; margin: 0 0 10px; border-radius: 11px;
+    background: color-mix(in srgb, var(--fg) 9%, transparent);
+  }
+  .page-options ui-segmented-control.opt-row { margin-bottom: 0; }
+  .page-options .opt-row > button, .page-options ui-segmented-control-item {
+    min-height: 40px; display: flex; align-items: center; justify-content: center; padding: 0; border: none; border-radius: 8px;
+    background: none; color: var(--fg); font: 600 14px/1 -apple-system, system-ui, sans-serif; cursor: pointer; user-select: none; -webkit-user-select: none;
     -webkit-tap-highlight-color: transparent; touch-action: manipulation;
   }
-  .tools ui-toolbar-group { display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 18px; background: var(--code); }
-  .tools ui-toolbar-button { display: contents; }
-  .tools ui-toolbar-separator { display: block; width: 1px; height: 22px; background: color-mix(in srgb, var(--hint) 30%, transparent); }
-  .tools button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-  .seg {
-    display: flex; align-items: stretch; height: 34px; border-radius: 17px; overflow: hidden;
-    background: var(--code); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hint) 18%, transparent);
+  .page-options .opt-row > button:disabled { opacity: 0.35; cursor: default; }
+  .page-options ui-segmented-control-item[data-checked] { background: var(--bg); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+  .page-options .opt-items:not(:has(> :not([hidden]))) { display: none; }
+  .page-options .opt-items { margin: 10px 0 0; padding: 4px 0 0; border-top: 1px solid color-mix(in srgb, var(--hint) 28%, transparent); }
+  .page-options .opt-item {
+    display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 6px; border: none; border-radius: 8px;
+    background: none; color: var(--fg); font: 500 15px/1.2 -apple-system, system-ui, sans-serif; text-align: left; cursor: pointer; touch-action: manipulation;
   }
-  .seg button { min-width: 38px; padding: 0 10px; display: flex; align-items: center; justify-content: center; }
-  .seg button + button { border-left: 1px solid color-mix(in srgb, var(--hint) 22%, transparent); }
-  .seg #smaller { font-size: 12px; }
-  .seg #bigger { font-size: 16px; }
-  .seg #reset { font-size: 12px; min-width: 46px; color: var(--hint); font-variant-numeric: tabular-nums; }
-  .tools button.icon {
-    width: 34px; height: 34px; border-radius: 17px; display: flex; align-items: center; justify-content: center;
-    background: var(--code); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hint) 18%, transparent);
-  }
-  .tools button.icon svg { width: 18px; height: 18px; }
-  .tools button:active { opacity: 0.55; }
+  .page-options .opt-item[hidden] { display: none; }
+  .page-options .opt-item svg { width: 20px; height: 20px; flex: none; }
+  .top-back:active, .options-button:active, .page-options .opt-item:active { opacity: 0.55; }
   a { color: var(--link); }
   body.external-bookmarks .bookmark-detail a,
   body.external-bookmarks .bookmark-detail .backlink { color: #175c94; }
@@ -261,6 +276,7 @@
   .content img.image { max-width: 100%; height: auto; }
   /* the control panel. Colours come from Telegram's theme (--tg-theme-*) with
      the page's own as the fallback. */
+  .file-open .project-tabs > ui-tabs-list { display: none; }
   .backlink {
     flex: none; font: 600 14px/1 -apple-system, system-ui, sans-serif; color: var(--link); background: none; border: none;
     padding: 6px 4px 6px 0; cursor: pointer; min-height: 34px;
@@ -287,7 +303,7 @@
   .card { scroll-margin: 200px 0 100px; }
   .view-topics[hidden] { display: none; }
   .top.stack { flex-wrap: wrap; row-gap: 8px; }
-  .ctl-head { flex: 1 0 100%; display: flex; flex-direction: column; gap: 8px; }
+  .ctl-head { flex: 1 0 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
   .banner {
     padding: 9px 12px; border-radius: 10px; font-size: 0.875rem; font-weight: 600; line-height: 1.35;
     background: color-mix(in srgb, var(--warn) 22%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
@@ -752,7 +768,6 @@
   .ans-bookmark.pending { opacity: 0.6; }
   .ans-bookmark:disabled { cursor: default; }
   .ans { min-width: 0; -webkit-touch-callout: default; }
-  .answer-browser-action { display: flex; justify-content: flex-end; margin: 0 0 12px; }
   .ans [data-bk] { position: relative; border-radius: 6px; cursor: pointer; -webkit-tap-highlight-color: color-mix(in srgb, var(--btn) 25%, transparent); }
   .ans p[data-bk], .ans li[data-bk], .ans h1[data-bk], .ans h2[data-bk], .ans h3[data-bk], .ans h4[data-bk], .ans h5[data-bk], .ans h6[data-bk] { padding: 4px 6px; margin-left: -6px; margin-right: -6px; }
   .ans blockquote[data-bk] { padding-top: 4px; padding-bottom: 4px; }
@@ -947,21 +962,20 @@
 <body>
 <div id="app-shell">
 <header class="top">
-  <h1 class="title" id="title">rex-tg</h1>
-  <ui-toolbar class="tools" aria-label="Display settings">
-    <ui-toolbar-group aria-label="Text size">
-      <ui-toolbar-button><button type="button" id="smaller" aria-label="Smaller text">A−</button></ui-toolbar-button>
-      <ui-toolbar-button><button type="button" id="reset" aria-label="Normal text size">100%</button></ui-toolbar-button>
-      <ui-toolbar-button><button type="button" id="bigger" aria-label="Bigger text">A+</button></ui-toolbar-button>
-    </ui-toolbar-group>
-    <ui-toolbar-separator></ui-toolbar-separator>
-    <ui-toolbar-button><button type="button" class="icon" id="theme" aria-label="Light or dark"></button></ui-toolbar-button>
-  </ui-toolbar>
+  <button type="button" class="top-back" id="top-back" aria-label="Back" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <div class="headline">
+    <h1 class="title" id="title">rex-tg</h1>
+    <p class="subtitle" id="subtitle" hidden></p>
+  </div>
+  <ui-popover class="tools" id="options">
+    <ui-popover-trigger><button type="button" class="options-button" aria-label="Page options"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg></button></ui-popover-trigger>
+    <ui-popover-content class="page-options" side="bottom" align="end" side-offset="2" collision-padding="12" aria-label="Page options" hidden></ui-popover-content>
+  </ui-popover>
 </header>
 <main id="page" class="note">Loading…</main>
 </div>
 <ui-overlay-host></ui-overlay-host>
-<script src="/ui-sdk-0.1.0-beta.24.js?v=31cdaaf3e6deef131658040b"></script>
+<script src="/ui-sdk-0.1.0-beta.24.js?v=ef540dc81aac49a4466f2471"></script>
 <script src="/app.js"></script>
 </body>
 </html>
