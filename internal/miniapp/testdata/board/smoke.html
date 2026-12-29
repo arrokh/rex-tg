@@ -389,19 +389,59 @@
     };
     var openDrawer = function () { return annotateDoc.querySelector(".drawer-sheet[data-open]"); };
     report(points.length === 3, "each point of a list is its own note target");
-    points[0].click();
-    var pickMore = await waitFor(function () { return openDrawer() && openDrawer().querySelector(".pick-more"); }, "Select more lines in the note drawer");
-    pickMore.click();
-    await waitFor(function () { return !openDrawer() && points[0].classList.contains("picked"); }, "picking lines");
+    var popup = function () { return annotateDoc.querySelector(".pickpop:not([hidden])"); };
+    var popupButton = function (text) {
+      return Array.prototype.find.call(annotateDoc.querySelectorAll(".pickpop button"), function (button) { return button.textContent.trim() === text; });
+    };
+    var pickedCount = function () { return annotateDoc.querySelectorAll(".ans .picked").length; };
+    var touch = function (type, target, y) {
+      var view = annotateDoc.defaultView, box = target.getBoundingClientRect();
+      var point = new view.Touch({ identifier: 1, target: points[0], clientX: box.left + 20, clientY: y || box.top + box.height / 2 });
+      var event = new view.TouchEvent(type, { bubbles: true, cancelable: true, touches: type === "touchend" ? [] : [point], changedTouches: [point] });
+      points[0].dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    var pause = function (ms) { return new Promise(function (done) { setTimeout(done, ms); }); };
+    points[0].scrollIntoView({ block: "center" });
+    touch("touchstart", points[0]);
+    var stopped = touch("touchmove", points[2]);
+    await pause(450);
+    touch("touchend", points[2]);
+    report(!stopped && !pickedCount(), "a finger that moves early scrolls and picks nothing");
+    touch("touchstart", points[0]);
+    await waitFor(function () { return pickedCount() === 1; }, "a hold picks the line");
+    var quiet = !popup();
+    stopped = touch("touchmove", points[2]);
+    report(quiet && stopped && pickedCount() === 3, "a drag after the hold picks the lines and does not scroll");
+    touch("touchmove", points[1]);
+    report(pickedCount() === 2, "dragging back picks fewer lines");
+    touch("touchend", points[1]);
+    await waitFor(popup, "the menu of the picked lines");
+    var popupBox = popup().getBoundingClientRect(), view = annotateDoc.documentElement;
+    report(popupBox.left >= 0 && popupBox.right <= view.clientWidth && popupBox.top >= 0 &&
+      (popupBox.top >= points[1].getBoundingClientRect().bottom || popupBox.bottom <= points[0].getBoundingClientRect().top),
+      "the menu is on the screen, beside the lines");
+    report(Array.prototype.every.call(popup().querySelectorAll("button"), function (button) { return button.offsetWidth >= 44 && button.offsetHeight >= 44; }),
+      "the menu's buttons are large enough to tap");
+    await pause(360);
     points[2].click();
-    report(annotateDoc.querySelectorAll(".ans .picked").length === 2 && annotateDoc.querySelector(".acount").textContent === "2 lines" && !openDrawer(),
-      "a tap adds a line while the reader picks lines");
-    barButton("Add note").click();
+    var extended = pickedCount();
+    points[1].click();
+    report(extended === 3 && pickedCount() === 2 && !openDrawer(), "a tap outside adds lines, and a tap inside sets the last line");
+    popupButton("Note").click();
     await waitFor(openDrawer, "the note drawer for the picked lines");
-    report(openDrawer().querySelector(".aquote").textContent === "Synthetic point one\nSynthetic point three",
+    report(openDrawer().querySelector(".aquote").textContent === "Synthetic point one\nSynthetic point two",
       "one note quotes every picked line on its own line");
     Array.prototype.find.call(openDrawer().querySelectorAll("button"), function (button) { return button.textContent.trim() === "Cancel"; }).click();
-    await waitFor(function () { return !openDrawer() && !annotateDoc.querySelector(".ans .picked"); }, "closing the note on several lines");
+    await waitFor(function () { return !openDrawer() && popup() && pickedCount() === 2; }, "the lines stay picked after Cancel in the note");
+    popupButton("Yes").click();
+    report(annotateDoc.querySelector(".acount").textContent === "1 note" && annotateDoc.querySelectorAll(".ans .noted-yes").length === 2 && !popup() && !pickedCount(),
+      "Yes saves one note on the picked lines");
+    points[0].dispatchEvent(new annotateDoc.defaultView.MouseEvent("click", { bubbles: true, shiftKey: true }));
+    points[2].dispatchEvent(new annotateDoc.defaultView.MouseEvent("click", { bubbles: true, shiftKey: true }));
+    var shifted = pickedCount();
+    popupButton("Cancel").click();
+    report(shifted === 3 && !pickedCount() && annotateDoc.querySelector(".acount").textContent === "1 note", "Shift+click picks lines, and Cancel drops them without a note");
     var annotateConfirmations = [];
     var annotateAgent = annotateDoc.defaultView.rexTgCreateUIAgent({
       allow: function (step) {

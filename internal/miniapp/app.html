@@ -851,7 +851,26 @@
   .nbadge + .nbadge + .nbadge { right: 50px; }
   .ans [data-bk].picked, .ans tr[data-bk].picked > * { background: color-mix(in srgb, var(--btn) 26%, transparent); }
   .ans [data-bk].picked { outline: 2px solid var(--btn); outline-offset: -2px; }
-  .pick-more { align-self: flex-start; min-height: 44px; margin: 0 0 10px; }
+  .ans [data-bk].pressed { background: color-mix(in srgb, var(--btn) 14%, transparent); }
+  @media (hover: none) and (pointer: coarse) {
+    .annot .ans [data-bk] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  }
+  .pickpop {
+    position: absolute; z-index: 9; display: flex; align-items: stretch; max-width: calc(100vw - 16px); padding: 4px; border-radius: 14px; background: #1d2733; color: #fff;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); touch-action: manipulation;
+  }
+  :root[data-effective-theme="dark"] .pickpop { background: #33445a; }
+  .pickpop[hidden] { display: none; }
+  .pickcount { align-self: center; min-width: 56px; padding: 0 4px 0 8px; font: 600 12px/1.2 -apple-system, system-ui, sans-serif; text-align: center; white-space: nowrap; }
+  .pickpop ui-toolbar-button { display: contents; }
+  .pickpop button {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; flex: 0 1 52px; width: 52px; min-width: 44px; height: 48px; padding: 0; border: 0; border-radius: 10px;
+    background: none; color: inherit; font: 600 11px/1 -apple-system, system-ui, sans-serif; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  }
+  .pickpop svg { width: 20px; height: 20px; }
+  .pickpop button:active { background: rgba(255, 255, 255, 0.14); }
+  .pickpop button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+  .pickpop ui-toolbar-button:last-child button { margin-left: 5px; box-shadow: -3px 0 0 -2px rgba(255, 255, 255, 0.3); }
   .ans img { max-width: 100%; height: auto; }
   .ans-skel { height: 120px; }
   .afoot { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 14px 0 6px; color: var(--hint); font-size: 0.8125rem; }
@@ -865,8 +884,6 @@
   }
   .abar[hidden] { display: none; }
   .abar .btn { min-height: 46px; min-width: 120px; font-size: 16px; }
-  .abar.picking .acount { flex: 1 1 auto; }
-  .abar.picking .btn { min-width: 96px; }
   .abar [hidden] { display: none; }
   .abar .review-keys { display: none; margin-left: 8px; padding-left: 8px; border-left: 1px solid color-mix(in srgb, var(--btn-fg) 45%, transparent); font: 500 0.75rem/1 -apple-system, system-ui, sans-serif; opacity: 1; }
   @media (hover: hover) and (pointer: fine) { .abar .review-keys { display: inline; } }

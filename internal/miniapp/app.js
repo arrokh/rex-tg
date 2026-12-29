@@ -5115,14 +5115,36 @@
     bar.appendChild(count);
     bar.appendChild(navHint);
     bar.appendChild(review);
-    var pickCancel = button("Cancel", "btn"), pickNote = button("Add note", "btn primary");
-    pickCancel.hidden = pickNote.hidden = true;
-    bar.appendChild(pickCancel);
-    bar.appendChild(pickNote);
     document.body.appendChild(bar);
     var pill = button("✍️ Note on selection", "selpill");
     pill.hidden = true;
     document.body.appendChild(pill);
+
+    // the menu of the picked lines
+    var pop = el("ui-toolbar", "pickpop"), popCount = el("span", "pickcount");
+    pop.setAttribute("aria-label", "Selected lines");
+    pop.hidden = true;
+    popCount.setAttribute("aria-live", "polite");
+    pop.appendChild(popCount);
+    function popButton(path, text, run) {
+      var wrap = el("ui-toolbar-button", ""), b = document.createElement("button"); // not a ui-button: the toolbar has its own
+      b.type = "button";
+      b.innerHTML = iconStart + path + "</svg>"; // constant icons
+      b.appendChild(el("span", "", text));
+      b.addEventListener("click", run);
+      wrap.appendChild(b);
+      pop.appendChild(wrap);
+    }
+    popButton('<path d="M20 15a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2zM12 7.5v6M9 10.5h6"/>', "Note", function () { notePicked(); });
+    popButton('<path d="M5 12.5l4.5 4.5L19 7.5"/>', "Yes", function () { quickPicked("Yes"); });
+    popButton('<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>', "No", function () { quickPicked("No"); });
+    popButton('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4V5a1 1 0 0 1 1-1h10v1"/>', "Copy", function () {
+      var text = pickedNote().quote;
+      stopPicking();
+      copyText(text, "Copied.");
+    });
+    popButton('<path d="M6 6l12 12M18 6L6 18"/>', "Cancel", function () { stopPicking(); });
+    document.body.appendChild(pop);
 
     var blocks = {};   // by note id: the elements of the loaded answers
     var initialFocusPending = true, initialFocusAfterSheet = null;
@@ -5145,18 +5167,10 @@
       }
     }
     var oldest = 0, more = true, loading = false, failed = "", firstLoad = true;
-    var picked = null, pickBody = null, pickLast = null;
+    // picked is null, or the picked lines: all from index from to index to.
+    var picked = null; // { lines, from, to, drag }
 
     function syncBar() {
-      var picking = !!picked;
-      bar.classList.toggle("picking", picking);
-      navHint.hidden = review.hidden = picking;
-      pickCancel.hidden = pickNote.hidden = !picking;
-      if (picking) {
-        pickNote.disabled = !picked.length;
-        count.textContent = picked.length + (picked.length === 1 ? " line" : " lines");
-        return;
-      }
       var n = notes.length;
       count.textContent = n + (n === 1 ? " note" : " notes");
       review.disabled = false;
@@ -5203,15 +5217,14 @@
 
     // --- the note sheet ---
     // o: { id, item, at, ord, quote }, and for a note on several lines ids and
-    // parts (their blocks and texts); again runs after the sheet closes.
-    function noteSheet(o, again, block) {
+    // parts (their blocks and texts); again and done run after the sheet closes.
+    function noteSheet(o, again, done) {
       var existing = find(o.id);
       function noteWith(text) {
         var n = { id: o.id, item: o.item, at: o.at, ord: o.ord, quote: o.quote, note: text, ts: existing ? existing.ts : Date.now() };
         if (o.ids) { n.ids = o.ids; n.parts = o.parts; }
         return n;
       }
-      var pickAfter = false;
       var scrollRoot = document.scrollingElement || document.documentElement;
       var pagePosition = { x: window.pageXOffset || scrollRoot.scrollLeft || 0, y: window.pageYOffset || scrollRoot.scrollTop || 0 };
       function restorePagePosition() {
@@ -5238,11 +5251,6 @@
           q.setAttribute("aria-expanded", on ? "true" : "false");
         });
         box.appendChild(q);
-        if (block && !existing) {
-          var moreLines = button("Select more lines", "btn small pick-more");
-          moreLines.addEventListener("click", function () { pickAfter = true; close(); });
-          box.appendChild(moreLines);
-        }
         var ta = el("textarea", "atxt");
         var lab = uiField("Your note", ta, "alabel");
         ta.rows = 4;
@@ -5309,7 +5317,7 @@
         setTimeout(function () { try { ta.focus(); } catch (e) { /* none */ } }, 30);
       }, function () {
         if (!again) { restorePagePosition(); focusInitialBlock(true); }
-        if (pickAfter) { startPicking(block); }
+        if (done) { done(); }
         if (again) { again(); }
       });
     }
@@ -5318,6 +5326,7 @@
     var reviewClose = null;
 
     function reviewSheet() {
+      stopPicking();
       hap("light");
       sheetUI("Review", function (box, close, setShortcut) {
         reviewClose = close;
@@ -5561,8 +5570,8 @@
       if (!keyMode && initData && pg && pg.thread) { return "This page cannot send notes now. Close it and reopen it from Telegram, or use Copy."; }
       return "Send to agent works when Annotate is opened from its button under the message box. Use Copy instead.";
     }
-    function copyText(text) {
-      function done() { toast({ ok: true, message: "Copied. Paste it in the topic." }); }
+    function copyText(text, message) {
+      function done() { toast({ ok: true, message: message || "Copied. Paste it in the topic." }); }
       // The hidden textarea copies inside the tap (iOS needs that); the
       // clipboard API is the second try.
       var ta = el("textarea", "");
@@ -5724,65 +5733,176 @@
         var many = notes.filter(function (n) { return n.ids && n.ids.indexOf(b.id) >= 0; })[0];
         if (many) { noteSheet(many); return; }
       }
-      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote }, null, e);
+      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote });
     }
 
     // --- one note on several lines of an answer ---
-    // picked is null, or the picked blocks while the reader picks lines.
-    // Shift adds all lines from the last picked one.
-    function setPicked(e, on) {
-      var i = picked.indexOf(e);
-      if (on && i < 0) { picked.push(e); } else if (!on && i >= 0) { picked.splice(i, 1); }
-      e.classList.toggle("picked", on);
+    function pickedLines() { return picked.lines.slice(picked.from, picked.to + 1); }
+    function paintPicked() {
+      picked.lines.forEach(function (e, i) { e.classList.toggle("picked", i >= picked.from && i <= picked.to); });
+      var n = picked.to - picked.from + 1;
+      popCount.textContent = n + (n === 1 ? " line" : " lines");
     }
-    function startPicking(e) {
+    // placePop puts the menu below the picked lines, or above them, always on
+    // the screen. It scrolls with the text.
+    function placePop() {
+      pop.hidden = !picked || picked.drag || hasOpenSheet();
+      if (pop.hidden) { return; }
+      var ls = pickedLines(), h = pop.offsetHeight, w = pop.offsetWidth;
+      var first = ls[0].getBoundingClientRect(), last = ls[ls.length - 1].getBoundingClientRect();
+      var head = document.querySelector(".top").getBoundingClientRect().bottom + 6;
+      var low = bar.getBoundingClientRect().top - 6 - h;
+      var y = last.bottom + 8;
+      if (y > low && first.top - h - 8 >= head) { y = first.top - h - 8; }
+      pop.style.top = Math.max(head, Math.min(y, low)) + window.pageYOffset + "px";
+      pop.style.left = Math.max(8, (document.documentElement.clientWidth - w) / 2) + "px";
+    }
+    // Telegram must not close the Mini App when a drag over lines goes down.
+    function telegramSwipes(on) {
+      try {
+        if (on && tg.enableVerticalSwipes) { tg.enableVerticalSwipes(); }
+        if (!on && tg.disableVerticalSwipes) { tg.disableVerticalSwipes(); }
+      } catch (e) { /* no Telegram, or an older one */ }
+    }
+    function startPicking(e, drag) {
       stopPicking();
-      picked = [];
-      pickBody = e.closest(".ans");
-      pickLast = e;
-      setPicked(e, true);
-      syncBar();
+      var lines = Array.prototype.slice.call(e.closest(".ans").querySelectorAll("[data-bk]")), i = lines.indexOf(e);
+      picked = { lines: lines, from: i, to: i, drag: !!drag };
+      telegramSwipes(false);
+      paintPicked();
+      placePop();
       try { e.focus({ preventScroll: true }); } catch (err) { /* focus is unavailable */ }
     }
     function stopPicking() {
       if (!picked) { return; }
-      picked.forEach(function (e) { e.classList.remove("picked"); });
-      picked = pickBody = pickLast = null;
-      syncBar();
+      picked.lines.forEach(function (e) { e.classList.remove("picked"); });
+      picked = null;
+      telegramSwipes(true);
+      placePop();
     }
-    function pick(e, range) {
-      if (e.closest(".ans") !== pickBody) {
+    // pickTo extends the nearest side to a line outside the picked ones; a line
+    // inside them becomes the last one.
+    function pickTo(e) {
+      var i = picked.lines.indexOf(e);
+      if (i < 0) {
         toast({ ok: false, message: "Pick lines of the same answer." });
         return;
       }
-      if (range && pickLast) {
-        var all = Array.prototype.slice.call(pickBody.querySelectorAll("[data-bk]"));
-        var from = all.indexOf(pickLast), to = all.indexOf(e);
-        all.slice(Math.min(from, to), Math.max(from, to) + 1).forEach(function (b) { setPicked(b, true); });
-      } else {
-        setPicked(e, picked.indexOf(e) < 0);
-      }
-      pickLast = e;
+      if (i < picked.from) { picked.from = i; } else { picked.to = i; }
       hap("light");
-      syncBar();
+      paintPicked();
+      placePop();
+    }
+    function pickedNote() {
+      var bs = pickedLines().map(function (e) { return e._bk; }), b = bs[0];
+      if (bs.length === 1) { return { id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote }; }
+      return {
+        id: b.item + ":m" + bs.map(function (x) { return x.ord; }).join("-"), item: b.item, at: b.at, ord: b.ord,
+        quote: bs.map(function (x) { return x.quote; }).join("\n"),
+        ids: bs.map(function (x) { return x.id; }), parts: bs.map(function (x) { return x.quote; })
+      };
     }
     function notePicked() {
-      if (!picked || !picked.length) { return; }
-      var bs = picked.map(function (e) { return e._bk; }).sort(function (a, b) { return a.ord - b.ord; });
-      var first = picked.filter(function (e) { return e._bk === bs[0]; })[0];
-      stopPicking();
-      if (bs.length === 1) { openBlock(first); return; }
-      noteSheet({
-        id: bs[0].item + ":m" + bs.map(function (b) { return b.ord; }).join("-"), item: bs[0].item, at: bs[0].at, ord: bs[0].ord,
-        quote: bs.map(function (b) { return b.quote; }).join("\n"),
-        ids: bs.map(function (b) { return b.id; }), parts: bs.map(function (b) { return b.quote; })
+      var o = pickedNote(), before = find(o.id);
+      noteSheet(o, null, function () {
+        if (find(o.id) !== before) { stopPicking(); return; }
+        setTimeout(placePop, 320); // after the page is back at its position
       });
+      placePop();
     }
-    pickCancel.addEventListener("click", stopPicking);
-    pickNote.addEventListener("click", notePicked);
+    function quickPicked(text) {
+      var o = pickedNote(), old = find(o.id);
+      if (old && noteKind(old) === "comment") { notePicked(); return; } // do not replace a written note unseen
+      o.note = text;
+      o.ts = old ? old.ts : Date.now();
+      var n = picked.to - picked.from + 1;
+      setNote(o);
+      stopPicking();
+      toast({ ok: true, message: text + " saved on " + n + (n === 1 ? " line." : " lines.") });
+    }
     document.addEventListener("keydown", function (ev) {
       if (picked && ev.key === "Escape" && !ev.defaultPrevented && !hasOpenSheet()) { ev.preventDefault(); stopPicking(); }
     });
+    var popTimer = null;
+    function placePopSoon() { clearTimeout(popTimer); popTimer = setTimeout(placePop, 150); }
+    window.addEventListener("scroll", placePopSoon, { passive: true });
+    window.addEventListener("resize", placePopSoon);
+
+    // --- press and hold, then drag ---
+    var holdTime = 400, holdSlop = 10;
+    var hold = null, heldAt = 0; // hold: { line, x, y, start, last, on, timer, frame }
+    function lineAt(y) {
+      var best = null, least = Infinity;
+      picked.lines.forEach(function (e) {
+        var r = e.getBoundingClientRect(), d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+        if (d <= least) { least = d; best = e; } // the later of two is the inner one
+      });
+      return best;
+    }
+    function dragTo(y) {
+      hold.y = y;
+      var i = picked.lines.indexOf(lineAt(y));
+      if (i === hold.last) { return; }
+      hold.last = i;
+      picked.from = Math.min(hold.start, i);
+      picked.to = Math.max(hold.start, i);
+      hap("light");
+      paintPicked();
+    }
+    // Near the top or the bottom, the page scrolls under the finger.
+    function dragScroll() {
+      if (!hold || !hold.on) { return; }
+      var top = document.querySelector(".top").getBoundingClientRect().bottom + 40, low = bar.getBoundingClientRect().top - 40;
+      var by = hold.y < top ? (hold.y - top) / 6 : hold.y > low ? (hold.y - low) / 6 : 0;
+      if (by) {
+        window.scrollBy(0, Math.max(-14, Math.min(14, by)));
+        dragTo(hold.y);
+      }
+      hold.frame = window.requestAnimationFrame(dragScroll);
+    }
+    function endHold() {
+      if (!hold) { return false; }
+      var on = hold.on;
+      clearTimeout(hold.timer);
+      window.cancelAnimationFrame(hold.frame);
+      hold.line.classList.remove("pressed");
+      hold = null;
+      if (on && picked) { picked.drag = false; placePop(); }
+      return on;
+    }
+    function holdToPick(body) {
+      body.addEventListener("touchstart", function (ev) {
+        endHold();
+        var b = ev.touches.length === 1 && !(ev.target.closest && ev.target.closest("a,button")) && blockOf(ev.target, body);
+        if (!b) { return; }
+        var t = ev.touches[0];
+        hold = { line: b, x: t.clientX, y: t.clientY };
+        b.classList.add("pressed");
+        hold.timer = setTimeout(function () {
+          b.classList.remove("pressed");
+          hold.on = true;
+          startPicking(b, true);
+          hold.start = hold.last = picked.from;
+          hap("light");
+          hold.frame = window.requestAnimationFrame(dragScroll);
+        }, holdTime);
+      }, { passive: true });
+      body.addEventListener("touchmove", function (ev) {
+        if (!hold) { return; }
+        var t = ev.touches[0];
+        if (hold.on) {
+          if (ev.cancelable) { ev.preventDefault(); }
+          dragTo(t.clientY);
+        } else if (Math.abs(t.clientX - hold.x) > holdSlop || Math.abs(t.clientY - hold.y) > holdSlop) { endHold(); } // a scroll
+      }, { passive: false });
+      body.addEventListener("touchend", function (ev) {
+        if (!endHold()) { return; }
+        if (ev.cancelable) { ev.preventDefault(); }
+        heldAt = Date.now();
+      });
+      body.addEventListener("touchcancel", endHold);
+      body.addEventListener("contextmenu", function (ev) { if (hold) { ev.preventDefault(); } });
+    }
 
     var bookmarkIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.75 3.75h10.5A1.75 1.75 0 0 1 19 5.5V21l-7-4.25L5 21V5.5a1.75 1.75 0 0 1 1.75-1.75Z"/></svg>';
     var savedBookmarkIcon = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.75 3.75h10.5A1.75 1.75 0 0 1 19 5.5V21l-7-4.25L5 21V5.5a1.75 1.75 0 0 1 1.75-1.75Z"/></svg>';
@@ -5839,14 +5959,16 @@
 
     // wire makes the blocks of body tappable.
     function wire(body, it) {
+      holdToPick(body);
       body.addEventListener("click", function (ev) {
+        if (Date.now() - heldAt < 350) { return; } // the end of a hold, not a tap
         if (ev.target.closest && ev.target.closest("a")) { return; }
         var s = window.getSelection && window.getSelection();
         if (!ev.shiftKey && s && !s.isCollapsed && String(s).trim()) { return; } // the reader is selecting
         var b = blockOf(ev.target, body);
         if (!b) { return; }
         if (ev.shiftKey && s) { s.removeAllRanges(); } // Shift+click also selects text
-        if (picked) { pick(b, ev.shiftKey); return; }
+        if (picked) { pickTo(b); return; }
         if (ev.shiftKey) { startPicking(b); return; }
         openBlock(b);
       });
@@ -5856,7 +5978,7 @@
         if (!ev.target._bk) { return; }
         ev.preventDefault();
         if (picked && ev.key === "Enter" && !ev.shiftKey) { notePicked(); return; }
-        if (picked) { pick(ev.target, false); return; }
+        if (picked) { pickTo(ev.target); return; }
         if (ev.shiftKey) { startPicking(ev.target); return; }
         openBlock(ev.target);
       });
@@ -5934,7 +6056,8 @@
     // --- a note on a selection ---
     var sel = null, hideTimer = null;
     function hidePill() { pill.hidden = true; sel = null; }
-    if (!externalAnswerMode) {
+    var touchOnly = window.matchMedia && window.matchMedia("(hover: none) and (pointer: coarse)").matches; // a hold picks lines there
+    if (!externalAnswerMode && !touchOnly) {
       document.addEventListener("selectionchange", function () {
         clearTimeout(hideTimer);
         hideTimer = setTimeout(function () {
