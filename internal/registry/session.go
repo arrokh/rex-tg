@@ -275,6 +275,7 @@ func (r *Registry) AdoptVerifiedCodexStatus(ctx context.Context, evidence Verifi
 		target.Executable == "" || target.Verify == nil || evidence.NativeID == "" || evidence.Transcript == "" || evidence.CWD == "" {
 		return nil, false, nil
 	}
+	r.touch(target.Block)
 	thread, old, current, err := r.st.CurrentTopicConversation(ctx, target.ThreadID, evidence.ConversationID)
 	if err != nil || !current || thread.Status != store.ThreadOffline || thread.ChatID != target.ChatID ||
 		thread.MessageThreadID != target.MessageThreadID || old.Runtime != agents.Codex || old.NativeID != evidence.NativeID ||
@@ -426,6 +427,7 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 	}
 	if movedFrom && oldPane.ID != pane.ID {
 		out = append(out, Change{Kind: SessionStopped, PaneID: oldPane.ID, ConversationID: conv.ID, Block: oldPane.Block})
+		r.touch(oldPane.Block)
 		if om, ok := r.panes[oldPane.ID]; ok {
 			om.hasProc = false
 			if err := r.clearState(ctx, oldPane.ID, om); err != nil {

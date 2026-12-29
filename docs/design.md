@@ -89,7 +89,7 @@ The core makes only outgoing connections, to Telegram and to Rex. It polls Teleg
 
 The Rex gateway uses the CLI, not the server socket. The Rex skill guide asks tools to use the CLI's commands instead of the socket. The CLI path is set in the config, because `rex` is not on `PATH` in every shell.
 
-Scans run when you use `/agents`, when Rex events show a change, and every 30 seconds as a safety net. A scan calls `rex ls`, `rex block ls`, and the block methods `process` and `program_status`.
+Scans run when you use `/agents`, when Rex events show a change, and every 30 seconds as a safety net. A scan calls `rex ls`, `rex block ls`, and the block methods `process` and `program_status`. A scan makes at most 4 of these calls at once, without holding the registry's lock, so the agent list does not wait for Rex. When a hook, an event, or a signal reaches a pane during these calls, the scan reads that pane again before it applies it.
 
 ## 4. Main flows
 

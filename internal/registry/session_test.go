@@ -811,10 +811,18 @@ func TestScanKeepsPaneThatMovedMeanwhile(t *testing.T) {
 	e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))
 	e.claudeHook("b1", "SessionStart", "c1", "startup", e.at(1))
 	th := e.link(e.conv(agents.Claude, "c1"))
+	// The lists are read at once: hold the old session's list until the tab
+	// left it for the new session, whose list was already read.
+	moved := make(chan struct{})
+	e.rx.beforeBlocks = func(s string) {
+		if s == sess1 {
+			<-moved
+		}
+	}
 	e.rx.afterBlocks = func(s string) {
 		if s == sess0 {
-			e.rx.afterBlocks = nil
 			moveBlock(e.rx, sess1, sess0, "b1")
+			close(moved)
 		}
 	}
 	mustScan(e)

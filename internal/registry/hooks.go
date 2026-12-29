@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"rex-tg/internal/agents"
@@ -62,6 +63,7 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 	if rep.RexBlock == "" || !rep.Runtime.Valid() {
 		return nil, nil
 	}
+	r.touch(rep.RexBlock)
 	if rep.RexSession == "" {
 		session, err := r.sessionForBlock(ctx, rep.RexBlock)
 		if err != nil {
@@ -342,6 +344,7 @@ func (r *Registry) hookSession(ctx context.Context, rt agents.Runtime, event str
 func (r *Registry) RexEvent(ctx context.Context, ev rex.Event) ([]Change, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.touch(ev.BlockID)
 	now := r.opt.Now()
 	switch ev.Type {
 	case rex.BlockClosed:
@@ -396,10 +399,6 @@ func (r *Registry) applyRecord(ctx context.Context, pane store.Pane, rec rex.Sta
 	return r.signal(ctx, pane, mem, rec.State, rec.Kind, rec.Msg, at, false, now)
 }
 
-// Scan reads all Rex sessions and blocks. It finds agents that started while
-// the daemon was away, retries the guess for unresolved panes, takes in the
-// current Rex status of every agent, and marks panes gone that Rex no longer
-// lists. When Rex cannot be read completely, no pane is marked gone.
 // logScanErr logs a failed call of a scan. A session or block that closed
 // during the scan is normal (the next scan sees it gone), so it is a debug
 // line, not a warning.
@@ -411,33 +410,128 @@ func (r *Registry) logScanErr(msg, key, id string, err error) {
 	r.opt.Logger.Warn(msg, key, id, "err", err)
 }
 
+// scanCalls is how many rex calls a scan runs at once.
+const scanCalls = 4
+
+// blockRead is what Rex said about one block.
+type blockRead struct {
+	proc      rex.Process
+	procErr   error
+	status    []rex.StatusRecord // read only when an agent is in front
+	statusErr error
+}
+
+func (r *Registry) readBlock(ctx context.Context, session, block string) (b blockRead) {
+	b.proc, b.procErr = r.rx.Process(ctx, session, block)
+	if b.procErr != nil {
+		return b
+	}
+	if _, isAgent := Detect(r.opt.Rules, b.proc.Foreground); isAgent {
+		b.status, b.statusErr = r.rx.ProgramStatus(ctx, session, block)
+	}
+	return b
+}
+
+// sessionRead is what Rex said about one session. reads[i] is of blocks[i].
+type sessionRead struct {
+	blocks []rex.Block
+	err    error
+	reads  []blockRead
+}
+
+// readSessions reads the blocks of all sessions. It takes no lock.
+func (r *Registry) readSessions(ctx context.Context, sessions []rex.Session) []sessionRead {
+	out := make([]sessionRead, len(sessions))
+	var wg sync.WaitGroup
+	free := make(chan struct{}, scanCalls)
+	run := func(f func()) {
+		free <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-free; wg.Done() }()
+			f()
+		}()
+	}
+	for i, sess := range sessions {
+		run(func() { out[i].blocks, out[i].err = r.rx.Blocks(ctx, sess.ID) })
+	}
+	wg.Wait()
+	for i, sess := range sessions {
+		if out[i].err != nil {
+			continue
+		}
+		out[i].reads = make([]blockRead, len(out[i].blocks))
+		for j, b := range out[i].blocks {
+			run(func() { out[i].reads[j] = r.readBlock(ctx, sess.ID, b.ID) })
+		}
+	}
+	wg.Wait()
+	return out
+}
+
+// touch records that the registry learned something about a block while a
+// scan reads Rex. The caller holds r.mu.
+//
+// Every method that learns about a block calls it, also when nothing changes:
+// what a scan read before may be older. The scan then drops its read of that
+// block and reads it again under the lock. Without a running scan, touched is
+// nil and there is nothing to record.
+func (r *Registry) touch(block string) {
+	if r.touched != nil {
+		r.touched[block] = true
+	}
+}
+
+// Scan reads all Rex sessions and blocks. It finds agents that started while
+// the daemon was away, retries the guess for unresolved panes, takes in the
+// current Rex status of every agent, and marks panes gone that Rex no longer
+// lists. When Rex cannot be read completely, no pane is marked gone.
+//
+// Rex is slow to read, so Scan reads it without r.mu and takes the lock only
+// to apply the results. Scans run one at a time.
 func (r *Registry) Scan(ctx context.Context) ([]Change, error) {
+	r.scanMu.Lock()
+	defer r.scanMu.Unlock()
+
+	r.mu.Lock()
+	r.touched = map[string]bool{}
+	// Taken before the reads, so that they never look newer than they are.
+	now := r.opt.Now()
+	r.mu.Unlock()
+
+	sessions, err := r.rx.Sessions(ctx)
+	var reads []sessionRead
+	if err == nil {
+		reads = r.readSessions(ctx, sessions)
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	now := r.opt.Now()
-	sessions, err := r.rx.Sessions(ctx)
+	defer func() { r.touched = nil }()
 	if err != nil {
 		return nil, fmt.Errorf("registry: list sessions: %w", err)
 	}
 	var out []Change
 	seen := map[string]bool{}
 	complete := true
-	for _, sess := range sessions {
-		blocks, err := r.rx.Blocks(ctx, sess.ID)
-		if err != nil {
+	for i, sess := range sessions {
+		if err := reads[i].err; err != nil {
 			complete = false
 			r.logScanErr("scan: list blocks", "session", sess.ID, err)
 			continue
 		}
-		for _, b := range blocks {
+		for j, b := range reads[i].blocks {
 			seen[b.ID] = true
-			proc, err := r.rx.Process(ctx, sess.ID, b.ID)
-			if err != nil {
+			read, readAt := reads[i].reads[j], now
+			if r.touched[b.ID] {
+				read, readAt = r.readBlock(ctx, sess.ID, b.ID), r.opt.Now()
+			}
+			if read.procErr != nil {
 				complete = false
-				r.logScanErr("scan: process", "block", b.ID, err)
+				r.logScanErr("scan: process", "block", b.ID, read.procErr)
 				continue
 			}
-			ch, err := r.syncPane(ctx, sess.ID, b.ID, b.Label, proc, false, now)
+			ch, err := r.syncPane(ctx, sess.ID, b.ID, b.Label, read.proc, false, readAt)
 			if err != nil {
 				return out, err
 			}
@@ -449,11 +543,11 @@ func (r *Registry) Scan(ctx context.Context) ([]Change, error) {
 			if !ok || !r.memFor(ctx, pane).hasProc {
 				continue
 			}
-			recs, err := r.rx.ProgramStatus(ctx, sess.ID, b.ID)
-			if err != nil {
-				r.logScanErr("scan: program status", "block", b.ID, err)
+			if read.statusErr != nil {
+				r.logScanErr("scan: program status", "block", b.ID, read.statusErr)
 				continue
 			}
+			recs := read.status
 			if len(recs) == 0 {
 				continue
 			}
@@ -463,7 +557,7 @@ func (r *Registry) Scan(ctx context.Context) ([]Change, error) {
 					newest = rec
 				}
 			}
-			ch, err = r.applyRecord(ctx, pane, newest, time.Time{}, now)
+			ch, err = r.applyRecord(ctx, pane, newest, time.Time{}, readAt)
 			if err != nil {
 				return out, err
 			}
@@ -499,7 +593,8 @@ func (r *Registry) Scan(ctx context.Context) ([]Change, error) {
 			continue
 		}
 		// A tab that moved while the sessions were read can be in none of
-		// the lists.
+		// the lists, and so can a pane that appeared after them.
+		// paneClosedOrMoved asks Rex again before it marks a pane gone.
 		ch, err := r.paneClosedOrMoved(ctx, p, now)
 		if err != nil {
 			r.logScanErr("scan: find pane", "block", p.Block, err)

@@ -144,13 +144,15 @@ type paneMem struct {
 }
 
 // Registry is the pane and session registry. It is safe for concurrent use;
-// calls run one at a time.
+// calls run one at a time, but Scan reads Rex without the lock.
 type Registry struct {
 	st  *store.Store
 	rx  RexAPI
 	opt Options
 
+	scanMu          sync.Mutex // one scan at a time; taken before mu
 	mu              sync.Mutex
+	touched         map[string]bool // by block ID, while a scan reads Rex (see touch)
 	panes           map[int64]*paneMem
 	recreateTargets map[int64]RecreateResumeTarget
 }
