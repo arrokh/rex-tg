@@ -565,6 +565,10 @@ func answerBookmarked(ctx context.Context, st *store.Store, row store.OutboxRow,
 
 // answerEventKey is the transcript key of an answer's outbox key.
 func answerEventKey(key string) string {
+	if rest, ok := strings.CutPrefix(key, lastKeyPrefix); ok {
+		_, key, _ = strings.Cut(rest, ":")
+		return key
+	}
 	return strings.TrimPrefix(strings.TrimPrefix(key, "held:"), "backfill:")
 }
 
@@ -572,11 +576,11 @@ func outboxKeyBelongsToSession(key, session string) bool {
 	if key == "" || session == "" {
 		return false
 	}
-	for _, prefix := range []string{session, "backfill:" + session, "held:" + session} {
-		for _, sep := range []string{":", "@"} {
-			if strings.HasPrefix(key, prefix+sep) {
-				return true
-			}
+	// A repeat (last:) does not count: its answer has a row already.
+	event := strings.TrimPrefix(strings.TrimPrefix(key, "held:"), "backfill:")
+	for _, sep := range []string{":", "@"} {
+		if strings.HasPrefix(event, session+sep) {
+			return true
 		}
 	}
 	return false

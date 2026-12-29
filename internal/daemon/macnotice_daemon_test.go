@@ -202,7 +202,7 @@ func TestLastCommandKeepsTheAnswerItCannotQueue(t *testing.T) {
 	sqliteExec(t, e.cfg.DBPath(), `CREATE TRIGGER fail_answer BEFORE INSERT ON outbox
 		WHEN NEW.kind='answer' BEGIN SELECT RAISE(ABORT, 'forced answer failure'); END`)
 	e.say(thread, "/last")
-	e.waitText(thread, "It is kept. Send /last again.")
+	e.waitText(thread, "Could not post the answer now. Send /last again.")
 	if m, _ := e.message(note.ID); m.Markup == nil {
 		t.Error("the notice lost its button")
 	}
@@ -271,16 +271,32 @@ func TestLastCommandFollowsTheMacUntilOff(t *testing.T) {
 	e.never("a held answer", 400*time.Millisecond, func() bool { return e.hasText(thread, "fourth answer") })
 }
 
-func TestLastCommandWithoutHeldAnswerStaysInTelegram(t *testing.T) {
+// Without a hold, /last reads the session's transcript. It sends the answer
+// again when the topic has it already, once per command.
+func TestLastCommandSendsTheAnswerAgain(t *testing.T) {
 	e, p, thread := piTopic(t, "pi-last-empty")
 	p.User("a turn already shown in the topic")
 	p.Final("the answer already in the topic")
 	e.waitText(thread, "the answer already in the topic")
-	e.say(thread, "/last")
-	e.waitText(thread, "There is no held Mac answer to post")
-	if got := e.countText(thread, "the answer already in the topic"); got != 1 {
-		t.Fatalf("/last duplicated an answer already in the topic: %d copies", got)
+	for want := 2; want <= 3; want++ {
+		e.say(thread, "/last")
+		e.waitFor("another copy", func() bool { return e.countText(thread, "the answer already in the topic") == want })
 	}
+
+	// While the agent works, the answer is the one before, and /last says so.
+	p.User("a long job")
+	p.ToolCall("c1", "make")
+	e.setStatus("working", "")
+	e.waitText(thread, "⏳ Working…")
+	e.say(thread, "/last")
+	e.waitText(thread, "still working; this is its last finished answer")
+	e.never("an extra copy", 300*time.Millisecond, func() bool { return e.countText(thread, "the answer already in the topic") != 4 })
+
+	if err := os.Rename(p.Path, p.Path+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	e.say(thread, "/last")
+	e.waitText(thread, "Could not read this session's transcript")
 	e.say(0, "/last")
 	e.waitText(0, "Use this inside a topic")
 	if len(e.pastes()) != 0 {
@@ -375,7 +391,7 @@ func TestMacNoticeOffAfterARestartClearsTheHold(t *testing.T) {
 	e.pressButton(old, old.Markup.InlineKeyboard[0][0].CallbackData) // a tap that was on its way
 	e.waitFor("the refusal", func() bool {
 		for _, s := range e.callbackTexts() {
-			if strings.Contains(s, "no held Mac answer") {
+			if strings.Contains(s, "no longer in use") {
 				return true
 			}
 		}
