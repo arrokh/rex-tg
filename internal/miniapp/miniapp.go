@@ -328,7 +328,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
 		s.headers(w, "text/html; charset=utf-8")
 		external := r.URL.Query().Get("from") == "external-bookmarks" || r.URL.Query().Get("from") == "external-answer"
-		shell := appHTML
+		var shell []byte
 		if r.URL.Query().Get("from") == "external-annotate" {
 			s.externalAnnotate(w, r)
 			return
@@ -337,7 +337,7 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("X-Frame-Options", "DENY")
 			policy := strings.Replace(w.Header().Get("Content-Security-Policy"), " https://telegram.org", "", 1)
 			w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
-			shell = bytes.Replace(appHTML, []byte(telegramWebAppScript), nil, 1)
+			shell = bytes.Replace(appShell, []byte(telegramWebAppScript), nil, 1)
 		} else if r.URL.Query().Get("local") == "1" {
 			if !s.localShellRequest(r) {
 				http.Error(w, "Open the local Board with rex-tg open.", http.StatusForbidden)
@@ -346,27 +346,19 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("X-Frame-Options", "DENY")
 			policy := strings.Replace(w.Header().Get("Content-Security-Policy"), " https://telegram.org", "", 1)
 			w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
-			shell = bytes.Replace(appHTML, []byte(telegramWebAppScript), nil, 1)
+			shell = bytes.Replace(appShell, []byte(telegramWebAppScript), nil, 1)
+		} else {
+			writeUnlessKnown(w, r, appShell, version(appShell))
+			return
 		}
 		_, _ = w.Write(shell)
 	})
-	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) {
-		s.headers(w, "text/javascript; charset=utf-8")
-		_, _ = w.Write(appJS)
-	})
+	mux.HandleFunc("GET /app.js", s.script(appJS))
+	mux.HandleFunc("POST /api/timing", s.timing)
 	mux.HandleFunc("GET /dashboard", s.dashboardShell)
-	mux.HandleFunc("GET /dashboard.js", func(w http.ResponseWriter, r *http.Request) {
-		s.headers(w, "text/javascript; charset=utf-8")
-		_, _ = w.Write(dashboardJS)
-	})
-	mux.HandleFunc("GET /dashboard-analysis.js", func(w http.ResponseWriter, r *http.Request) {
-		s.headers(w, "text/javascript; charset=utf-8")
-		_, _ = w.Write(dashboardAnalysisJS)
-	})
-	mux.HandleFunc("GET /dashboard-auth.js", func(w http.ResponseWriter, r *http.Request) {
-		s.headers(w, "text/javascript; charset=utf-8")
-		_, _ = w.Write(dashboardAuthJS)
-	})
+	mux.HandleFunc("GET /dashboard.js", s.script(dashboardJS))
+	mux.HandleFunc("GET /dashboard-analysis.js", s.script(dashboardAnalysisJS))
+	mux.HandleFunc("GET /dashboard-auth.js", s.script(dashboardAuthJS))
 	mux.HandleFunc("GET /ui-sdk-0.1.0-beta.24.js", func(w http.ResponseWriter, r *http.Request) {
 		s.headers(w, "text/javascript; charset=utf-8")
 		w.Header().Set("Content-Encoding", "gzip")
@@ -428,12 +420,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/templates", s.templateList)
 	mux.HandleFunc("POST /api/templates", s.templateAction)
 	mux.HandleFunc("POST /api/templates/send", s.templateSend)
+	handler := s.speed(mux)
 	if !s.tailnet {
-		return mux
+		return handler
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.localShellRequest(r) || (isLocalBootstrapPath(r.URL.Path) && localRequest(r)) || s.localSessionOK(r) {
-			mux.ServeHTTP(w, r)
+			handler.ServeHTTP(w, r)
 			return
 		}
 		if !fromTailnet(r) {
@@ -449,7 +442,7 @@ func (s *Server) Handler() http.Handler {
 			_, _ = w.Write(notInTailnetHTML)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		handler.ServeHTTP(w, r)
 	})
 }
 

@@ -158,6 +158,42 @@ func TestMacFollowEndsWithTheSession(t *testing.T) {
 	}
 }
 
+// Only a person who types on the Mac after /last ends its focus.
+func TestWhatEndsTheFocusOfLast(t *testing.T) {
+	f := newRenameFixture(t, false, false)
+	f.d.cfg.Display.MacNotice = true
+	last := time.Now()
+	ends := func(e agents.Event, echo bool) bool {
+		t.Helper()
+		if err := f.d.st.Set(f.d.ctx, macFollowKey(f.th.ID), fmt.Sprintf("%d:%d", f.conv.ID, last.UnixMilli())); err != nil {
+			t.Fatal(err)
+		}
+		got := f.d.focusBackOnMac(f.th, e, echo, last)
+		if got == f.d.followsMac(f.th) {
+			t.Errorf("ended %v, but follows %v", got, !got)
+		}
+		return got
+	}
+	after := agents.Event{Kind: agents.UserPrompt, At: last.Add(time.Second)}
+	auto := after
+	auto.Auto = true
+	if ends(after, true) || ends(auto, false) || ends(agents.Event{Kind: agents.UserPrompt, At: last.Add(-time.Second)}, false) {
+		t.Error("a prompt from Telegram, from no person, or from before /last ended the focus")
+	}
+	f.d.terminalEnter.Store(f.th.ID, last)
+	if ends(after, false) {
+		t.Error("a prompt from the Terminal page ended the focus")
+	}
+	f.d.terminalEnter.Delete(f.th.ID)
+	if !ends(after, false) {
+		t.Error("a prompt typed on the Mac did not end the focus")
+	}
+	f.d.cfg.Display.MacNotice = false
+	if ends(after, false) {
+		t.Error("the focus ended although nothing is held")
+	}
+}
+
 // A restart takes back a queued /rename without a name, and says so once.
 func TestRestartTakesBackAQueuedAutoName(t *testing.T) {
 	f := newRenameFixture(t, false, false)

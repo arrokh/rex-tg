@@ -266,6 +266,14 @@ func (t *Tracker) SteeredPrompt() {
 	t.commentary, t.commentaryKey, t.commentaryPending = "", "", false
 }
 
+// KeepShown lets the running turn end in Telegram, also when a prompt typed on
+// the Mac joins it. The turns after it are held as usual.
+func (t *Tracker) KeepShown() {
+	if t.ph == phActive {
+		t.fromTG = true
+	}
+}
+
 // TerminalPrompt says that the prompt of the next event was typed in the Mini
 // App's Terminal. The user is not at the Mac then: the topic shows the prompt
 // and the answer, and holds nothing.

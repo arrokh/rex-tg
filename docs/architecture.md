@@ -532,7 +532,7 @@ An unlinked Threaded Mode topic acts as the main chat. These commands also work 
 | Command | Effect / restrictions |
 | --- | --- |
 | `/info` | Show session, pane, state, folder, and settings. |
-| `/last`, `/last off` | Post the session's last finished answer, and show later Mac chats of this session in the topic; `off` stops that. |
+| `/last`, `/last off` | Post the session's last finished answer, and move the focus to the topic until the next prompt typed on the Mac; `off` ends that at once. |
 | `/bookmark`, `/b` | Save the message being replied to; repeated saves do not duplicate it. |
 | `/bookmarks` | Open the global saved-messages page in the Mini App. |
 | `/screen [lines]` | Send a redacted screen picture. Default 30 requested lines; maximum 80 requested, picture limited to 60 lines/200 columns. |

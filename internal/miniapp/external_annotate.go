@@ -72,7 +72,7 @@ func (s *Server) externalAnnotate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Frame-Options", "DENY")
 	policy := strings.Replace(w.Header().Get("Content-Security-Policy"), " https://telegram.org", "", 1)
 	w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
-	shell := bytes.Replace(appHTML, []byte(telegramWebAppScript), nil, 1)
+	shell := bytes.Replace(appShell, []byte(telegramWebAppScript), nil, 1)
 	shell = bytes.Replace(shell, []byte(`<main id="page" class="note">Loading…</main>`), page.Bytes(), 1)
 	_, _ = w.Write(shell)
 }

@@ -671,8 +671,14 @@ func (d *daemon) onBatch(ev evBatch) {
 					}
 				}
 			}
-			if e.Kind == agents.UserPrompt && d.typedInTerminal(th.ID, now) {
-				tr.TerminalPrompt()
+			if e.Kind == agents.UserPrompt {
+				if d.typedInTerminal(th.ID, now) {
+					tr.TerminalPrompt()
+				}
+				if d.focusBackOnMac(th, e, echo, now) {
+					tr.KeepShown() // /last promised the answer of a running turn
+					tr.SetSettings(d.settings(th))
+				}
 			}
 			actions := tr.Event(e, echo, now)
 			if steered {

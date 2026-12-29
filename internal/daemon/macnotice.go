@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"rex-tg/internal/agents"
 	"rex-tg/internal/sender"
 	"rex-tg/internal/store"
 	"rex-tg/internal/telegram"
@@ -30,7 +33,8 @@ import (
 // macAnswerData is the callback data of the "📄 Last answer" button.
 const (
 	macAnswerData = "ma"
-	macFollowText = "Chats typed on the Mac in this session now come here too. /last off stops that."
+	macShownText  = "Chats typed on the Mac come here too, as mac_notice is off."
+	macFollowText = "This session's chats come here until you type on the Mac again. /last off stops that now."
 	lastKeyPrefix = "last:" // the outbox key of a repeated answer: last:<update>:<event key>
 )
 
@@ -353,7 +357,8 @@ func macMarkup(button bool) *telegram.InlineKeyboardMarkup {
 func macFollowKey(thread int64) string { return fmt.Sprintf("mac_follow:%d", thread) }
 
 // followsMac reports whether /last moved the focus of this topic's session to
-// Telegram: its Mac turns are then shown, not held. The stored value names the
+// Telegram: its turns are then shown, not held. The next prompt typed on the
+// Mac takes the focus back (focusBackOnMac). The stored value names the
 // conversation, so the focus ends when the agent starts another session. It is
 // then forgotten, so a return to the old session does not bring it back (core).
 func (d *daemon) followsMac(th store.Thread) bool {
@@ -361,13 +366,35 @@ func (d *daemon) followsMac(th store.Thread) bool {
 	if err != nil || !ok || th.CurrentConversationID <= 0 {
 		return false
 	}
-	if v == fmt.Sprint(th.CurrentConversationID) {
+	if conv, _, _ := strings.Cut(v, ":"); conv == fmt.Sprint(th.CurrentConversationID) {
 		return true
 	}
 	if err := d.forgetMacFollow(th.ID); err != nil {
 		d.log.Warn("mac follow: forget", "err", err)
 	}
 	return false
+}
+
+// focusBackOnMac ends the focus of /last when a person typed this prompt on
+// the Mac after it (core). It reports whether it did.
+func (d *daemon) focusBackOnMac(th store.Thread, prompt agents.Event, echo bool, now time.Time) bool {
+	if echo || prompt.Auto || !d.cfg.Display.MacNotice || d.typedInTerminal(th.ID, now) || !d.followsMac(th) {
+		return false
+	}
+	v, _, err := d.st.Get(d.ctx, macFollowKey(th.ID))
+	if err != nil {
+		return false
+	}
+	_, since, _ := strings.Cut(v, ":")
+	if at, err := strconv.ParseInt(since, 10, 64); err == nil && !prompt.At.IsZero() && prompt.At.UnixMilli() <= at {
+		return false // typed before /last, and only read now
+	}
+	if err := d.forgetMacFollow(th.ID); err != nil {
+		d.log.Warn("mac follow: forget", "err", err)
+		return false
+	}
+	d.boardDirty()
+	return true
 }
 
 func (d *daemon) forgetMacFollow(thread int64) error {
@@ -482,12 +509,14 @@ func (d *daemon) onLastAnswer(ev evLastAnswer) {
 		}
 	}
 	follow := macFollowText
-	if d.followsMac(th) {
-		follow = "Chats typed on the Mac already come here. /last off stops that."
-	} else if err := d.st.Set(d.ctx, macFollowKey(th.ID), fmt.Sprint(th.CurrentConversationID)); err != nil {
+	if !d.cfg.Display.MacNotice {
+		follow = macShownText
+	}
+	was := d.followsMac(th)
+	if err := d.st.Set(d.ctx, macFollowKey(th.ID), fmt.Sprintf("%d:%d", th.CurrentConversationID, d.now().UnixMilli())); err != nil {
 		d.log.Warn("mac follow: save", "err", err)
 		follow = "Could not save the new focus, so chats typed on the Mac stay there. Send /last again."
-	} else {
+	} else if !was {
 		// The tracker drops its hold, so a held turn that still runs shows
 		// its answer. The notice then has nothing more to say.
 		d.applySettings(th)

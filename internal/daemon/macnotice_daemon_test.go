@@ -182,7 +182,7 @@ func TestLastCommandPostsHeldMacAnswerOnce(t *testing.T) {
 	}
 
 	// The old notice's button cannot post the answer again.
-	e.waitText(thread, "now come here too")
+	e.waitText(thread, "come here until you type on the Mac")
 	e.pressButton(m, m.Markup.InlineKeyboard[0][0].CallbackData)
 	e.never("a duplicate from the button", 400*time.Millisecond, func() bool {
 		return e.countText(thread, "the latest answer") > 1
@@ -209,7 +209,7 @@ func TestLastCommandKeepsTheAnswerItCannotQueue(t *testing.T) {
 	sqliteExec(t, e.cfg.DBPath(), `DROP TRIGGER fail_answer`)
 	e.say(thread, "/last")
 	e.waitText(thread, "the latest answer")
-	e.waitText(thread, "now come here too")
+	e.waitText(thread, "come here until you type on the Mac")
 	if got := e.countText(thread, "the latest answer"); got != 1 {
 		t.Errorf("the answer was posted %d times, want 1", got)
 	}
@@ -233,42 +233,67 @@ func TestLastCommandPostsTheAnswerWithoutItsFileButton(t *testing.T) {
 		WHEN NEW.event_key LIKE '%:files' BEGIN SELECT RAISE(ABORT, 'forced file button failure'); END`)
 	e.say(thread, "/last")
 	e.waitText(thread, "the report is in")
-	e.waitText(thread, "now come here too")
+	e.waitText(thread, "come here until you type on the Mac")
 }
 
-// /last moves the focus: later Mac turns of the session show their prompts
-// and answers in the topic, also after a restart, until /last off.
-func TestLastCommandFollowsTheMacUntilOff(t *testing.T) {
+// /last moves the focus: a held turn that still runs shows its answer. The
+// next prompt typed on the Mac takes the focus back, also after a restart, and
+// for good: no command is needed.
+func TestLastCommandHoldsAgainWhenTheMacIsUsed(t *testing.T) {
 	e, p, thread := macHoldTopicSerial(t, "pi-mac-follow")
 	p.User("first on the mac")
 	e.waitText(thread, "In use on the Mac")
-
-	// The turn is still held and running: its answer comes too.
 	e.say(thread, "/last")
-	e.waitText(thread, "now come here too")
+	e.waitText(thread, "come here until you type on the Mac")
 	p.Final("first answer")
 	e.waitText(thread, "first answer")
 
-	p.User("second on the mac")
-	e.waitText(thread, "second on the mac")
-	p.Final("second answer")
-	e.waitText(thread, "second answer")
-
 	e.stop()
 	e.start()
+	notices := func(n int) func() bool {
+		return func() bool { return e.countText(thread, "In use on the Mac") == n }
+	}
+	p.User("second on the mac")
+	e.waitFor("the hold is back", notices(2))
+	p.Final("second answer")
 	p.User("third on the mac")
 	p.Final("third answer")
-	e.waitText(thread, "third answer")
-	if n := e.countText(thread, "In use on the Mac"); n != 1 {
-		t.Fatalf("notices while following = %d, want only the first", n)
-	}
+	e.never("a chat of the Mac", 400*time.Millisecond, func() bool {
+		return e.hasText(thread, "second answer") || e.hasText(thread, "third answer") || e.hasText(thread, "You (on Mac)")
+	})
+	e.say(thread, "/last off")
+	e.waitText(thread, "Nothing to stop")
+}
 
+// A prompt typed on the Mac while the turn of /last still runs joins it. The
+// answer that /last promised still comes; the next turn is held.
+func TestLastCommandKeepsTheAnswerOfAJoinedTurn(t *testing.T) {
+	e, p, thread := macHoldTopic(t, "pi-mac-joined")
+	p.User("a long task on the mac")
+	e.waitText(thread, "In use on the Mac")
+	e.say(thread, "/last")
+	e.waitText(thread, "come here until you type on the Mac")
+	time.Sleep(5 * time.Millisecond) // later than /last
+	p.User("one more thing")
+	p.Final("the answer that was promised")
+	e.waitText(thread, "the answer that was promised")
+	p.User("the next task")
+	p.Final("an answer for the mac")
+	e.never("a chat of the Mac", 400*time.Millisecond, func() bool { return e.hasText(thread, "an answer for the mac") })
+}
+
+// A prompt from Telegram keeps the focus of /last, and /last off ends it.
+func TestLastCommandKeepsTheFocusForTelegram(t *testing.T) {
+	e, p, thread := macHoldTopic(t, "pi-mac-focus")
+	e.say(thread, "/last")
+	e.waitText(thread, "come here until you type on the Mac")
+	e.say(thread, "from the phone")
+	e.waitFor("the paste", func() bool { return len(e.pastes()) == 1 })
+	p.User("from the phone")
+	p.Final("answer for the phone")
+	e.waitText(thread, "answer for the phone")
 	e.say(thread, "/last off")
 	e.waitText(thread, "no longer move here")
-	p.User("fourth on the mac")
-	e.waitFor("the hold is back", func() bool { return e.countText(thread, "In use on the Mac") == 2 })
-	p.Final("fourth answer")
-	e.never("a held answer", 400*time.Millisecond, func() bool { return e.hasText(thread, "fourth answer") })
 }
 
 // Without a hold, /last reads the session's transcript. It sends the answer

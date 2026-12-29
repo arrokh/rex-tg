@@ -5,6 +5,7 @@
 // Mini App requests carry Telegram's signed init data or the keyboard key.
 // External Bookmarks and Whole answers rely on the owner's Tailscale login.
 (function () {
+  var scriptAt = Math.round(performance.now()); // for the page timing
   var tg = window.Telegram && window.Telegram.WebApp;
   if (tg) { tg.ready(); tg.expand(); }
   function askUIAgent(message, signal) {
@@ -263,6 +264,33 @@
   // api reads path; with a body it posts it as JSON. A read (no body) with
   // wait stops after wait ms; a post is never stopped, so an action does not
   // look failed while it runs.
+  // How long the page took to open goes to rex-tg's log on the Mac: numbers
+  // only. viewKind is set once the kind of the page is known.
+  var viewKind = "", openedAt = 0;
+  function shownSoon() {
+    var view = viewKind;
+    viewKind = "";
+    if (!view || localBrowserMode || externalBookmarksMode || externalAnswerMode || externalAnnotateMode) { return; }
+    // The next frame has the content; the timeout after it runs once it is drawn.
+    requestAnimationFrame(function () {
+      setTimeout(function () {
+        var shown = Math.round(performance.now());
+        setTimeout(function () { sendTiming(view, shown); }, 1500);
+      }, 0);
+    });
+  }
+  function sendTiming(view, shown) {
+    try {
+      var nav = performance.getEntriesByType("navigation")[0];
+      var script = performance.getEntriesByType("resource").filter(function (e) { return /\/app\.js/.test(e.name); })[0];
+      api("api/timing", {
+        view: view, shown: shown, total: openedAt ? Math.round(performance.timeOrigin + shown - openedAt) : shown,
+        shell: nav ? Math.round(nav.responseEnd) : 0, script: scriptAt,
+        cached: !!script && script.transferSize === 0 && script.decodedBodySize > 0
+      }).catch(function () {});
+    } catch (e) { /* no timings here */ }
+  }
+
   function api(path, body, wait) {
     var headers;
     if (externalBookmarksMode) { headers = { "X-Rex-External-Bookmarks": "1" }; }
@@ -302,11 +330,13 @@
         }
         return body;
       });
-    }).then(function (body) {
+    }).then(function (answer) {
       clearTimeout(timer);
-      return body;
+      if (viewKind && body === undefined) { shownSoon(); }
+      return answer;
     }, function (e) {
       clearTimeout(timer);
+      if (body === undefined) { viewKind = ""; } // a later try would give a wrong time
       // Only the timer above aborts a request.
       if (e && e.name === "AbortError") { throw new Error("The Mac did not answer in time. Check the connection, then try again."); }
       throw e;
@@ -935,6 +965,7 @@
         shown = m.cols + "x" + m.rows;
         term.resize(m.cols, m.rows);
       } else if (m.type === "seed") {
+        if (viewKind) { shownSoon(); }
         wait = 700;
         seeded = true;
         term.reset();
@@ -4966,7 +4997,11 @@
     skeletons(3);
     api("api/launch?go=" + encodeURIComponent(go) + (thread ? "&t=" + encodeURIComponent(thread) : ""))
       .then(function (r) {
-        if (r.page) { location.replace(appURL({ p: r.page, from: "kb" })); return; }
+        if (r.page) {
+          try { sessionStorage.setItem("rex-tg.opened", String(performance.timeOrigin)); } catch (e) { /* only for the timing */ }
+          location.replace(appURL({ p: r.page, from: "kb" }));
+          return;
+        }
         page.removeAttribute("style");
         page.className = "";
         page.textContent = "";
@@ -5320,6 +5355,7 @@
         setTimeout(restore, 300);
       }
       hap("light");
+      var field = null;
       sheetUI(existing ? "Edit note" : "Add a note", function (box, close, setShortcut) {
         var q = el("button", "aquote", o.quote);
         q.type = "button";
@@ -5383,12 +5419,18 @@
           save();
           return true;
         });
-        setTimeout(function () { try { ta.focus(); } catch (e) { /* none */ } }, 30);
+        field = ta;
+        var content = box.parentNode;
+        controlElement(ta).id = "note-text";
+        content.setAttribute("initial-focus", "#note-text"); // the drawer must not take the focus away
       }, function () {
         if (!again) { restorePagePosition(); focusInitialBlock(true); }
         if (done) { done(); }
         if (again) { again(); }
       });
+      // iOS shows the keyboard only for a focus inside the tap itself.
+      try { field.focus({ preventScroll: true }); } catch (e) { /* none */ }
+      setTimeout(function () { try { if (document.activeElement !== controlElement(field)) { field.focus(); } } catch (e) { /* none */ } }, 30);
     }
 
     // --- the review sheet ---
@@ -6825,8 +6867,13 @@
     launch(goView, params.get("t") || "");
     return;
   }
+  try {
+    openedAt = fromKb ? Number(sessionStorage.getItem("rex-tg.opened")) || 0 : 0;
+    sessionStorage.removeItem("rex-tg.opened");
+  } catch (e) { /* only for the timing */ }
   api("api/page?id=" + encodeURIComponent(id))
     .then(function (p) {
+      viewKind = p.kind;
       pageHead(p.kind, p.title);
       canOpenExternalHTML = p.can_open_external_html === true;
       canOpenExternalVideo = p.can_open_external_video === true;
@@ -6856,6 +6903,7 @@
       scrollTables(page);
       if (p.kind === "answer") { annotatePage(p, true); }
       renderMermaid(page);
+      shownSoon();
     })
     .catch(function (e) {
       note(e.message || "This page could not be loaded.");

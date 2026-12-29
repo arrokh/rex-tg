@@ -370,6 +370,7 @@
     var answerBlock = annotateDoc.querySelector(".ans [data-bk]");
     report(!!answerBlock, "synthetic Annotate answer exposes a note target");
     answerBlock.click();
+    var focusInTap = annotateDoc.activeElement; // no wait: iOS counts only the tap itself
     await waitFor(function () { return annotateDoc.querySelector(".nhead"); }, "the Add a note drawer");
     await checkSheet(annotateDoc, ".drawer-sheet", "Add a note drawer");
     var noteInput = annotateDoc.querySelector(".drawer-sheet .atxt");
@@ -379,6 +380,7 @@
       Array.prototype.every.call(annotateDoc.querySelectorAll(".drawer-sheet .nhead button"), function (b) { return b.offsetWidth >= 44 && b.offsetHeight >= 44; }),
       "a new note has large Cancel and Save icons above the text, and Save waits for text");
     var noteField = annotateDoc.querySelector(".drawer-sheet textarea");
+    report(focusInTap === noteField && annotateDoc.activeElement === noteField, "a tap puts the focus in the note at once, so iOS shows its keyboard");
     var pressEnter = function (init) {
       return !annotateDoc.querySelector(".drawer-sheet textarea").dispatchEvent(new (annotateDoc.defaultView.KeyboardEvent)("keydown", Object.assign({ key: "Enter", bubbles: true, cancelable: true }, init)));
     };
