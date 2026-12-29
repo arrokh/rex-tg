@@ -267,7 +267,7 @@ Save any message by replying to it with `/bookmark` or `/b`, in the main chat or
 - If a slash command is still waiting after an agent error, check `/queue` and the pane in Rex; it may be waiting on an open prompt or another safety check. Do not enter the command again while queued. Later messages wait behind it. `Cancel all` cancels every waiting message in that topic.
 - `⚡ Send now` types waiting text at once. Commands and prompt notes normally wait for idle; after a terminal error, queued input can be sent as recovery input with the usual owned Rex status, registry readiness, pane, process, and prompt checks. All three agents steer: the message joins the current run.
 - Telegram splits long messages into parts. rex-tg joins parts that arrive close together into one prompt. The window is 300 ms, or 1500 ms for long messages.
-- A reply tells the agent what you reply to. Your text comes first, then `In reply to:` and the replied message as a quote (`> …`), cut at 600 characters. If you quote part of a message in Telegram, only that part is sent. A rich-message answer reaches rex-tg without its text in a reply, so rex-tg quotes the text it sent. A reply to an answer that came as a `.md` file, or to a code file, quotes its start too; a reply to an image quotes nothing.
+- A reply tells the agent what you reply to. Your text comes first, then `In reply to:` and the replied message as a quote (`> …`), cut at 600 characters. If you quote part of a message in Telegram, only that part is sent. A rich-message answer reaches rex-tg without its text in a reply, so rex-tg quotes the text it sent. A reply to an answer that came as a `.md` file, or to a code file, quotes its start too; a reply to an image quotes nothing. A [note of Claude Code](#notes-of-claude-code) is quoted whole.
 - This works for replies to the agent's messages (answers, tool lines, prompts typed on the Mac) and to your own messages. A reply to one of rex-tg's own messages (notices, alerts, cards) sends only your text. So do an agent command such as `//compact` and a shell command such as `!ls`.
 
 ### `/model` and `/effort`
@@ -351,6 +351,20 @@ The topic gets one message with the result: `✅` when the agent confirmed the c
 | Claude Code question | one per answer (☐ to tick, `Next ➡`), `Esc` | your own answer ("Type something") |
 | Codex | `Yes, proceed` (y), `don't ask again` (p), `No …` (Esc) | No (Esc) + your note |
 | pi extension dialog (a select, or a confirm) | one per answer, `Esc` | — (tap an answer) |
+
+### Notes of Claude Code
+
+Claude Code can show a short note above the input while it works: `Heads up · …` or `You should know · …`. It comes from the built-in plugin `cc-plugin-you-should-know`. Claude Code does not wait for an answer, so this is not a permission prompt.
+
+- The linked topic gets the note, with sound, and with the same choices as buttons: **Learn more**, **Knew this already**, and **Dismiss**.
+- After **Learn more**, the same message gets the explanation and the next choices.
+- To ask about a note, reply to its message with your question. rex-tg types your question together with the whole note. This also works for an old note. The button **Chat in main session** only tells you this; it does not touch the input on the Mac.
+- A button presses its digit only when the same note, with the same choice, is still on the screen, and the input is empty. Otherwise it tells you that the note has expired, or that the input has text in it. If the note does not take the digit, rex-tg removes the digit from the input.
+- When the note ends on the Mac, the buttons go away.
+- A long explanation can be too tall for the pane. Claude Code then hides the choices, so the message has no buttons for them. Make the pane taller, and the message gets the rest.
+- To turn the notes off, run `/plugin disable cc-plugin-you-should-know@builtin` in Claude Code.
+
+rex-tg reads the screen every three seconds while Claude Code works, for one minute after that, and while a note is open.
 
 ### `/screen`
 

@@ -191,6 +191,9 @@ var testTiming = daemon.Timing{
 	LiveCheck:        30 * time.Millisecond,
 	DeadlineWarn:     400 * time.Millisecond,
 	AlertFollow:      100 * time.Millisecond,
+	NoteCheck:        50 * time.Millisecond,
+	NoteAfter:        500 * time.Millisecond,
+	NoteKeyWait:      400 * time.Millisecond,
 	SwitchWait:       300 * time.Millisecond,
 	SwitchPoll:       10 * time.Millisecond,
 	LongPoll:         time.Second, // the shortest that Telegram takes

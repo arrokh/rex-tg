@@ -408,6 +408,9 @@ func (d *daemon) onCallback(u telegram.Update) {
 				}
 			}
 		}
+	case "yk":
+		d.noteButton(cb, parts[1:])
+		return
 	case "cf":
 		d.controlButton(u.UpdateID, cb, parts[1:])
 		return
