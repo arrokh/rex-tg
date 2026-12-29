@@ -38,7 +38,7 @@ func (s *rexPaneSession) setWindows(windows []rex.Window, now time.Time) {
 		if w.ID == "" {
 			continue
 		}
-		s.windows[w.ID] = w.Label
+		s.windows[w.ID], _ = bareTab(w.Label)
 		s.tabPos[w.ID] = i + 1
 		for j, block := range w.Blocks {
 			s.panePos[block] = j + 1

@@ -177,17 +177,19 @@ func TestNewAgent(t *testing.T) {
 		}
 		return wins.Windows
 	}
-	wins := tabs()
-	// Two tabs of one folder and agent get unique names.
-	if len(wins) != 2 || wins[0].Label != "my app · pi" || wins[1].Label != "my app · pi #2" {
-		t.Fatalf("tabs: %+v, want \"my app · pi\" and \"my app · pi #2\"", wins)
-	}
+	var wins []window
+	// Two tabs of one folder and agent get unique names, and the mark of a
+	// tab with a topic.
+	eventually(t, 20*time.Second, "the names of the two tabs", func() bool {
+		wins = tabs()
+		return len(wins) == 2 && wins[0].Label == "my app · pi · rex-tg" && wins[1].Label == "my app · pi #2 · rex-tg"
+	})
 
 	rx := rex.New(rexBin, rex.WithServer("unix://"+sock))
 	if err := rx.RenameWindow(context.Background(), ls.Sessions[0].ID, wins[1].ID, "[my app] Fix the login"); err != nil {
 		t.Fatal(err)
 	}
-	if wins = tabs(); wins[0].Label != "my app · pi" || wins[1].Label != "[my app] Fix the login" {
+	if wins = tabs(); wins[0].Label != "my app · pi · rex-tg" || wins[1].Label != "[my app] Fix the login" {
 		t.Fatalf("tabs after the rename: %+v", wins)
 	}
 }

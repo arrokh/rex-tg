@@ -318,6 +318,8 @@ func (d *daemon) renameTab(ctx context.Context, pl renamePlan, p store.Pane) (ta
 		}
 		return tabFollows, ""
 	}
+	d.tabMu.Lock() // no other rename between the list and this one
+	defer d.tabMu.Unlock()
 	windows, err := d.rx.Windows(ctx, p.Session)
 	if err != nil {
 		return tabSkipped, "Rex did not list the tabs"
@@ -329,9 +331,11 @@ func (d *daemon) renameTab(ctx context.Context, pl renamePlan, p store.Pane) (ta
 	var others []string
 	for _, w := range windows {
 		if w.ID != window {
-			others = append(others, w.Label)
+			name, _ := bareTab(w.Label)
+			others = append(others, name)
 		}
 	}
+	current, marked := bareTab(windows[k].Label)
 	label := pl.name
 	if pl.auto {
 		if pl.conv == nil {
@@ -341,16 +345,16 @@ func (d *daemon) renameTab(ctx context.Context, pl renamePlan, p store.Pane) (ta
 		if q, err := d.st.Pane(d.ctx, p.ID); err == nil {
 			paneLabel = q.Label
 		}
-		label = tabName(paneLabel, pl.conv.Runtime, pl.conv.CWD, d.convTitle(*pl.conv), windows[k].Label)
+		label = tabName(paneLabel, pl.conv.Runtime, pl.conv.CWD, d.convTitle(*pl.conv), current)
 	}
 	label = uniqueTabName(label, others)
 	if label == "" {
 		return tabSkipped, "no name to give it"
 	}
-	if label == windows[k].Label {
+	if label == current {
 		return tabRenamed, ""
 	}
-	if err := d.rx.RenameWindow(ctx, p.Session, window, label); err != nil {
+	if err := d.nameTab(p.Session, window, label, marked || (pl.th != nil && !pl.offline())); err != nil {
 		d.log.Warn("rename tab", "window", window, "err", err)
 		return tabSkipped, "Rex could not rename it"
 	}

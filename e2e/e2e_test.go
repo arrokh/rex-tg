@@ -479,6 +479,12 @@ func runFlow(t *testing.T, runtime string) {
 	if out, err := rexCmd(sock, "new", "other", "--json", "--shell=none", "--", "/bin/cat").CombinedOutput(); err != nil {
 		t.Fatalf("rex new other: %v\n%s", err, out)
 	}
+	// The tab of the attached agent is marked, also in the user's own session.
+	marked := func(session string) bool {
+		out, err := rexCmd(sock, "window", "ls", "-s", session, "--json").Output()
+		return err == nil && strings.Contains(string(out), ` · rex-tg"`)
+	}
+	eventually(t, 40*time.Second, "the mark on the agent's tab", func() bool { return marked("e2e") })
 	msgsBefore := len(tg.Messages(chatID))
 	if out, err := rexCmd(sock, "window", "move", "-s", "e2e", "1", "--to", "other").CombinedOutput(); err != nil {
 		t.Fatalf("rex window move: %v\n%s", err, out)
@@ -494,6 +500,12 @@ func runFlow(t *testing.T, runtime string) {
 	eventually(t, 30*time.Second, "ECHO answer after the move", func() bool {
 		return botMessageContaining(tg, chatID, threadID, "ECHO: "+p4) != nil
 	})
+	if !marked("other") {
+		t.Error("the tab lost its mark when it moved")
+	}
+	// Without a topic, the tab gets its own name back.
+	tg.PushMessage(chatID, threadID, ownerID, "/unlink")
+	eventually(t, 20*time.Second, "the mark to go", func() bool { return !marked("other") })
 }
 
 // singleConfirmed reports whether the ordinary message received only the

@@ -150,20 +150,20 @@ func TestRunRename(t *testing.T) {
 		wantText              string // a part of the report
 	}{
 		{desc: "own session, own tab: syncTab renames it", own: true,
-			wantPanes: []string{"B2=X"}, wantTabs: []string{"W1=X"}, wantTopic: true, wantTabRep: true, wantText: "Renamed the topic, its Rex pane, and its tab to X."},
+			wantPanes: []string{"B2=X"}, wantTabs: []string{"W1=X · rex-tg"}, wantTopic: true, wantTabRep: true, wantText: "Renamed the topic, its Rex pane, and its tab to X."},
 		{desc: "own session, shared tab: skipped", own: true, shared: true,
 			wantPanes: []string{"B2=X"}, wantTopic: true, wantText: "its tab (it also holds another agent)"},
 		{desc: "user session, shared tab: skipped", shared: true,
 			wantPanes: []string{"B2=X"}, wantTopic: true, wantText: "its tab (it also holds another agent)"},
 		{desc: "user session: the tab is renamed here",
-			wantPanes: []string{"B2=X"}, wantTabs: []string{"W1=X"}, wantTopic: true, wantTabRep: true},
+			wantPanes: []string{"B2=X"}, wantTabs: []string{"W1=X · rex-tg"}, wantTopic: true, wantTabRep: true},
 		{desc: "user session, auto: the tab is named like syncTab names it", auto: true,
 			tweak: func(f *renameFixture, pl *renamePlan) { // the scan has seen the new pane name
 				if _, err := f.d.st.UpsertPane(f.d.ctx, "local", "B2", "S1", "shell", time.Now()); err != nil {
 					panic(err)
 				}
 			},
-			wantPanes: []string{"B2=shell"}, wantTabs: []string{"W1=Fix login"}, wantTopic: true, wantTabRep: true, wantText: "Reset the topic, its Rex pane, and its tab"},
+			wantPanes: []string{"B2=shell"}, wantTabs: []string{"W1=Fix login · rex-tg"}, wantTopic: true, wantTabRep: true, wantText: "Reset the topic, its Rex pane, and its tab"},
 		{desc: "a panel agent without a topic, in the session of /new", own: true,
 			tweak:     func(f *renameFixture, pl *renamePlan) { pl.th = nil },
 			wantPanes: []string{"B2=X"}, wantTabs: []string{"W1=X"}, wantTabRep: true, wantText: "Renamed the Rex pane and its tab to X."},
@@ -181,7 +181,7 @@ func TestRunRename(t *testing.T) {
 			wantTopic: true, wantText: "the agent has no pane now"},
 		{desc: "Rex cannot rename the pane: the tab still follows a name",
 			tweak:     func(f *renameFixture, pl *renamePlan) { f.rx.failBlock = true },
-			wantTabs:  []string{"W1=X"},
+			wantTabs:  []string{"W1=X · rex-tg"},
 			wantTopic: true, wantTabRep: true, wantText: "its Rex pane (Rex could not rename it)"},
 		{desc: "auto when Rex cannot rename the pane: nothing is reset", auto: true,
 			tweak:    func(f *renameFixture, pl *renamePlan) { f.rx.failBlock = true },

@@ -195,9 +195,9 @@ func TestFeatureTour(t *testing.T) {
 	}
 
 	// Tab name: folder and agent.
-	eventually(t, 20*time.Second, `the tab named "shop · claude"`, func() bool {
+	eventually(t, 20*time.Second, `the tab named "shop · claude · rex-tg"`, func() bool {
 		ws, err := rx.Windows(ctx, sid)
-		return err == nil && len(ws) == 1 && ws[0].Label == "shop · claude"
+		return err == nil && len(ws) == 1 && ws[0].Label == "shop · claude · rex-tg"
 	})
 	t.Logf("tour: tab name ok")
 
