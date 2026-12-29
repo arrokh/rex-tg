@@ -371,17 +371,22 @@
     var answerBlock = annotateDoc.querySelector(".ans [data-bk]");
     report(!!answerBlock, "synthetic Annotate answer exposes a note target");
     answerBlock.click();
-    await waitFor(function () { return annotateDoc.querySelector(".npresets"); }, "the Add a note drawer");
+    await waitFor(function () { return annotateDoc.querySelector(".nhead"); }, "the Add a note drawer");
     await checkSheet(annotateDoc, ".drawer-sheet", "Add a note drawer");
     var noteInput = annotateDoc.querySelector(".drawer-sheet .atxt");
-    var quickChoices = annotateDoc.querySelector(".drawer-sheet .npresets");
-    var noteInputRect = noteInput.getBoundingClientRect(), quickChoicesRect = quickChoices.getBoundingClientRect();
-    report(quickChoicesRect.top - noteInputRect.bottom >= 8,
-      "Add a note keeps a consistent gap between the note input and Yes/No choices");
+    var noteButton = function (label) { return annotateDoc.querySelector('.drawer-sheet .nhead button[aria-label="' + label + '"]'); };
+    var noteHead = annotateDoc.querySelector(".drawer-sheet .nhead").getBoundingClientRect();
+    report(noteHead.bottom <= noteInput.getBoundingClientRect().top && noteButton("Cancel") && noteButton("Save note").disabled && !noteButton("Delete note") &&
+      Array.prototype.every.call(annotateDoc.querySelectorAll(".drawer-sheet .nhead button"), function (b) { return b.offsetWidth >= 44 && b.offsetHeight >= 44; }),
+      "a new note has large Cancel and Save icons above the text, and Save waits for text");
+    var noteField = annotateDoc.querySelector(".drawer-sheet textarea");
+    var pressEnter = function (init) {
+      return !annotateDoc.querySelector(".drawer-sheet textarea").dispatchEvent(new (annotateDoc.defaultView.KeyboardEvent)("keydown", Object.assign({ key: "Enter", bubbles: true, cancelable: true }, init)));
+    };
+    pressEnter();
+    report(annotateDoc.querySelectorAll("ui-drawer").length === 1 && noteField.enterKeyHint === "done", "Enter saves no empty note");
     var noteDrawer = annotateDoc.querySelector("ui-drawer");
-    Array.prototype.find.call(annotateDoc.querySelectorAll(".drawer-sheet button"), function (button) {
-      return button.textContent.trim() === "Cancel";
-    }).click();
+    noteButton("Cancel").click();
     await waitFor(function () { return !noteDrawer.open && !noteDrawer.isConnected; }, "closing Add a note");
     answerBlock.click();
     await waitFor(function () { return annotateDoc.querySelector(".drawer-sheet .sr-only"); }, "the button for screen readers");
@@ -389,6 +394,79 @@
     report(annotateDoc.querySelectorAll(".ans .picked").length === 1 && !!annotateDoc.querySelector(".pickpop:not([hidden])"),
       "a screen reader can start to pick lines from the note");
     Array.prototype.find.call(annotateDoc.querySelectorAll(".pickpop button"), function (button) { return button.textContent.trim() === "Cancel"; }).click();
+    var writeNote = async function (text) {
+      answerBlock.click();
+      await waitFor(function () { return annotateDoc.querySelector(".drawer-sheet textarea"); }, "the note");
+      var field = annotateDoc.querySelector(".drawer-sheet textarea");
+      field.value = text;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      return field;
+    };
+    var noDrawer = function () { return !annotateDoc.querySelector("ui-drawer"); };
+    await writeNote("Synthetic note");
+    var kept = !pressEnter({ shiftKey: true }) && !pressEnter({ isComposing: true }) && !noDrawer();
+    pressEnter({ repeat: true });
+    kept = kept && !noDrawer();
+    var stopped = pressEnter();
+    report(kept && stopped && noDrawer() && annotateDoc.querySelector(".acount").textContent === "1 note",
+      "Enter saves the note, but not with Shift or while a word is composed");
+    var noteEdit = await writeNote("Synthetic note, changed");
+    var hasDelete = !!noteButton("Delete note");
+    noteEdit.dispatchEvent(new annotateDoc.defaultView.InputEvent("beforeinput", { inputType: "insertLineBreak", bubbles: true, cancelable: true }));
+    report(hasDelete && noDrawer(), "a keyboard that does not name Enter saves the note too");
+    await writeNote("x");
+    noteButton("Delete note").click();
+    var confirmDelete = function () {
+      return Array.prototype.find.call(annotateDoc.querySelectorAll('ui-overlay-host button, [role="alertdialog"] button'), function (b) { return b.textContent.trim() === "Delete" && b.offsetWidth; });
+    };
+    await waitFor(confirmDelete, "the question before a note is deleted");
+    report(!noDrawer(), "the bin asks before it deletes");
+    confirmDelete().click();
+    await waitFor(noDrawer, "the note closes after Delete");
+    report(noDrawer() && annotateDoc.querySelectorAll(".ans .noted, .ans .noted-comment").length === 0, "the bin deletes the note");
+    var optionsMenu = annotateDoc.getElementById("options");
+    var tapAt = function (target, moved) {
+      var view = annotateDoc.defaultView, stop = false;
+      ["touchstart", "touchend"].forEach(function (type) {
+        var point = new view.Touch({ identifier: 7, target: target, clientX: 60, clientY: 300 + (moved && type === "touchend" ? 80 : 0) });
+        var event = new view.TouchEvent(type, { bubbles: true, cancelable: true, touches: type === "touchend" ? [] : [point], changedTouches: [point] });
+        target.dispatchEvent(event);
+        stop = event.defaultPrevented;
+      });
+      return stop;
+    };
+    optionsMenu.open = true;
+    await waitFor(function () { return optionsMenu.querySelector("ui-popover-content:not([hidden])") || annotateDoc.querySelector("ui-popover-content:not([hidden])"); }, "the options menu");
+    var menuContent = annotateDoc.querySelector("ui-popover-content");
+    var inside = tapAt(menuContent.querySelector(".opt-label")), scrolled = tapAt(annotateDoc.body, true), stays = optionsMenu.open;
+    var outside = tapAt(annotateDoc.body);
+    report(stays && !inside && !scrolled && outside && !optionsMenu.open, "a tap outside closes the options menu; a tap inside or a scroll does not");
+    optionsMenu.open = true;
+    await waitFor(function () { return optionsMenu.open; }, "the options menu again");
+    answerBlock.dispatchEvent(new annotateDoc.defaultView.PointerEvent("pointerdown", { pointerType: "mouse", bubbles: true, cancelable: true }));
+    answerBlock.click();
+    report(!optionsMenu.open && noDrawer(), "a mouse click outside closes the options menu and opens no note");
+    optionsMenu.open = true;
+    touch = function (type, target) {
+      var view = annotateDoc.defaultView, box = target.getBoundingClientRect();
+      var point = new view.Touch({ identifier: 1, target: target, clientX: box.left + 20, clientY: box.top + 5 });
+      target.dispatchEvent(new view.TouchEvent(type, { bubbles: true, cancelable: true, touches: type === "touchend" ? [] : [point], changedTouches: [point] }));
+    };
+    touch("touchstart", answerBlock);
+    await new Promise(function (done) { setTimeout(done, 650); });
+    touch("touchend", answerBlock);
+    report(!annotateDoc.querySelector(".ans .picked") && !optionsMenu.open, "a long press outside an open menu only closes it");
+    var testSelect = annotateDoc.createElement("ui-select");
+    testSelect.innerHTML = '<ui-select-trigger><button type="button">Synthetic list</button></ui-select-trigger><ui-select-content><ui-select-item value="a">Synthetic a</ui-select-item></ui-select-content>';
+    annotateDoc.body.appendChild(testSelect);
+    await waitFor(function () { return "open" in testSelect; }, "the list");
+    testSelect.open = true;
+    await waitFor(function () { return testSelect.open; }, "the open list");
+    var item = annotateDoc.querySelector("ui-select-item"), insideList = tapAt(item), listStays = testSelect.open;
+    tapAt(annotateDoc.body);
+    report(!insideList && listStays && !testSelect.open, "a tap outside closes a drop-down list; a tap inside does not");
+    testSelect.remove();
+    report(!tapAt(annotateDoc.body), "with no menu open, a tap is an ordinary tap");
     var points = annotateDoc.querySelectorAll(".ans li[data-bk]");
     var barButton = function (text) {
       return Array.prototype.find.call(annotateDoc.querySelectorAll(".abar button"), function (button) { return button.textContent.trim() === text; });
@@ -410,7 +488,7 @@
     var pause = function (ms) { return new Promise(function (done) { setTimeout(done, ms); }); };
     points[0].scrollIntoView({ block: "center" });
     touch("touchstart", points[0]);
-    var stopped = touch("touchmove", points[2]);
+    stopped = touch("touchmove", points[2]);
     await pause(450);
     touch("touchend", points[2]);
     report(!stopped && !pickedCount(), "a finger that moves early scrolls and picks nothing");
@@ -438,7 +516,7 @@
     await waitFor(openDrawer, "the note drawer for the picked lines");
     report(openDrawer().querySelector(".aquote").textContent === "Synthetic point one\nSynthetic point two",
       "one note quotes every picked line on its own line");
-    Array.prototype.find.call(openDrawer().querySelectorAll("button"), function (button) { return button.textContent.trim() === "Cancel"; }).click();
+    noteButton("Cancel").click();
     await waitFor(function () { return !openDrawer() && popup() && pickedCount() === 2; }, "the lines stay picked after Cancel in the note");
     popupButton("Yes").click();
     report(annotateDoc.querySelector(".acount").textContent === "1 note" && annotateDoc.querySelectorAll(".ans .noted-yes").length === 2 && !popup() && !pickedCount(),
