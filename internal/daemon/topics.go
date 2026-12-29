@@ -176,6 +176,9 @@ func (d *daemon) onChanges(chs []registry.Change) {
 				processStartedDuringRun(c.ProcessStartedAt, d.startedAt) && !linked {
 				d.openTopic(c.PaneID, 0, "new_session", func(string, bool) {})
 			}
+		case registry.PaneMoved:
+			d.log.Info("rex tab moved to another session", "pane", c.PaneID)
+			d.moveKeepOpenProvenance(d.ctx, c)
 		case registry.PaneGone:
 			if c.Block != "" {
 				d.newAgentBlocks.Delete(c.Block)

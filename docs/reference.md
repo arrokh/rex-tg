@@ -233,6 +233,7 @@ Save any message by replying to it with `/bookmark` or `/b`, in the main chat or
 - A name starts with a letter or digit, because Telegram draws a topic's icon from its first character. Legacy stopped-topic names (🔴) get the same cleanup. pi's `[folder][kind]` tags before a session name go: the folder tag is dropped, and other tags move to the end. Markdown marks (`**`, `` ` ``) and leading symbols go too.
 - A new session in the same pane, such as after the agent's `/clear`, takes over the topic. The bot posts a divider, such as `── claude · new session (clear) ──`.
 - After a Rex restart, the topic follows the session when the agent resumes in its pane, if the topic is still open.
+- Moving a Rex tab to another Rex session keeps its topic linked.
 - When an agent exits or its pane closes, rex-tg posts `🔴 agent stopped`, finishes any running turn and in-flight paste, then tries to close the Telegram topic after queued answers and notices. The topic and its history stay in Telegram. rex-tg detaches the local link; it does not stop or close the Rex pane. If the session resumes, `/agents` lists it without a topic. Open it there to create a new topic with recent answers backfilled. A Telegram close error is logged; rex-tg still detaches the ended session. Retryable or uncertain close failures are retried on the next daemon start. A permanent Bad Request is not retried because Telegram will reject the same close again.
 - When you open a topic, the bot posts an intro card (session, pane, folder, mode) and the last 3 final answers (`backfill`).
 

@@ -123,13 +123,14 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 	if err != nil {
 		return nil, fmt.Errorf("registry: find pane: %w", err)
 	}
+	moved := movedChange(pane, exists, rep.RexSession)
 	if !exists || !pane.GoneAt.IsZero() || pane.Session != rep.RexSession {
 		if pane, err = r.st.UpsertPane(ctx, r.opt.Host, rep.RexBlock, rep.RexSession, "", now); err != nil {
 			return nil, fmt.Errorf("registry: upsert pane: %w", err)
 		}
 	}
 	mem := r.memFor(ctx, pane)
-	var out []Change
+	out := moved
 	if mem.hasProc && (mem.proc.pid != fg.PID || mem.proc.name != fg.Name) {
 		// A new process of the same runtime replaced the old one unseen.
 		ch, err := r.stopOccupant(ctx, pane, mem)
@@ -348,7 +349,7 @@ func (r *Registry) RexEvent(ctx context.Context, ev rex.Event) ([]Change, error)
 		if err != nil || !ok || !pane.GoneAt.IsZero() {
 			return nil, err
 		}
-		return r.paneGone(ctx, pane, now)
+		return r.paneClosedOrMoved(ctx, pane, now)
 	case rex.ProcessChanged:
 		proc, err := r.rx.Process(ctx, ev.SessionID, ev.BlockID)
 		if err != nil {
@@ -497,9 +498,12 @@ func (r *Registry) Scan(ctx context.Context) ([]Change, error) {
 		if p.Host != r.opt.Host || seen[p.Block] {
 			continue
 		}
-		ch, err := r.paneGone(ctx, p, now)
+		// A tab that moved while the sessions were read can be in none of
+		// the lists.
+		ch, err := r.paneClosedOrMoved(ctx, p, now)
 		if err != nil {
-			return out, err
+			r.logScanErr("scan: find pane", "block", p.Block, err)
+			continue
 		}
 		out = append(out, ch...)
 	}

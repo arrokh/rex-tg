@@ -67,6 +67,7 @@ const (
 	TopicLive      ChangeKind = "topic_live"
 	StateChanged   ChangeKind = "state_changed" // State "blocked" means a prompt is open
 	PaneGone       ChangeKind = "pane_gone"     // ConversationID is the session that ran there, if any
+	PaneMoved      ChangeKind = "pane_moved"    // the pane's tab moved to another Rex session; its agent runs on
 )
 
 // TailStart tells where the tailer of a session starts. All false means the
@@ -84,6 +85,7 @@ type Change struct {
 	ProcessStartedAt                 time.Time // SessionStarted: process start used to avoid auto-opening old sessions on restart
 	NewConversation                  bool      // SessionStarted: this conversation was first registered now
 	Reason                           string    // TopicOffline: why the session stopped (Reason* constants)
+	FromSession, ToSession           string    // PaneMoved: Rex session IDs
 }
 
 // Why a topic went offline (Change.Reason).

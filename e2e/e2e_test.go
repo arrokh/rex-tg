@@ -473,6 +473,27 @@ func runFlow(t *testing.T, runtime string) {
 			t.Errorf("reactions for %q: got %q, want exactly one 👍", p, strings.Join(got, ""))
 		}
 	}
+
+	// The tab moves to another Rex session. The topic stays linked: no notice,
+	// and the next prompt reaches the same agent.
+	if out, err := rexCmd(sock, "new", "other", "--json", "--shell=none", "--", "/bin/cat").CombinedOutput(); err != nil {
+		t.Fatalf("rex new other: %v\n%s", err, out)
+	}
+	msgsBefore := len(tg.Messages(chatID))
+	if out, err := rexCmd(sock, "window", "move", "-s", "e2e", "1", "--to", "other").CombinedOutput(); err != nil {
+		t.Fatalf("rex window move: %v\n%s", err, out)
+	}
+	time.Sleep(2 * time.Second) // several scans, and time for a wrong notice
+	for _, m := range tg.Messages(chatID)[msgsBefore:] {
+		if m.FromBot {
+			t.Errorf("message after the tab moved: %q", m.Text)
+		}
+	}
+	p4 := "prompt after the move"
+	tg.PushMessage(chatID, threadID, ownerID, p4)
+	eventually(t, 30*time.Second, "ECHO answer after the move", func() bool {
+		return botMessageContaining(tg, chatID, threadID, "ECHO: "+p4) != nil
+	})
 }
 
 // singleConfirmed reports whether the ordinary message received only the
