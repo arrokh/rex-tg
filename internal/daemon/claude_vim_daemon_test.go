@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"rex-tg/internal/daemon"
 )
 
 const claudeBoxScreen = "answer text\n╭──────────────────────────────╮\n│ >                            │\n╰──────────────────────────────╯\n"
@@ -25,6 +27,17 @@ func cuxTopic(t *testing.T) (*env, int64) {
 
 func claudeTopicWithProcess(t *testing.T, name, argv0 string) (*env, int64) {
 	t.Helper()
+	return startClaudeTopic(t, name, argv0, func(*daemon.Options) {})
+}
+
+// claudeTopicWith is claudeTopic with changed options.
+func claudeTopicWith(t *testing.T, change func(*daemon.Options)) (*env, int64) {
+	t.Helper()
+	return startClaudeTopic(t, "2.1.322", "claude", change)
+}
+
+func startClaudeTopic(t *testing.T, name, argv0 string, change func(*daemon.Options)) (*env, int64) {
+	t.Helper()
 	e := newEnv(t)
 	e.seedOwner()
 	e.setProcess(name, argv0, 5151)
@@ -40,7 +53,9 @@ func claudeTopicWithProcess(t *testing.T, name, argv0 string) (*env, int64) {
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	e.start()
+	opt := e.options()
+	change(&opt)
+	e.startWith(opt)
 	e.spool("claude", "SessionStart", map[string]any{
 		"hook_event_name": "SessionStart", "source": "startup", "session_id": "sess-vim", "transcript_path": path, "cwd": paneCWD,
 	})

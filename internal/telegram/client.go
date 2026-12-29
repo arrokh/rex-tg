@@ -574,15 +574,6 @@ func (c *Client) EditForumTopic(ctx context.Context, chatID, threadID int64, nam
 	return c.callJSON(ctx, "editForumTopic", c.timeout, body, nil)
 }
 
-// CloseForumTopic closes a topic.
-func (c *Client) CloseForumTopic(ctx context.Context, chatID, threadID int64) error {
-	body := struct {
-		ChatID          int64 `json:"chat_id"`
-		MessageThreadID int64 `json:"message_thread_id"`
-	}{chatID, threadID}
-	return c.callJSON(ctx, "closeForumTopic", c.timeout, body, nil)
-}
-
 // DeleteForumTopic deletes a topic.
 func (c *Client) DeleteForumTopic(ctx context.Context, chatID, threadID int64) error {
 	body := struct {

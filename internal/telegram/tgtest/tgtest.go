@@ -55,7 +55,6 @@ type Topic struct {
 	ChatID   int64
 	ThreadID int64
 	Name     string
-	Closed   bool
 	Deleted  bool
 }
 
@@ -842,17 +841,12 @@ func (s *Server) handle(method string, p map[string]any, docName string, docData
 			From: &telegram.User{ID: 1, IsBot: true, FirstName: "TestBot", Username: "test_bot"}, Date: time.Now().Unix(),
 		}})
 		return telegram.ForumTopic{MessageThreadID: id, Name: name}, nil
-	case "editForumTopic", "closeForumTopic":
+	case "editForumTopic":
 		t := s.topic(chat, num(p, "message_thread_id"))
 		if t == nil || t.Deleted {
 			return nil, bad("message thread not found")
 		}
-		if method == "closeForumTopic" {
-			if t.Closed {
-				return nil, bad("TOPIC_NOT_MODIFIED")
-			}
-			t.Closed = true
-		} else if n := str(p, "name"); n != "" {
+		if n := str(p, "name"); n != "" {
 			if n == t.Name {
 				return nil, bad("TOPIC_NOT_MODIFIED")
 			}

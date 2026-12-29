@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"rex-tg/internal/rex"
 	"rex-tg/internal/store"
 )
 
@@ -33,11 +34,22 @@ func (r *Registry) signal(ctx context.Context, pane store.Pane, mem *paneMem, st
 	if at.IsZero() {
 		at = now
 	}
+	if mem.asking() {
+		// A worker's prompt is open. A hook reports that prompt too, as if it
+		// were the agent's: only the agent's own record tells (applyRecord).
+		if state != "blocked" && !at.Before(mem.behindAt) {
+			mem.behind, mem.behindAt = state, at
+		}
+		return nil, nil
+	}
 	if at.Before(mem.stateAt) {
 		return nil, nil // older than what we know, also a replayed prompt line
 	}
 	if state != "blocked" {
 		kind = ""
+	}
+	if state == "blocked" && mem.state != "blocked" {
+		mem.before = mem.state
 	}
 	prevState, prevKind := mem.state, mem.kind
 	switch state {
@@ -68,10 +80,62 @@ func (r *Registry) signal(ctx context.Context, pane store.Pane, mem *paneMem, st
 		State: state, StateKind: kind, Msg: msg}}, nil
 }
 
+// workerStatus merges the status record of one of the agent's workers. Only a
+// permission prompt changes the pane's state, and its end gives the pane back
+// the state of the agent.
+func (r *Registry) workerStatus(ctx context.Context, pane store.Pane, mem *paneMem, rec rex.StatusRecord, now time.Time) ([]Change, error) {
+	if !mem.hasProc {
+		return nil, nil
+	}
+	old, known := mem.asks[rec.ID]
+	if !rec.WorkerPrompt() {
+		delete(mem.asks, rec.ID)
+		if !known || old.over || mem.asking() {
+			return nil, nil
+		}
+		return r.asksOver(ctx, pane, mem, now)
+	}
+	if known && old.at.Equal(rec.UpdatedAt) {
+		return nil, nil
+	}
+	var ch []Change
+	if !mem.asking() {
+		mem.behind, mem.behindAt = mem.state, mem.stateAt
+		if mem.state == "blocked" && mem.own != "blocked" {
+			// The hook of the same prompt came first, or this is a restart.
+			mem.behind, mem.behindAt = mem.before, time.Time{}
+		}
+		var err error
+		if ch, err = r.signal(ctx, pane, mem, rec.State, rec.Kind, rec.Msg, maxTime(rec.UpdatedAt, mem.stateAt), false, now); err != nil {
+			return nil, err
+		}
+	}
+	if mem.asks == nil {
+		mem.asks = map[string]workerAsk{}
+	}
+	mem.asks[rec.ID] = workerAsk{at: rec.UpdatedAt}
+	return ch, nil
+}
+
+// asksOver gives the pane the state of the agent again, after the last
+// worker's prompt ended.
+func (r *Registry) asksOver(ctx context.Context, pane store.Pane, mem *paneMem, now time.Time) ([]Change, error) {
+	state := mem.behind
+	mem.behind, mem.behindAt = "", time.Time{}
+	switch state {
+	case "blocked":
+		return nil, nil // the agent has a prompt of its own
+	case "":
+		state = "working" // not known: nothing is typed until the agent reports
+	}
+	return r.signal(ctx, pane, mem, state, "", "", maxTime(now, mem.stateAt), false, now)
+}
+
 // clearState forgets a pane's state (its agent left).
 func (r *Registry) clearState(ctx context.Context, paneID int64, mem *paneMem) error {
 	mem.state, mem.kind = "", ""
 	mem.stateAt, mem.lastWorking, mem.lastIdle = time.Time{}, time.Time{}, time.Time{}
+	mem.asks, mem.behind, mem.behindAt, mem.own, mem.before = nil, "", time.Time{}, "", ""
 	if err := r.st.SetPaneState(ctx, paneID, "", "", time.Time{}); err != nil {
 		return fmt.Errorf("registry: clear pane state: %w", err)
 	}
@@ -123,6 +187,16 @@ func (r *Registry) RestoreSignal(ctx context.Context, convID int64, sig Signal) 
 }
 
 func (r *Registry) transcriptSignal(ctx context.Context, pane store.Pane, mem *paneMem, sig Signal) ([]Change, error) {
+	if sig.Kind == PromptGone && mem.asking() {
+		if sig.At.Before(mem.stateAt) {
+			return nil, nil // another prompt came after the screen was read
+		}
+		for id, a := range mem.asks {
+			a.over = true
+			mem.asks[id] = a
+		}
+		return r.asksOver(ctx, pane, mem, r.opt.Now())
+	}
 	prompt := sig.State == "working" && sig.Kind == "prompt"
 	kind := sig.Kind
 	if prompt {

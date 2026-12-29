@@ -381,10 +381,65 @@ func (r *Registry) RexEvent(ctx context.Context, ev rex.Event) ([]Change, error)
 				return out, err
 			}
 		}
+		if ev.Status.ID != "" {
+			ch, err := r.workerStatus(ctx, pane, r.memFor(ctx, pane), *ev.Status, now)
+			return append(out, ch...), err
+		}
 		ch, err := r.applyRecord(ctx, pane, *ev.Status, ev.Received, now)
 		return append(out, ch...), err
 	}
 	return nil, nil
+}
+
+// applyRecords merges all status records of a pane, as a scan reads them.
+func (r *Registry) applyRecords(ctx context.Context, pane store.Pane, recs []rex.StatusRecord, now time.Time) ([]Change, error) {
+	var out []Change
+	mem := r.memFor(ctx, pane)
+	var agent *rex.StatusRecord
+	seen := map[string]bool{}
+	for i, rec := range recs {
+		seen[rec.ID] = true
+		if rec.ID == "" && (agent == nil || rec.UpdatedAt.After(agent.UpdatedAt)) {
+			agent = &recs[i]
+		}
+	}
+	own := func() error {
+		if agent == nil {
+			return nil
+		}
+		ch, err := r.applyRecord(ctx, pane, *agent, time.Time{}, now)
+		out = append(out, ch...)
+		return err
+	}
+	// While a worker's prompt is open, the agent's state is only kept behind
+	// it. So it is read before a prompt ends, and after a prompt is found.
+	asking := mem.asking()
+	if asking {
+		if err := own(); err != nil {
+			return out, err
+		}
+	}
+	for id := range mem.asks {
+		if !seen[id] { // the record was cleared, which ends its prompt
+			recs = append(recs, rex.StatusRecord{ID: id})
+		}
+	}
+	for _, rec := range recs {
+		if rec.ID == "" {
+			continue
+		}
+		ch, err := r.workerStatus(ctx, pane, mem, rec, now)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, ch...)
+	}
+	if !asking {
+		if err := own(); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 func (r *Registry) applyRecord(ctx context.Context, pane store.Pane, rec rex.StatusRecord, received, now time.Time) ([]Change, error) {
@@ -395,6 +450,10 @@ func (r *Registry) applyRecord(ctx context.Context, pane store.Pane, rec rex.Sta
 	mem := r.memFor(ctx, pane)
 	if !mem.hasProc {
 		return nil, nil
+	}
+	mem.own = rec.State
+	if mem.asking() && rec.State == "blocked" {
+		mem.behind, mem.behindAt = rec.State, at // the agent has a prompt of its own too
 	}
 	return r.signal(ctx, pane, mem, rec.State, rec.Kind, rec.Msg, at, false, now)
 }
@@ -547,17 +606,7 @@ func (r *Registry) Scan(ctx context.Context) ([]Change, error) {
 				r.logScanErr("scan: program status", "block", b.ID, read.statusErr)
 				continue
 			}
-			recs := read.status
-			if len(recs) == 0 {
-				continue
-			}
-			newest := recs[0]
-			for _, rec := range recs[1:] {
-				if rec.UpdatedAt.After(newest.UpdatedAt) {
-					newest = rec
-				}
-			}
-			ch, err = r.applyRecord(ctx, pane, newest, time.Time{}, readAt)
+			ch, err = r.applyRecords(ctx, pane, read.status, readAt)
 			if err != nil {
 				return out, err
 			}

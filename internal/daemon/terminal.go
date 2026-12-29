@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"rex-tg/internal/miniapp"
@@ -62,6 +63,7 @@ type paneTerminal struct {
 	out    chan miniapp.TerminalEvent
 	end    chan struct{}
 	once   sync.Once
+	shown  atomic.Bool // the page has the pane at its size
 }
 
 // OpenTerminal opens the pane of a topic's agent (any goroutine).
@@ -83,13 +85,22 @@ func (d *daemon) OpenTerminal(ctx context.Context, p miniapp.Page, cols, rows in
 	if err != nil {
 		return nil, shownError("Rex is not reachable.")
 	}
+	defer d.lockPaneSize(pane.Block)()
+	if _, known := d.paneOwn.Load(pane.Block); !known { // another page can have the pane already
+		if own, err := d.rx.PaneSize(ctx, pane.Session, pane.Block); err == nil {
+			d.paneOwn.Store(pane.Block, own)
+		}
+	}
 	live, err := rex.DialLive(ctx, w.Endpoint, pane.Session, pane.Block, cols, rows)
 	if err != nil {
 		d.log.Warn("terminal: open", "thread", th.ID, "err", err)
 		return nil, shownError("Rex did not open the pane.")
 	}
 	d.log.Info("terminal opened", "thread", th.ID)
-	return newPaneTerminal(d, th, pane, live), nil
+	t := newPaneTerminal(d, th, pane, live)
+	t.shown.Store(true)
+	d.terminals.Store(t, true)
+	return t, nil
 }
 
 func newPaneTerminal(d *daemon, th store.Thread, pane store.Pane, live livePane) *paneTerminal {
@@ -116,12 +127,17 @@ func (t *paneTerminal) Close() {
 	t.once.Do(func() {
 		close(t.end)
 		t.live.Close()
+		if _, opened := t.d.terminals.LoadAndDelete(t); opened {
+			go t.d.giveSizeBack(t.pane)
+		}
 	})
 }
 
 func (t *paneTerminal) Resize(cols, rows int) error {
 	ctx, cancel := context.WithTimeout(t.d.ctx, terminalCall)
 	defer cancel()
+	defer t.d.lockPaneSize(t.pane.Block)()
+	t.shown.Store(true)
 	return t.live.Resize(ctx, cols, rows)
 }
 
@@ -129,6 +145,8 @@ func (t *paneTerminal) Release() {
 	ctx, cancel := context.WithTimeout(t.d.ctx, terminalCall)
 	defer cancel()
 	_ = t.live.Release(ctx)
+	t.shown.Store(false)
+	go t.d.giveSizeBack(t.pane)
 }
 
 func (t *paneTerminal) Lock() string {

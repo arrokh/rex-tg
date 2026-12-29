@@ -93,7 +93,7 @@ func TestControlPanelDoesNotReconnectWhenTelegramTopicWasDeleted(t *testing.T) {
 	}
 	var telegramThread int64
 	for _, topic := range e.tg.Topics(chatID) {
-		if !topic.Deleted && !topic.Closed {
+		if !topic.Deleted {
 			telegramThread = topic.ThreadID
 		}
 	}

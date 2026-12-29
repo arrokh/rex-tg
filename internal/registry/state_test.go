@@ -368,3 +368,187 @@ func TestReplayedOldPromptIsIgnored(t *testing.T) {
 		t.Errorf("not ready: %s", why)
 	}
 }
+
+// A subagent has its own status record in the parent's pane, with the same
+// owner process. Its end is not the end of the parent's turn.
+func TestSubagentStatusDoesNotChangeTheAgentsState(t *testing.T) {
+	child := func(state, kind string, s float64, e *env) rex.StatusRecord {
+		return rex.StatusRecord{ID: "subagents/c2de7178f667", State: state, Kind: kind, App: "pi-subagents", UpdatedAt: e.at(s)}
+	}
+	for _, state := range []string{"done", "idle", "error"} {
+		t.Run(state, func(t *testing.T) {
+			e, id := stateEnv(t)
+			e.status("b1", "working", "", e.at(10))
+			rec := child(state, "", 20, e)
+			ch, err := e.reg.RexEvent(e.ctx, rex.Event{Type: rex.ProgramStatusChanged, SessionID: sess1, BlockID: "b1", Status: &rec})
+			if err != nil || len(ch) != 0 {
+				t.Fatalf("event: changes = %v, err = %v", kinds(ch), err)
+			}
+			e.rx.status["b1"] = []rex.StatusRecord{{State: "working", UpdatedAt: e.at(10)}, rec}
+			if _, err := e.reg.Scan(e.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if ok, why := e.ready(id, e.at(21)); ok || why != ReasonWorking {
+				t.Fatalf("ready = %v, reason = %q", ok, why)
+			}
+		})
+	}
+	t.Run("a working or waiting subagent leaves an idle agent ready", func(t *testing.T) {
+		e, id := stateEnv(t)
+		e.status("b1", "working", "", e.at(10))
+		e.status("b1", "done", "", e.at(20))
+		for i, rec := range []rex.StatusRecord{child("working", "", 25, e), child("blocked", "question", 30, e)} {
+			if _, err := e.reg.RexEvent(e.ctx, rex.Event{Type: rex.ProgramStatusChanged, SessionID: sess1, BlockID: "b1", Status: &rec}); err != nil {
+				t.Fatal(err)
+			}
+			if ok, why := e.ready(id, e.at(31)); !ok {
+				t.Fatalf("record %d: not ready: %s", i, why)
+			}
+		}
+	})
+}
+
+// A subagent's permission prompt is on the shared screen: typed text would
+// answer it. It blocks the pane until it ends, whatever the agent reports.
+func TestSubagentPermissionPromptBlocksUntilItEnds(t *testing.T) {
+	child := func(e *env, state, kind string, s float64) rex.StatusRecord {
+		return rex.StatusRecord{ID: "a1", State: state, Kind: kind, App: "claude-code", UpdatedAt: e.at(s)}
+	}
+	event := func(e *env, rec rex.StatusRecord) {
+		e.t.Helper()
+		if _, err := e.reg.RexEvent(e.ctx, rex.Event{Type: rex.ProgramStatusChanged, SessionID: sess1, BlockID: "b1", Status: &rec}); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	scan := func(e *env, recs ...rex.StatusRecord) {
+		e.t.Helper()
+		e.rx.status["b1"] = recs
+		if _, err := e.reg.Scan(e.ctx); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	// open starts with an agent in state root and the prompt of a subagent.
+	open := func(t *testing.T, root string) (*env, int64) {
+		e, id := stateEnv(t)
+		e.status("b1", root, "", e.at(10))
+		event(e, child(e, "blocked", "permission", 20))
+		if ok, why := e.ready(id, e.at(21)); ok || why != ReasonBlocked {
+			t.Fatalf("ready = %v, reason = %q", ok, why)
+		}
+		return e, id
+	}
+	blocked := func(e *env, id int64) {
+		e.t.Helper()
+		if ok, why := e.ready(id, e.at(3600)); ok || why != ReasonBlocked {
+			e.t.Fatalf("ready = %v, reason = %q, want blocked", ok, why)
+		}
+	}
+
+	t.Run("the end gives an idle agent back", func(t *testing.T) {
+		e, id := open(t, "done")
+		event(e, child(e, "working", "", 30))
+		if ok, why := e.ready(id, e.at(3600)); !ok {
+			t.Fatal(why)
+		}
+	})
+	t.Run("the end gives a working agent back", func(t *testing.T) {
+		e, id := open(t, "working")
+		event(e, child(e, "done", "", 30))
+		if ok, why := e.ready(id, e.at(3600)); ok || why != ReasonWorking {
+			t.Fatalf("ready = %v, reason = %q", ok, why)
+		}
+	})
+	t.Run("the agent ends its turn meanwhile", func(t *testing.T) {
+		e, id := open(t, "working")
+		e.status("b1", "done", "", e.at(25))
+		blocked(e, id)
+		scan(e, rex.StatusRecord{State: "done", UpdatedAt: e.at(25)}, child(e, "blocked", "permission", 20))
+		blocked(e, id)
+		scan(e, rex.StatusRecord{State: "done", UpdatedAt: e.at(25)}) // the record was cleared
+		if ok, why := e.ready(id, e.at(3600)); !ok {
+			t.Fatal(why)
+		}
+	})
+	t.Run("a scan finds a prompt older than the agent's status", func(t *testing.T) {
+		e, id := stateEnv(t)
+		scan(e, rex.StatusRecord{State: "done", UpdatedAt: e.at(25)}, child(e, "blocked", "permission", 20))
+		blocked(e, id)
+	})
+	t.Run("two prompts", func(t *testing.T) {
+		e, id := open(t, "done")
+		second := child(e, "blocked", "permission", 22)
+		second.ID = "a2"
+		event(e, second)
+		event(e, child(e, "working", "", 30))
+		blocked(e, id)
+		second.State, second.Kind = "done", ""
+		event(e, second)
+		if ok, why := e.ready(id, e.at(3600)); !ok {
+			t.Fatal(why)
+		}
+	})
+	t.Run("the prompt left the screen", func(t *testing.T) {
+		e, id := open(t, "done")
+		gone := Signal{State: "working", Kind: PromptGone, At: e.at(40)}
+		if _, err := e.reg.TranscriptSignal(e.ctx, e.pane("b1").ConversationID, gone); err != nil {
+			t.Fatal(err)
+		}
+		// The record is still there: it must not block the pane again.
+		scan(e, rex.StatusRecord{State: "done", UpdatedAt: e.at(10)}, child(e, "blocked", "permission", 20))
+		if ok, why := e.ready(id, e.at(3600)); !ok {
+			t.Fatal(why)
+		}
+	})
+	// Claude Code reports a subagent's prompt twice: in the subagent's record,
+	// and with the parent's PermissionRequest hook.
+	for _, first := range []string{"hook", "record"} {
+		for _, state := range []string{"done", "working"} {
+			t.Run("the "+first+" first, agent "+state, func(t *testing.T) {
+				e, id := stateEnv(t)
+				e.status("b1", state, "", e.at(10))
+				hook := func(s float64) {
+					e.hook(agents.Claude, "PermissionRequest", "b1", e.at(s), map[string]any{
+						"hook_event_name": "PermissionRequest", "session_id": "c1", "tool_name": "Bash"})
+				}
+				if first == "hook" {
+					hook(19)
+				}
+				event(e, child(e, "blocked", "permission", 20))
+				if first == "record" {
+					hook(21)
+				}
+				blocked(e, id)
+				event(e, child(e, "working", "", 30))
+				if got := e.paneState("b1"); got != state {
+					t.Fatalf("state after the prompt = %q, want %q", got, state)
+				}
+			})
+		}
+	}
+	t.Run("the agent has a prompt of its own too", func(t *testing.T) {
+		e, id := open(t, "working")
+		e.status("b1", "blocked", "permission", e.at(22))
+		event(e, child(e, "working", "", 30))
+		blocked(e, id)
+	})
+	t.Run("a restart does not open the prompt again", func(t *testing.T) {
+		e, id := open(t, "done")
+		e.rx.status["b1"] = []rex.StatusRecord{{State: "done", UpdatedAt: e.at(25)}, child(e, "blocked", "permission", 20)}
+		reg := New(e.st, e.rx, e.reg.opt)
+		e.reg = reg
+		ch, err := reg.Scan(e.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range ch {
+			if c.Kind == StateChanged {
+				t.Errorf("the restart changed the state: %+v", c)
+			}
+		}
+		blocked(e, id)
+		event(e, child(e, "done", "", 30))
+		if ok, why := e.ready(id, e.at(3600)); !ok {
+			t.Fatal(why)
+		}
+	})
+}

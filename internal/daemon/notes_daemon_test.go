@@ -1,10 +1,13 @@
 package daemon_test
 
 import (
+	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"rex-tg/internal/daemon"
 	"rex-tg/internal/telegram/tgtest"
 )
 
@@ -105,5 +108,62 @@ func TestNoteInVimNormalMode(t *testing.T) {
 	e.waitFor("the end", func() bool { m, _ := e.message(note.ID); return strings.Contains(m.Text, "✅ Dismiss") })
 	if k := strings.Join(e.keys(), " "); k != "0 h i 0" {
 		t.Errorf("keys %q", k)
+	}
+}
+
+// A note that does not fit in the pane hides its choices. rex-tg makes the pane
+// taller for a moment, so the message has the whole note and its buttons, and a
+// button works. Each time, the pane gets its size back.
+func TestNoteThatDoesNotFitInThePane(t *testing.T) {
+	const cut = "  Heads up · The cleanup deletes old records.\n↓ 9 more\n"
+	var mu sync.Mutex
+	var e *env
+	tall, opened := false, 0
+	e, thread := claudeTopicWith(t, func(opt *daemon.Options) {
+		opt.TallPane = func(_ context.Context, _, _ string, rows int) (func(), error) {
+			mu.Lock()
+			defer mu.Unlock()
+			tall, opened = true, opened+1
+			if rows < 60 {
+				t.Errorf("rows = %d", rows)
+			}
+			e.fake.SetScreenState(strings.TrimPrefix(e.fake.ScreenState(), "low-"))
+			return func() {
+				mu.Lock()
+				defer mu.Unlock()
+				tall = false
+				e.fake.SetScreenState("low-" + e.fake.ScreenState())
+			}, nil
+		}
+	})
+	e.fake.SetScreenMachine("low-ask", map[string]string{
+		"low-ask": noteScreen(cut, ""), "ask": noteScreen(noteAsk, ""),
+		"low-said": noteScreen(cut, ""), "said": noteScreen(noteSaid, ""),
+		"low-gone": noteScreen("", ""), "gone": noteScreen("", ""),
+	}, map[string]map[string]string{"ask": {"1": "said"}, "said": {"0": "gone"}})
+	e.setStatus("working", "")
+	note := e.waitText(thread, noteAsked)
+	msg := func() tgtest.Message { m, _ := e.message(note.ID); return m }
+	if strings.Contains(note.Text, "do not fit") || buttonData(note, "Learn more") == "" {
+		t.Fatalf("first message = %+v", note)
+	}
+	e.never("the pane made tall again for the same note", 300*time.Millisecond, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return opened > 1
+	})
+	e.pressButton(note, buttonData(note, "Learn more"))
+	e.waitFor("the explanation in the same message", func() bool {
+		return strings.Contains(msg().Text, "• Refunds need them.") && buttonData(msg(), "Dismiss") != ""
+	})
+	e.pressButton(msg(), buttonData(msg(), "Dismiss"))
+	e.waitFor("the end", func() bool { return strings.Contains(msg().Text, "✅ Dismiss") && msg().Markup == nil })
+	if k := strings.Join(e.keys(), " "); k != "1 0" {
+		t.Errorf("keys %q", k)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if tall {
+		t.Error("the pane did not get its size back")
 	}
 }

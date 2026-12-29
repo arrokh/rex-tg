@@ -45,7 +45,12 @@ func (s *Sender) Progress(threadID int64, op ProgressOp) {
 		if last != nil && last.kind == Edit {
 			q = q[:len(q)-1]
 		}
-	case Show, Repost:
+	case Repost:
+		if last != nil {
+			s.mu.Unlock()
+			return // the message is about to change or to move anyway
+		}
+	case Show:
 	default:
 		s.mu.Unlock()
 		return
@@ -123,6 +128,9 @@ func (s *Sender) runProgress(ctx context.Context, tid int64, op *progOp) {
 	case Edit:
 		pr.edit()
 	case Repost:
+		if s.finishQueued(tid) {
+			return // the turn ended: its summary goes into the old message
+		}
 		pr.repost()
 	case Finish:
 		pr.finish()
@@ -244,7 +252,10 @@ func (p *progRun) post(html string, keepOld int64) {
 			p.s.deleteMessage(p.th, keepOld)
 		}
 	case vUnknown:
-		row.State, row.TGMessageID = store.ProgressUnknown, keepOld
+		if keepOld != 0 {
+			return // the old message is still there, and it gets the summary
+		}
+		row.State = store.ProgressUnknown
 		p.save(row)
 	case vRetry:
 		if keepOld == 0 {

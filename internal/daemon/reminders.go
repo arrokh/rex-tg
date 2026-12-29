@@ -173,6 +173,7 @@ func (d *daemon) sendReminder(th store.Thread, a store.Alert, n int, now time.Ti
 				DisableNotification: silent, ReplyToMessageID: reply, ReplyMarkup: dismissMarkup,
 			})
 			msg = m
+			d.noteDirect(topic, m.MessageID)
 			return err
 		})
 		if err != nil && d.ctx.Err() == nil {

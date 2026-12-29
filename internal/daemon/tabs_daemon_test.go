@@ -106,7 +106,7 @@ func TestTabFollowsTheTopicName(t *testing.T) {
 	})
 }
 
-// Terminating an agent closes its Telegram topic, but leaves the user's Rex
+// Terminating an agent closes its topic, but leaves the user's Rex
 // tab name alone. A later resume connects to a new topic.
 func TestTabRemainsNamedWhenAgentStops(t *testing.T) {
 	e := newEnv(t)
@@ -124,15 +124,7 @@ func TestTabRemainsNamedWhenAgentStops(t *testing.T) {
 	e.waitText(thread, "pi stopped: it exited, and the pane is still open.")
 	e.waitFor("the old topic to close", func() bool {
 		th, ok, _ := e.peek().ThreadByTopic(context.Background(), chatID, thread)
-		if !ok || th.Status != store.ThreadClosed {
-			return false
-		}
-		for _, tp := range e.tg.Topics(chatID) {
-			if tp.ThreadID == thread {
-				return tp.Closed
-			}
-		}
-		return false
+		return ok && th.Status == store.ThreadClosed
 	})
 	for _, name := range e.tabRenames() {
 		if name == "🔴 pane one" {

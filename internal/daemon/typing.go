@@ -68,8 +68,18 @@ func steerable(in store.Inbound) bool {
 	default:
 		return false
 	}
+	return !agentCommand(in)
+}
+
+// agentCommand tells whether the agent takes the row as a command (/compact)
+// or a shell command (!ls). A file without a caption is only its path, which
+// starts with a slash too, but it is no command.
+func agentCommand(in store.Inbound) bool {
 	b := strings.TrimSpace(in.Body)
-	return !strings.HasPrefix(b, "/") && !strings.HasPrefix(b, "!")
+	if first, _, _ := strings.Cut(b, "\n"); in.Kind == "file" && strings.Contains(first, "/uploads/") {
+		return false
+	}
+	return strings.HasPrefix(b, "/") || strings.HasPrefix(b, "!")
 }
 
 // What the waiting notice says a message waits for.
@@ -111,12 +121,17 @@ func waitNoticeFor(what string, queued []store.Inbound) string {
 		what = waitIdle
 	}
 	n := len(queued)
+	if n == 1 && what == waitIdle && isSessionRename(queued[0]) {
+		// The user sent /rename, and the topic has the name already. The
+		// agent's own command for it (/name) would only confuse.
+		return "⏳ Waiting " + waitIdle + "\nThen rex-tg will " + renameText(queued[0].Body) + ". You need not do anything."
+	}
 	if n > 1 {
 		what = fmt.Sprintf("⏳ %d messages wait %s", n, what)
 	} else {
 		what = "⏳ Waiting " + what
 	}
-	if n > 0 && strings.HasPrefix(strings.TrimSpace(queued[0].Body), "/") {
+	if n > 0 && agentCommand(queued[0]) && !isSessionRename(queued[0]) && strings.HasPrefix(strings.TrimSpace(queued[0].Body), "/") {
 		what += "\nThis command needs an idle agent. Do not enter it again while queued."
 		if n > 1 {
 			what += " Cancel all cancels every waiting message in this topic."
@@ -128,9 +143,22 @@ func waitNoticeFor(what string, queued []store.Inbound) string {
 func queuedPreviews(queued []store.Inbound) string {
 	var b strings.Builder
 	for i, in := range queued {
-		fmt.Fprintf(&b, "\n- Message %d: %s", i+1, queuedPreview(in.Body))
+		text := queuedPreview(in.Body)
+		if isSessionRename(in) {
+			text = "(rex-tg) " + renameText(in.Body)
+		}
+		fmt.Fprintf(&b, "\n- Message %d: %s", i+1, text)
 	}
 	return b.String()
+}
+
+// renameText says what a queued rename of the agent's session does.
+func renameText(body string) string {
+	_, name, _ := strings.Cut(strings.TrimSpace(body), " ")
+	if name == "" {
+		return "let the agent name its session"
+	}
+	return "give the agent's session the name " + queuedPreview(name)
 }
 
 // queuedPreview collapses whitespace and shows at most 25 runes plus an
@@ -711,14 +739,8 @@ func (d *daemon) currentProgramState(ctx context.Context, pane store.Pane) (stri
 	if err != nil {
 		return "", nil, err
 	}
-	var newest *rex.StatusRecord
-	for i := range statuses {
-		rec := &statuses[i]
-		if newest == nil || rec.UpdatedAt.After(newest.UpdatedAt) {
-			newest = rec
-		}
-	}
-	if newest == nil || newest.Owner == nil || newest.Owner.PID != pane.PID || newest.Owner.Name != pane.ProcessName {
+	newest, ok := rex.AgentStatus(statuses)
+	if !ok || newest.Owner == nil || newest.Owner.PID != pane.PID || newest.Owner.Name != pane.ProcessName {
 		return "", nil, nil
 	}
 	return newest.State, statuses, nil

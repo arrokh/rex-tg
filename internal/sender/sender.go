@@ -309,6 +309,37 @@ func (s *Sender) Call(prio Priority, fn func(ctx context.Context, tg *telegram.C
 	return s.call(prio, fn, true)
 }
 
+// Settle waits until the work queued so far with prio or a higher priority had
+// its turn. While Telegram holds the chat, nothing gets a turn, so it waits for
+// the end of the hold. It sends nothing to Telegram.
+func (s *Sender) Settle(prio Priority) error {
+	j := &job{prio: prio, done: make(chan error, 1)}
+	j.run = func(ctx context.Context, _ *job) jobResult {
+		if err := s.token(ctx); err != nil {
+			return jobResult{err: err}
+		}
+		// A held topic starts again a moment after the hold: partHold is
+		// counted from when the refusal came back.
+		h, _ := s.tg.CurrentHold()
+		until := h.Until
+		s.mu.Lock()
+		for _, t := range s.partHold {
+			if t.After(until) {
+				until = t
+			}
+		}
+		s.mu.Unlock()
+		if w := until.Sub(s.now()); w > 0 {
+			return jobResult{retry: true, delay: w}
+		}
+		return jobResult{}
+	}
+	if err := s.addJob(j); err != nil {
+		return err
+	}
+	return <-j.done
+}
+
 // TryEdit spends one request from the same budget as Call. The caller owns
 // retries so a later attempt can recompute the current board or topic name.
 func (s *Sender) TryEdit(fn func(context.Context, *telegram.Client) error) error {
@@ -376,9 +407,6 @@ func (s *Sender) call(prio Priority, fn func(context.Context, *telegram.Client) 
 	return <-j.done
 }
 
-// Temporary sanitized delivery trace; remove after the live result is captured.
-const reactionTraceTag = "[REACTION-TRACE-20261212]"
-
 // React sets a reaction on a message. It waits for budget; errors are logged.
 // A newer reaction for the same message replaces an older one that was not
 // sent yet.
@@ -400,7 +428,6 @@ func (s *Sender) queueReaction(r store.PendingReaction) {
 	s.reactions[key] = gen
 	s.mu.Unlock()
 	j := &job{prio: PriorityNewProgress}
-	attempts := 0
 	j.run = func(ctx context.Context, j *job) jobResult {
 		if !s.reactionCurrent(key, gen) {
 			return jobResult{} // a newer reaction for this message is queued
@@ -415,26 +442,9 @@ func (s *Sender) queueReaction(r store.PendingReaction) {
 		if !s.reactionCurrent(key, gen) {
 			return jobResult{}
 		}
-		attempts++
-		started := time.Now()
-		s.log.Info(reactionTraceTag+" attempt", "method", "setMessageReaction", "emoji", r.Emoji, "attempt", attempts)
 		err := s.tg.SetMessageReaction(ctx, r.ChatID, r.MessageID, r.Emoji)
 		v := s.judge(err, 0)
-		apiCode := 0
-		var apiErr *telegram.APIError
-		if errors.As(err, &apiErr) {
-			apiCode = apiErr.Code
-		}
 		retry := (v == vRetry || v == vUnknown) && (heldErr(err) || j.attempts+1 < maxAttempts)
-		s.log.Info(reactionTraceTag+" result",
-			"method", "setMessageReaction",
-			"emoji", r.Emoji,
-			"attempt", attempts,
-			"class", telegram.Classify(err).String(),
-			"api_code", apiCode,
-			"elapsed_ms", time.Since(started).Milliseconds(),
-			"retry", retry,
-		)
 		if retry {
 			// Reactions are idempotent. A long hold defers the desired
 			// reaction without spending attempts.
@@ -447,7 +457,7 @@ func (s *Sender) queueReaction(r store.PendingReaction) {
 			return jobResult{retry: true, delay: backoff(j.attempts - 1)}
 		}
 		if v != vOK {
-			s.log.Warn("reaction failed", "chat", r.ChatID, "message", r.MessageID, "verdict", v)
+			s.log.Warn("reaction failed", "chat", r.ChatID, "message", r.MessageID, "verdict", v, "class", telegram.Classify(err).String())
 		}
 		s.finishReaction(ctx, key, gen, r)
 		return jobResult{}
@@ -456,7 +466,6 @@ func (s *Sender) queueReaction(r store.PendingReaction) {
 		s.log.Warn("queue reaction", "chat", r.ChatID, "message", r.MessageID, "err", err)
 		return
 	}
-	s.log.Info(reactionTraceTag+" queued", "method", "setMessageReaction", "emoji", r.Emoji)
 }
 
 func (s *Sender) finishReaction(ctx context.Context, key [2]int64, gen uint64, r store.PendingReaction) {

@@ -194,6 +194,7 @@ var testTiming = daemon.Timing{
 	NoteCheck:        50 * time.Millisecond,
 	NoteAfter:        500 * time.Millisecond,
 	NoteKeyWait:      400 * time.Millisecond,
+	ProgressMove:     60 * time.Millisecond,
 	SwitchWait:       300 * time.Millisecond,
 	SwitchPoll:       10 * time.Millisecond,
 	LongPoll:         time.Second, // the shortest that Telegram takes
@@ -639,12 +640,16 @@ func (e *env) openTopic() int64 {
 		e.t.Fatalf("no open button in the agents list: %+v", list.Markup)
 	}
 	beforeOpen := len(e.botMessages(0))
+	old := map[int64]bool{}
+	for _, tp := range e.tg.Topics(chatID) {
+		old[tp.ThreadID] = true
+	}
 	e.pressButton(list, data)
 	var thread int64
 	e.waitFor("the topic", func() bool {
 		ts := e.tg.Topics(chatID)
 		for i := len(ts) - 1; i >= 0; i-- {
-			if !ts[i].Closed && !ts[i].Deleted {
+			if !old[ts[i].ThreadID] && !ts[i].Deleted {
 				thread = ts[i].ThreadID
 				return true
 			}
