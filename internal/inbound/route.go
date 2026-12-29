@@ -52,7 +52,7 @@ type Button struct {
 // button never goes to the agent as text.
 var Buttons = []Button{
 	{"🎛 Panel", "rt"},
-	{"🖥 Screen", "screen"},
+	{"🖥 Terminal", "screen"},
 	{"📁 Project", "project"},
 	{"✍️ Annotate", "annotate"},
 	{"🔖 Bookmarks", "bookmarks"},
@@ -60,11 +60,11 @@ var Buttons = []Button{
 }
 
 // buttonCommands maps a label, without emoji variation selectors, to its
-// command. It also keeps the Config label from an older keyboard working.
+// command. It also keeps the labels of older keyboards working.
 // The first keyboard's labels were the commands themselves ("/screen"), so a
 // keyboard that an app still shows keeps working.
 var buttonCommands = func() map[string]string {
-	m := map[string]string{"📂 Files": "files", "📝 Changes": "changes", "📥 Queue": "queue", noVariation("⚙️ Config"): "config"}
+	m := map[string]string{"🖥 Screen": "screen", "📂 Files": "files", "📝 Changes": "changes", "📥 Queue": "queue", noVariation("⚙️ Config"): "config"}
 	for _, b := range Buttons {
 		m[noVariation(b.Label)] = b.Command
 	}

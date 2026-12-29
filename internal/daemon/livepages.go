@@ -231,13 +231,13 @@ func (d *daemon) liveScreenButton(th store.Thread) *telegram.InlineKeyboardMarku
 		return nil
 	}
 	return &telegram.InlineKeyboardMarkup{InlineKeyboard: [][]telegram.InlineKeyboardButton{{
-		{Text: "🖥 Live screen", WebApp: &telegram.WebAppInfo{URL: miniAppURL(d.cfg.MiniApp.URL, id)}},
+		{Text: "🖥 Terminal", WebApp: &telegram.WebAppInfo{URL: miniAppURL(d.cfg.MiniApp.URL, id)}},
 	}}}
 }
 
 // screenPage returns the id of a topic's live screen page (any goroutine).
 func (d *daemon) screenPage(th store.Thread) (string, error) {
-	return d.livePage(miniapp.KindScreen, th.ID, "live", firstNonEmpty(th.Name, "Screen"), "")
+	return d.livePage(miniapp.KindScreen, th.ID, "live", firstNonEmpty(th.Name, "Terminal"), "")
 }
 
 // repoTop is the top folder of the git repository that holds cwd. ok is

@@ -518,7 +518,7 @@
     setTitle(title.textContent);
   }
   var kindTitle = {
-    answer: "Answer", diff: "Changes", screen: "Screen", files: "Files", changes: "Changes", project: "Project",
+    answer: "Answer", diff: "Changes", screen: "Terminal", files: "Files", changes: "Changes", project: "Project",
     control: "Panel", config: "Config", annotate: "Annotate", templates: "Templates", bookmarks: "Bookmarks"
   };
   var pageName = "rex-tg", pageAbout = "";
@@ -719,13 +719,269 @@
     return w;
   }
 
+  // liveScreen opens the Terminal: the agent's real pane, with typing. When
+  // rex-tg does not allow it here, the redacted preview stays.
   function liveScreen() {
+    api("api/terminal?id=" + encodeURIComponent(id), {})
+      .then(function (first) { return loadTerminal().then(function () { terminalPage(first.ticket); }); })
+      .catch(function (e) { previewScreen(e.status === 403 && e.message ? e.message : ""); });
+  }
+
+  var terminalColors = {
+    dark: {
+      black: "#3b4654", red: "#ff7b72", green: "#56d364", yellow: "#e3b341", blue: "#79c0ff", magenta: "#d2a8ff", cyan: "#56d4dd", white: "#c9d1d9",
+      brightBlack: "#8b98a5", brightRed: "#ffa198", brightGreen: "#7ee787", brightYellow: "#f2cc60", brightBlue: "#a5d6ff", brightMagenta: "#e2c5ff", brightCyan: "#b3f0ff", brightWhite: "#ffffff"
+    },
+    light: {
+      black: "#1b1b1f", red: "#cf222e", green: "#1a7f37", yellow: "#875f00", blue: "#0969da", magenta: "#8250df", cyan: "#1b7c83", white: "#6e7781",
+      brightBlack: "#57606a", brightRed: "#a40e26", brightGreen: "#116329", brightYellow: "#633c01", brightBlue: "#0550ae", brightMagenta: "#6639ba", brightCyan: "#0a5c63", brightWhite: "#424a53"
+    }
+  };
+
+  function terminalPage(ticket) {
+    document.body.classList.add("fill", "terminal");
+    page.className = "";
+    page.textContent = "";
+    if (tg) {
+      try { tg.expand(); } catch (e) { /* it keeps its height */ }
+      try { if (tg.disableVerticalSwipes) { tg.disableVerticalSwipes(); } } catch (e) { /* an older Telegram */ }
+    }
+    var topic = pageAbout, enc = new TextEncoder();
+    function setStatus(text) { setSubtitle(topic ? text + " · " + topic : text); }
+    var box = el("div", "terminal-box"), notice = el("div", "terminal-note"), keys = el("div", "terminal-keys");
+    notice.hidden = true;
+    notice.setAttribute("role", "status");
+    keys.setAttribute("role", "group");
+    keys.setAttribute("aria-label", "Terminal keys");
+    [box, notice, keys].forEach(function (n) { page.appendChild(n); });
+
+    var ws = null, open = false, paused = false, ctrl = false, lock = "", pending = 0, wait = 700, timer = null, sent = "", shown = "";
+    function theme() {
+      var css = getComputedStyle(root), dark = backgroundIsDark(), t = { background: css.getPropertyValue("--bg").trim(), foreground: css.getPropertyValue("--fg").trim() };
+      var colors = terminalColors[dark ? "dark" : "light"];
+      Object.keys(colors).forEach(function (k) { t[k] = colors[k]; });
+      t.cursor = css.getPropertyValue("--link").trim();
+      t.cursorAccent = t.background;
+      t.selectionBackground = dark ? "#33588a" : "#b6d7ff";
+      return t;
+    }
+    var term = new window.Terminal({
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: Math.round(13 * scale), lineHeight: 1.15,
+      scrollback: 5000, cols: 80, rows: 24, cursorBlink: false, minimumContrastRatio: 4.5, theme: theme()
+    });
+    term.open(box);
+    var input = box.querySelector("textarea");
+    new MutationObserver(function () { term.options.theme = theme(); }).observe(root, { attributes: true, attributeFilter: ["data-theme", "data-effective-theme"] });
+
+    // Rex answers the questions that programs ask a terminal. This page must
+    // not answer them too: its answers would be typed to the agent.
+    var eat = function () { return true; }, P = term.parser;
+    [{ final: "c" }, { final: "n" }, { final: "t" }, { prefix: ">", final: "c" }, { prefix: "=", final: "c" }, { prefix: "?", final: "n" }, { prefix: ">", final: "q" },
+      { prefix: "?", final: "u" }, { intermediates: "$", final: "p" }, { prefix: "?", intermediates: "$", final: "p" }].forEach(function (f) { P.registerCsiHandler(f, eat); });
+    ["$", "+"].forEach(function (i) { P.registerDcsHandler({ intermediates: i, final: "q" }, eat); });
+    [4, 10, 11, 12].forEach(function (n) { P.registerOscHandler(n, function (d) { return d.indexOf("?") >= 0; }); });
+    P.registerOscHandler(52, eat); // a program must not write to the clipboard here
+
+    function say(text) {
+      notice.textContent = lock || text || "";
+      notice.hidden = !notice.textContent;
+    }
+    function setLock(reason) {
+      if (lock === (reason || "")) { return; }
+      lock = reason || "";
+      keys.querySelectorAll("button").forEach(function (b) { b.disabled = !!lock; });
+      say("");
+    }
+
+    // The pane takes the size of this page.
+    function size() {
+      var cell = term._core._renderService.dimensions.css.cell, style = getComputedStyle(box);
+      var w = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), h = box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      return { cols: Math.min(400, Math.max(20, Math.floor(w / cell.width))), rows: Math.min(200, Math.max(4, Math.floor(h / cell.height))) };
+    }
+    function sendSize(force) {
+      if (!open || document.hidden) { return; }
+      var s = size(), k = s.cols + "x" + s.rows;
+      if (k === sent && !force) { return; }
+      sent = k;
+      ws.send(JSON.stringify({ type: "size", cols: s.cols, rows: s.rows }));
+    }
+    function retake() { if (open && shown && shown !== sent) { sendSize(true); } } // the Mac took the pane back
+
+    function type(d) {
+      if (!d) { return; }
+      var report = /^\x1b\[(?:[IO]|<[\d;]+[Mm])$/.test(d); // focus and mouse, not keys
+      if (ctrl && d.length === 1) {
+        d = String.fromCharCode(d.toUpperCase().charCodeAt(0) & 31);
+        setCtrl(false);
+      }
+      if (lock) { return; }
+      if (d === "\x1a") { say("Ctrl+Z is off here: it would stop the agent."); return; }
+      if (!open || ws.readyState !== 1) {
+        if (!report) { say("Not sent: there is no connection."); }
+        return;
+      }
+      if (!report) { retake(); }
+      pending++;
+      ws.send(enc.encode(d));
+    }
+    term.onData(type);
+
+    function connect(first) {
+      clearTimeout(timer);
+      if (paused || ws) { return; }
+      setStatus("Connecting…");
+      var asked = first ? Promise.resolve({ ticket: first }) : api("api/terminal?id=" + encodeURIComponent(id), {});
+      ws = {}; // one attempt at a time
+      asked.then(function (r) {
+        if (paused) { ws = null; return; }
+        var s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + location.pathname.replace(/[^/]*$/, "") + "api/terminal/ws");
+        ws = s;
+        s.binaryType = "arraybuffer";
+        s.onopen = function () {
+          var z = size();
+          open = true;
+          sent = z.cols + "x" + z.rows;
+          pending = 0;
+          s.send(JSON.stringify({ ticket: r.ticket, cols: z.cols, rows: z.rows }));
+        };
+        s.onmessage = function (e) { if (ws === s) { message(e.data); } };
+        s.onclose = function () { if (ws === s) { closed(); } };
+      }).catch(function (e) {
+        ws = null;
+        if (e.status === 403 || e.status === 404) { setStatus(e.message); return; }
+        retry("Reconnecting…");
+      });
+    }
+    function closed() {
+      ws = null;
+      open = false;
+      if (pending > 0) { say("Check the screen: your last keys may not have arrived."); }
+      pending = 0;
+      if (paused) { setStatus("⏸ Paused"); } else { retry("Reconnecting…"); }
+    }
+    function retry(text) {
+      setStatus(text);
+      if (document.hidden) { return; } // again when the page shows
+      timer = setTimeout(connect, wait);
+      wait = Math.min(5000, wait * 1.6);
+    }
+    function message(data) {
+      if (typeof data !== "string") { term.write(new Uint8Array(data)); return; }
+      var m = JSON.parse(data);
+      if (m.type === "size") {
+        shown = m.cols + "x" + m.rows;
+        term.resize(m.cols, m.rows);
+      } else if (m.type === "seed") {
+        wait = 700;
+        term.reset();
+        setStatus("● Live");
+      } else if (m.type === "lock") {
+        setLock(m.reason);
+      } else if (m.type === "input") {
+        pending = Math.max(0, pending - 1);
+        if (m.result === "unknown") { say("Check the screen: your last keys may not have arrived."); }
+        else if (m.result === "refused") { say("Not typed."); }
+        else { say(""); }
+      } else if (m.type === "error") {
+        wait = 5000;
+        setLock(m.reason);
+      }
+    }
+
+    // The keys that a phone has not.
+    var ctrlKey = null;
+    function setCtrl(on) {
+      ctrl = on;
+      ctrlKey.setAttribute("aria-pressed", String(on));
+    }
+    function key(text, label, run) {
+      var b = optionButton(text, label);
+      b.addEventListener("pointerdown", function (e) { e.preventDefault(); }); // keep the keyboard open
+      b.addEventListener("click", run);
+      keys.appendChild(b);
+      return b;
+    }
+    function arrow(c) { return function () { type((term.modes.applicationCursorKeysMode ? "\x1bO" : "\x1b[") + c); }; }
+    function press(d) { return function () { type(d); }; }
+    key("", "Show or hide the keyboard", function () { if (document.activeElement === input) { input.blur(); } else { term.focus(); } })
+      .innerHTML = iconStart + '<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12.5h.01M18 12.5h.01M9 15.5h6"/></svg>';
+    key("Esc", "Escape", press("\x1b"));
+    key("↵", "Enter", press("\r"));
+    key("↑", "Up", arrow("A"));
+    key("↓", "Down", arrow("B"));
+    key("←", "Left", arrow("D"));
+    key("→", "Right", arrow("C"));
+    key("Tab", "Tab", press("\t"));
+    key("⇧Tab", "Shift Tab", press("\x1b[Z"));
+    ctrlKey = key("Ctrl", "Control, for the next key", function () { setCtrl(!ctrl); });
+    ctrlKey.setAttribute("aria-pressed", "false");
+    key("^C", "Control C", press("\x03"));
+
+    // A finger scrolls the history. In a full-screen program it turns the
+    // mouse wheel instead: such a program scrolls by itself.
+    var touchY = null;
+    function programScrolls() { return term.buffer.active.type === "alternate" || term.modes.mouseTrackingMode !== "none"; }
+    box.addEventListener("touchstart", function (e) { touchY = e.touches.length === 1 ? e.touches[0].clientY : null; }, { capture: true, passive: true });
+    box.addEventListener("touchmove", function (e) {
+      if (touchY === null || !programScrolls()) { return; }
+      e.preventDefault();
+      e.stopPropagation();
+      var t = e.touches[0], step = term._core._renderService.dimensions.css.cell.height, target = box.querySelector(".xterm-screen");
+      while (Math.abs(touchY - t.clientY) >= step) {
+        var down = touchY > t.clientY;
+        touchY += down ? -step : step;
+        target.dispatchEvent(new WheelEvent("wheel", { deltaY: down ? step : -step, clientX: t.clientX, clientY: t.clientY, bubbles: true, cancelable: true }));
+      }
+    }, { capture: true, passive: false });
+    box.addEventListener("click", retake);
+
+    // The page is as high as the space above the phone's keyboard.
+    var settle = null;
+    function layout() {
+      var v = window.visualViewport, h = v ? v.height : window.innerHeight;
+      if (tg && tg.viewportHeight > 0) { h = Math.min(h, tg.viewportHeight); }
+      document.body.style.height = h + "px";
+      document.body.style.top = (v ? v.offsetTop : 0) + "px";
+      clearTimeout(settle);
+      settle = setTimeout(function () { sendSize(false); }, 120);
+    }
+    window.addEventListener("resize", layout);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", layout);
+      window.visualViewport.addEventListener("scroll", layout);
+    }
+    if (tg && tg.onEvent) { tg.onEvent("viewportChanged", layout); }
+    scaleHooks.push(function () { term.options.fontSize = Math.round(13 * scale); layout(); });
+
+    // The Mac gets its own size back while nobody looks at this page.
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        if (open) { ws.send('{"type":"release"}'); }
+      } else if (open) { sendSize(true); }
+      else { connect(); }
+    });
+    var pause = menuItem(iconStart + '<path d="M8 5v14M16 5v14"/></svg>', "Pause", function () {
+      paused = !paused;
+      pause.setText(paused ? "Resume" : "Pause");
+      if (!paused) { connect(); return; }
+      clearTimeout(timer);
+      if (open) { ws.close(); } else { setStatus("⏸ Paused"); }
+    });
+
+    window.rexTerminal = term;
+    layout();
+    connect(ticket);
+  }
+
+  function previewScreen(why) {
     document.body.classList.add("fill");
     page.className = "";
     page.textContent = "";
     var topic = subtitle.textContent;
     function setStatus(text) { setSubtitle(topic ? text + " · " + topic : text); }
     setStatus("Loading…");
+    if (why) { page.appendChild(el("p", "terminal-note", "Read-only. " + why)); }
     var pause = menuItem(iconStart + '<path d="M8 5v14M16 5v14"/></svg>', "Pause", togglePause);
     var fit = menuItem(iconStart + '<path d="M4 5v14M20 5v14M8 12h8M8 12l2.5-2.5M8 12l2.5 2.5M16 12l-2.5-2.5M16 12l-2.5 2.5"/></svg>', "Fit width", function () { setFit(!fitOn); });
     var wrap = el("div", "term-wrap");
@@ -3805,7 +4061,7 @@
         });
       }
       if (a.topic) {
-        page("Screen", "screen");
+        page("Terminal", "screen");
         if (state.files) { page("Files", "files"); }
         if (state.changes) { page("Changes", "changes"); }
       }
@@ -4621,7 +4877,7 @@
 
   // --- the keyboard's buttons: launch ---
 
-  var viewName = { panel: "Panel", screen: "Screen", files: "Files", changes: "Changes", config: "Config", annotate: "Annotate", templates: "Templates", bookmarks: "Bookmarks" };
+  var viewName = { panel: "Panel", screen: "Terminal", files: "Files", changes: "Changes", config: "Config", annotate: "Annotate", templates: "Templates", bookmarks: "Bookmarks" };
 
   function skeletons(n, cls) {
     page.className = "";

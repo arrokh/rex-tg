@@ -2108,7 +2108,7 @@ func TestReplyKeyboard(t *testing.T) {
 				got = append(got, b.Text)
 			}
 		}
-		if strings.Join(got, "|") != "🎛 Panel|🖥 Screen|📁 Project|✍️ Annotate|🔖 Bookmarks|🧩 Templates" {
+		if strings.Join(got, "|") != "🎛 Panel|🖥 Terminal|📁 Project|✍️ Annotate|🔖 Bookmarks|🧩 Templates" {
 			t.Errorf("buttons = %v", got)
 		}
 	}

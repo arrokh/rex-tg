@@ -177,6 +177,7 @@ type daemon struct {
 	topicLocks     map[int64]*sync.Mutex
 	nameSyncs      map[int64]*nameSync
 	recreateMu     sync.Mutex // serializes durable /recreate operation records
+	terminalEnter  sync.Map   // topic ID -> time.Time: the last Enter in its Terminal (terminal.go)
 	paneInputLocks sync.Map   // stable Rex block ID -> *sync.Mutex; serializes pane input with /recreate
 	cfg            config.Config
 	timing         Timing // fixed waits, with defaults filled in

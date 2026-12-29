@@ -430,7 +430,8 @@ Requires `[miniapp] url` and HTTPS via Tailscale Serve. Keep the listener on loo
 | --- | --- |
 | Control panel | Agents, Topics, Board, New agent, and Automations tabs; search, state filters, grouping, open topics, rename, unlink, clean up stopped topics, and review/manage owner-approved automations. Board groups linked sessions by Rex state, keeps Idle distinct from Done, and opens Annotate for the exact topic/session binding. |
 | Folder explorer | Starts in your home folder; shows folders, optional hidden entries, pinned/recent folders, and repository badges. Forget one/all recent folders without deleting files. |
-| Live screen | Read-only terminal colors, refresh while visible, pause, fit width, and scroll-to-bottom controls. It sends no input. |
+| Terminal | The live pane at the size of the page, with input to the agent only. It needs the owner's Tailscale login. |
+| Live screen | The fallback without that login: read-only terminal colors, refresh while visible, pause, fit width, and scroll-to-bottom controls. It sends no input. |
 | File browser | Read-only folder tree; redacted text/Markdown and supported image/video previews. HTML/video/PDF browser links require the owner's Tailscale identity; PDFs open externally as `application/pdf` with byte-range support. Path containment, ignored-file filtering, and credential-name filtering apply. |
 | Changes | Uncommitted, branch, and last-turn views; file tree, diffs, wrapping, next/previous files, and supported image previews. |
 | Whole answer | Large answer page with formatted text, tables, and code. A verified owner Tailscale login can open it in an external browser as a read-only page. Older pages without a session binding may be copy-only. |
@@ -573,7 +574,7 @@ An unlinked Threaded Mode topic acts as the main chat. These commands also work 
 
 | Surface | Actions |
 | --- | --- |
-| Reply keyboard | 🎛 Panel, 🖥 Screen, 📁 Project, ✍️ Annotate, 🔖 Bookmarks, and 🧩 Templates. Bookmarks is global; Project groups Files, Changes, and session-bound Config. Buttons never route as agent prompt text. |
+| Reply keyboard | 🎛 Panel, 🖥 Terminal, 📁 Project, ✍️ Annotate, 🔖 Bookmarks, and 🧩 Templates. Bookmarks is global; Project groups Files, Changes, and session-bound Config. Buttons never route as agent prompt text. |
 | Bookmark interaction | Reply `/bookmark` or `/b` to any message, or tap 🔖 Bookmark under an agent answer. The Mini App lists cross-topic snapshots, filters by source topic, and shows full saved text. When the owner Tailscale login is verified, **Open in browser** opens the same Bookmarks page outside Telegram. Telegram reactions are not a usable trigger in the private owner chat because the Bot API sends reaction updates only to bot administrators. |
 | Waiting notice | Send now / Send all now, Cancel / Cancel all. Sending stops at the first non-steerable command or note and never bypasses prompt checks. |
 | Permission / question | Options from the supported prompt, Escape, and where supported tick/next/text-answer flows. Read the full prompt. |

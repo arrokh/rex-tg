@@ -26,6 +26,12 @@ import (
 // space, which must survive the shell that starts the agent.
 func newEnvE2E(t *testing.T, tag string, agentArgs ...string) (*tgtest.Server, string, string) {
 	t.Helper()
+	return newEnvWith(t, tag, nil, agentArgs...)
+}
+
+// newEnvWith is newEnvE2E with changes to the configuration.
+func newEnvWith(t *testing.T, tag string, change func(*config.Config), agentArgs ...string) (*tgtest.Server, string, string) {
+	t.Helper()
 	piBin := program(t, "./dummyagent", "pi")
 	sock := startRex(t, tag)
 
@@ -50,6 +56,9 @@ func newEnvE2E(t *testing.T, tag string, agentArgs ...string) (*tgtest.Server, s
 	cfg.InputSettings.JoinWindowLong = config.Duration{Duration: 400 * time.Millisecond}
 	cfg.InputSettings.BusyAfterTyping = config.Duration{Duration: 300 * time.Millisecond}
 	cfg.Agents.Pi.Launch = append([]string{piBin, "-home", home, "-spool", cfg.SpoolDir(), "-log", agentLog, "-think", "1s", "-format", "pi"}, agentArgs...)
+	if change != nil {
+		change(&cfg)
+	}
 
 	tg := tgtest.New(t)
 	t.Cleanup(func() {
