@@ -594,9 +594,6 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	if p.Kind == KindFiles && p.InitialFile != "" {
 		out["initial_file"] = p.InitialFile
 	}
-	if s.annot != nil && (p.Kind == KindAnswer || p.Kind == KindAnnotate) {
-		out["bot"] = s.annot.BotName() // for t.me links (Annotate's "Put in message box")
-	}
 	out["can_open_external_html"] = s.externalFileAvailable(p)
 	out["can_open_external_video"] = s.externalFileAvailable(p)
 	out["can_open_external_pdf"] = s.externalFileAvailable(p)

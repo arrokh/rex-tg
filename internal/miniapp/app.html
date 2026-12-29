@@ -499,7 +499,7 @@
   }
   .segc { flex-wrap: wrap; }
   @media (max-width: 640px) {
-    .segc:not(.stack) button { flex: 1 0 calc(33.333% - 3px); }
+    .segc button { flex: 1 0 calc(33.333% - 3px); }
   }
   .view-automations[hidden] { display: none; }
   .auto-head { margin: 8px 2px 14px; }
@@ -916,11 +916,15 @@
   @media (hover: hover) { .nbtn:not(:disabled):hover { background: color-mix(in srgb, currentColor 12%, transparent); } }
   .nbtn.ndelete { color: var(--danger); }
   .nbtn.nsave { color: var(--link); }
+  .nbtn.ncopy { color: var(--fg); }
   .nbtn.nsave svg { stroke-width: 2.6; }
-  .nbtn.nsave:disabled { background: none; transform: none; color: color-mix(in srgb, var(--fg) 38%, transparent); cursor: default; }
+  .nbtn:disabled, .nbtn.nsave:disabled { background: none; transform: none; color: color-mix(in srgb, var(--fg) 38%, transparent); cursor: default; }
   .nsheet .aquote { -webkit-line-clamp: 3; margin: 0 0 14px; padding: 1px 0 1px 12px; border-left-color: var(--annot-comment); border-radius: 0; background: none; }
   .nfield > ui-field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .nsheet .atxt { min-height: 112px; max-height: 40vh; padding: 12px 14px; border-radius: 14px; box-shadow: none; resize: none; field-sizing: content; }
+  .nsheet .shint:empty { margin: 0; }
+  .nsheet .rlistn { margin: 4px 0 12px; }
+  .nsheet .rlistn ~ .nfield .atxt { min-height: 84px; }
   .nsheet .atxt::placeholder { color: var(--hint); }
   .nsheet .atxt:focus { outline: 2px solid var(--link); outline-offset: -2px; }
   @media (prefers-reduced-motion: reduce) { .nbtn { transition: none; } .nbtn:active { transform: none; } }
@@ -940,13 +944,6 @@
   .rquote { white-space: pre-line; color: var(--hint); font-size: 0.8125rem; border-left: 3px solid var(--hint); padding-left: 8px; }
   .rbody { font-weight: 600; font-size: 0.9375rem; }
   .rat { color: var(--hint); font-size: 0.6875rem; }
-  .segc.stack { flex-direction: column; margin: 10px 0 0; }
-  .segc.stack label { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 9px; cursor: pointer; font-size: 15px; }
-  .segc.stack label:has(ui-radio[data-checked]) { background: var(--bg); }
-  .segc.stack ui-radio { display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px; border: 2px solid var(--hint); border-radius: 50%; color: var(--btn); }
-  .segc.stack ui-radio[data-checked] { border-color: var(--btn); }
-  .segc.stack ui-radio-indicator { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-  .segc.stack ui-radio-indicator[data-unchecked] { visibility: hidden; }
   /* session-scoped agent configuration */
   .config-page { display: flex; flex-direction: column; gap: 12px; }
   .config-hint { margin: 0 2px; color: var(--hint); font-size: 0.875rem; }

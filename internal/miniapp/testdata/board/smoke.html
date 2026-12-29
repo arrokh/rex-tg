@@ -84,7 +84,6 @@
       localStorage.removeItem("rex-tg.panel.board-filter");
       localStorage.removeItem("rex-tg.panel.tab");
       localStorage.removeItem("rex-tg.panel.group");
-      localStorage.removeItem("rex-tg.annotate.mode");
       localStorage.removeItem("rex-tg.annotate.fixture-annotate-505");
       localStorage.removeItem("rex-tg.annotate.fixture-annotate-607");
       sessionStorage.removeItem("rex-tg.key");
@@ -540,6 +539,20 @@
     }, "the Annotate review sheet");
     await checkSheet(annotateDoc, ".drawer-sheet[data-open]", "Review drawer");
     var annotateMessage = annotateDoc.querySelector(".drawer-sheet[data-open] textarea");
+    var reviewButton = function (label) { return annotateDoc.querySelector('.drawer-sheet[data-open] .nhead button[aria-label="' + label + '"]'); };
+    var typeReview = function (text) { annotateMessage.value = text; annotateMessage.dispatchEvent(new Event("input", { bubbles: true })); };
+    typeReview("x");
+    var filled = !reviewButton("Copy notes").disabled && !reviewButton("Send to agent").disabled;
+    var savedNotes = Array.prototype.slice.call(annotateDoc.querySelectorAll(".drawer-sheet[data-open] .rnote")).length;
+    typeReview("");
+    report(filled && reviewButton("Copy notes").disabled === !savedNotes && reviewButton("Send to agent").disabled === !savedNotes,
+      "Copy and Send wait for a note or a message");
+    var reviewButtons = Array.prototype.slice.call(annotateDoc.querySelectorAll(".drawer-sheet[data-open] .nhead button"));
+    report(reviewButtons.map(function (b) { return b.getAttribute("aria-label"); }).join() === "Close,Copy notes,Send to agent" &&
+      reviewButtons.every(function (b) { return b.offsetWidth >= 44 && b.offsetHeight >= 44; }) &&
+      reviewButtons[0].getBoundingClientRect().bottom <= annotateDoc.querySelector(".drawer-sheet[data-open] .drawer-scroll").getBoundingClientRect().top &&
+      !annotateDoc.querySelector(".drawer-sheet[data-open] ui-radio"),
+      "Review has Close, Copy, and Send as icons above the notes, and no choice of how to send");
     annotateMessage.value = "Synthetic Annotate approval check";
     annotateMessage.dispatchEvent(new Event("input", { bubbles: true }));
     var annotateSendResult = await annotateAgent.act({ steps: [{ ref: "Send to agent", action: "press" }] });

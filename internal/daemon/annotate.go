@@ -21,8 +21,8 @@ import (
 	"rex-tg/internal/telegram"
 )
 
-// The keyboard's pages (Launch) and the Annotate page (Answers, SaveDraft,
-// BotName). Current keyboard pages send notes through the page-bound action,
+// The keyboard's pages (Launch) and the Annotate page (Answers, SaveDraft).
+// Current keyboard pages send notes through the page-bound action,
 // with the current key and the owner's verified Tailscale login. The legacy
 // web_app_data handler still accepts drafts from pages opened before this path.
 
@@ -304,9 +304,6 @@ func (d *daemon) pickTopic(ctx context.Context) miniapp.LaunchResult {
 }
 
 // ---- Annotations ----
-
-// BotName is the bot's username (set before the Mini App starts).
-func (d *daemon) BotName() string { return d.botUser }
 
 // Answers returns the agent's answers in a topic, newest first (any
 // goroutine): n older than the answer before (0: the newest), and whether
