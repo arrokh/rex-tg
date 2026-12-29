@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"rex-tg/internal/config"
 	"rex-tg/internal/metrics"
 )
 
@@ -61,6 +62,7 @@ func TestLockedDashboardMetricsDoNotBlockFakeDeliveryOrRestart(t *testing.T) {
 	e.cfg.MiniApp.URL = "https://mac.example.ts.net:8443"
 	e.cfg.MiniApp.Listen = addr
 	e.cfg.Dashboard.Timezone = "UTC"
+	e.cfg.Display.ProgressDelay = config.Duration{Duration: time.Minute} // the messages are counted
 	st, err := metrics.OpenStorage(e.cfg.MetricsPath(), e.cfg.Dashboard.Timezone)
 	if err != nil {
 		t.Fatal(err)
@@ -113,10 +115,11 @@ func TestLockedDashboardMetricsDoNotBlockFakeDeliveryOrRestart(t *testing.T) {
 	if code, body := miniGet(t, e, addr, "/api/dashboard/summary?range=24h", ownerID); code != 200 || body["schema"] != float64(3) {
 		t.Fatalf("dashboard did not recover after metrics lock: status=%d body=%v", code, body)
 	}
-	// The restarted daemon may still report the paste that nothing echoed.
+	// The restarted daemon may still report the paste that nothing echoed, or a
+	// reply that the stop cut off.
 	messages := func() (n int) {
 		for _, c := range e.tg.Calls("sendMessage") {
-			if text, _ := c.Params["text"].(string); !strings.Contains(text, "may be in the input box") {
+			if text, _ := c.Params["text"].(string); !strings.Contains(text, "may be in the input box") && !strings.Contains(text, "was not confirmed by Telegram") {
 				n++
 			}
 		}
