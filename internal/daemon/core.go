@@ -133,6 +133,11 @@ type (
 	evRecreateDone struct{ threadID int64 }
 	evDestroyDone  struct{ threadID int64 }
 	evAlertDone    struct{ threadID int64 }
+	// evNoteDone ends one read of a topic's screen for a note.
+	evNoteDone struct {
+		thread int64
+		open   bool
+	}
 	// evAlertStale: an alert's prompt is no longer on the screen.
 	evAlertStale struct{ threadID int64 }
 	evFatal      struct{ err error }
@@ -211,6 +216,7 @@ type daemon struct {
 
 	paused     atomic.Bool
 	answering  sync.Map      // alert ids whose answer is being sent
+	noteLocks  sync.Map      // thread id -> *sync.Mutex, see noteLock
 	alertEdits sync.Map      // alert id -> *sync.Mutex, see alertLock
 	polled     *atomic.Int64 // when a getUpdates call last finished, unix ns
 	// promptChecks are the sessions whose transcript went on while their
@@ -291,13 +297,14 @@ type daemon struct {
 	mediaRetryBusy       map[int64]bool // media downloads started by retry buttons
 	mediaSlots           chan struct{}  // bounds concurrent downloads and transcriptions
 	alertBusy            map[int64]bool
-	opening              map[int64]bool      // panes whose topic is being created
-	recreating           map[int64]bool      // core-owned /recreate operations that hold the topic busy
-	terminatingTopics    sync.Map            // Telegram topics whose agent has stopped, shared with workers
-	newAgentBlocks       sync.Map            // Rex blocks started by /new, so session auto-open does not race it
-	startedAt            time.Time           // daemon start; do not auto-open sessions already running at restart
-	newFlows             map[string]*newFlow // /new requests, by the token that their buttons carry
-	newSeq               int64               // numbers the /new requests
+	noteWatches          map[int64]*noteWatch // by thread, see tickNotes
+	opening              map[int64]bool       // panes whose topic is being created
+	recreating           map[int64]bool       // core-owned /recreate operations that hold the topic busy
+	terminatingTopics    sync.Map             // Telegram topics whose agent has stopped, shared with workers
+	newAgentBlocks       sync.Map             // Rex blocks started by /new, so session auto-open does not race it
+	startedAt            time.Time            // daemon start; do not auto-open sessions already running at restart
+	newFlows             map[string]*newFlow  // /new requests, by the token that their buttons carry
+	newSeq               int64                // numbers the /new requests
 	lastThread           int64
 	lastScan, lastHouse  time.Time
 	lastNames            time.Time // the last check of topic names, see syncNames
@@ -357,6 +364,7 @@ func newDaemon(cfg config.Config, home string, log *slog.Logger, now func() time
 		mediaRetryBusy:  map[int64]bool{},
 		mediaSlots:      make(chan struct{}, maxMediaWorkers),
 		alertBusy:       map[int64]bool{},
+		noteWatches:     map[int64]*noteWatch{},
 		opening:         map[int64]bool{},
 		recreating:      map[int64]bool{},
 		newFlows:        map[string]*newFlow{},
@@ -592,6 +600,8 @@ func (d *daemon) handle(ev any) {
 	case evDestroyDone:
 		delete(d.busy, e.threadID)
 		d.dirty[e.threadID] = true
+	case evNoteDone:
+		d.noteDone(e)
 	case evAlertDone:
 		d.alertDone(e.threadID)
 	case evLastAnswer:
@@ -636,6 +646,7 @@ func (d *daemon) tick() {
 	}
 	d.tickFollows(now)
 	d.tickPromptChecks(now)
+	d.tickNotes(now)
 	d.expireNewFlows(now)
 	d.maybeFlushUnknown(now)
 	if now.Sub(d.lastHouse) >= 24*time.Hour {

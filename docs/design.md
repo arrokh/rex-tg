@@ -529,6 +529,15 @@ When the prompt ends, by a button or on the Mac, rex-tg removes the buttons from
 | pi | Extension dialog (`ctx.ui.select`, `confirm`): `→ Yes` / `  No` rows, the hints `↑↓ navigate  enter select  escape cancel`, a rule above (pi reports it as blocked, kind `question` or, for a confirm, `permission`) | A question with a button per answer and `Esc`. The answers have no digit: a tap moves the cursor row by row, with the screen read after each key, and presses Enter. The screen hash holds the title and the answers only, so the spinner above, pi's footer, a countdown, and the cursor do not change it. Dialogs with a text field are not read |
 | pi | Untyped shell confirmation: `Do you want to proceed?`, `1. Yes`, `2. No` | `1 Yes`, `2 No`, `Esc`. This narrow fallback appears only for that readable Yes/No form; other untyped screens get no guessed answer buttons. |
 
+### 8.6a Notes of Claude Code
+
+The plugin "You should know" of Claude Code draws a note above the input (seen live with 2.1.358 in December 2026). The transcript does not have it, and the pane is not blocked. So `daemon/notes.go` reads the screen of a linked Claude Code session: every 3 seconds while it works, for a minute after that, and more slowly while a note is open.
+
+- **What counts as a note.** It is the last thing above the rule of the input. Its first line starts with two spaces and `Heads up · ` or `You should know · `. The choices are the last lines, such as `1: Learn more   0: Dismiss`. The buttons come from these lines, so choices that rex-tg does not know work too.
+- **One message per note.** The record `note:<thread>` holds the note and its message. It is saved before the send, so a send without an answer is not repeated, and a restart does not post the note again. Later states of the same note edit the message.
+- **A digit is safe only with its choice on the screen.** When a note is too tall, `↓ 14 more` stands where the choices were, and a digit goes into the input as text (seen live). So rex-tg reads the screen again right before the key. It needs the same note, the same choice, an empty input, no open prompt, and the agent in front. Then it waits until the digit has left the input, and removes a digit that stays. In vim's NORMAL mode the digit goes nowhere: the input stays empty and the note stays. Then rex-tg presses `h` (it uses up a count) and `i`, and the digit once more. It never presses Escape there, because Escape would stop the turn.
+- **Chat in main session** puts the note into the input on the Mac. From Telegram, a reply to the message does this without a key. `note_text:<thread>:<message>` keeps the text for 30 days.
+
 ### 8.7 Main chat and commands
 
 ```
