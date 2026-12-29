@@ -207,7 +207,7 @@ func TestThreadedPrivateChatHasNoMainChat(t *testing.T) {
 	e.waitText(auto, "not linked to an agent")
 
 	// The open button answers in the topic where it was pressed.
-	e.pressButton(list, buttonData(list, "Open"))
+	e.pressButton(list, openData(list))
 	e.waitText(auto, "Opened")
 	if len(e.botMessages(0)) != 0 {
 		t.Fatalf("the bot wrote outside the topics: %s", e.dump())
@@ -239,10 +239,10 @@ func TestAttachCommandLinksAndReusesCurrentTopic(t *testing.T) {
 
 	e.say(thread, "/attach")
 	list := e.waitText(thread, "Attach an agent")
-	if !strings.Contains(list.Text, "Rex:") {
-		t.Fatalf("attach list is missing Rex pane identity: %s", list.Text)
+	if !strings.Contains(list.Text, "1. ") {
+		t.Fatalf("attach list has no numbers: %s", list.Text)
 	}
-	peekButton := buttonData(list, "👁 Peek")
+	peekButton := buttonData(list, "👁 1")
 	if !strings.HasPrefix(peekButton, "pk:attach:") {
 		t.Fatalf("peek button = %q", peekButton)
 	}
@@ -254,7 +254,7 @@ func TestAttachCommandLinksAndReusesCurrentTopic(t *testing.T) {
 	if _, linked, err := e.peek().ThreadByTopic(context.Background(), chatID, thread); err != nil || linked {
 		t.Fatalf("peeking linked the agent: linked=%v err=%v", linked, err)
 	}
-	button := buttonData(list, "Attach proj")
+	button := buttonData(list, "＋ 1")
 	if !strings.HasPrefix(button, "at:") {
 		t.Fatalf("attach button = %q", button)
 	}
@@ -287,7 +287,7 @@ func TestAttachCommandLinksAndReusesCurrentTopic(t *testing.T) {
 	before := e.countText(thread, "Linked")
 	e.say(thread, "/attach")
 	list = e.waitText(thread, "Attach an agent")
-	button = buttonData(list, "Attach proj")
+	button = buttonData(list, "＋ 1")
 	e.pressButton(list, button)
 	e.waitFor("the old topic to be linked again", func() bool {
 		got, ok, _ := e.peek().ThreadByTopic(context.Background(), chatID, thread)
@@ -366,24 +366,14 @@ func TestAgentsListsPiPane(t *testing.T) {
 
 	e.say(0, "/agents")
 	m := e.waitText(0, "Active agents (1)")
-	if !strings.Contains(m.Text, "<b>proj</b>") || !strings.Contains(m.Text, "Rex: pane one · pane #") ||
-		!strings.Contains(m.Text, "pi · <code>proj</code>") {
-		t.Errorf("agents text = %q, want a session title, Rex pane identity, runtime, and folder", m.Text)
+	if !strings.Contains(m.Text, "1. ") || !strings.Contains(m.Text, "<b>pane one</b>") || !strings.Contains(m.Text, "pi · ") {
+		t.Errorf("agents text = %q, want a number, a name, and the agent", m.Text)
 	}
-	if got := buttonData(m, "Open"); !strings.HasPrefix(got, "o:") {
-		t.Errorf("open button data = %q", got)
+	if got := buttonData(m, "＋ 1"); !strings.HasPrefix(got, "o:") {
+		t.Errorf("connect button data = %q", got)
 	}
-	peekButton := buttonData(m, "👁 Peek")
-	if !strings.HasPrefix(peekButton, "pk:agents:") {
-		t.Fatalf("peek button = %q", peekButton)
-	}
-	e.pressButton(m, peekButton)
-	preview := e.waitText(0, "Conversation peek")
-	if !strings.Contains(preview.Text, "Fix the failing test") || !strings.Contains(preview.Text, "The test now passes.") {
-		t.Fatalf("unlinked preview = %s", preview.Text)
-	}
-	if len(e.tg.Topics(chatID)) != 0 {
-		t.Fatal("peeking created a Telegram topic")
+	if got := buttonData(m, "👁"); got != "" {
+		t.Errorf("/agents has a Peek button: %q", got)
 	}
 }
 
@@ -2282,7 +2272,7 @@ func TestUnresolvedPaneCannotBeOpened(t *testing.T) {
 	e.paneID()
 	e.say(0, "/agents")
 	m := e.waitText(0, "waiting for session")
-	e.pressButton(m, buttonData(m, "Open"))
+	e.pressButton(m, openData(m))
 	e.waitFor("the explanation", func() bool {
 		for _, s := range e.callbackTexts() {
 			if strings.Contains(s, "Waiting for the session file") {
@@ -2764,11 +2754,11 @@ func TestSecretsAreRedactedInAnswers(t *testing.T) {
 func TestOpenTwiceLinksToExistingTopic(t *testing.T) {
 	e, _, thread := piTopic(t, "pi-twice")
 	list := e.agentsList()
-	if buttonData(list, "Open") == "" || buttonURL(list, "Open") != "" {
+	if openData(list) == "" || buttonURL(list, "Open") != "" {
 		t.Fatalf("the topic button must report the tap: %+v", list.Markup)
 	}
 	before := len(e.botMessages(0))
-	e.pressButton(list, buttonData(list, "Open"))
+	e.pressButton(list, openData(list))
 	e.waitFor("the link", func() bool { return len(e.botMessages(0)) > before })
 	m := e.botMessages(0)[before]
 	if !strings.Contains(m.Text, "↗ pane one") {
@@ -2835,11 +2825,11 @@ func TestUnlinkThenOpenAgain(t *testing.T) {
 	e.waitFor("a fresh list", func() bool {
 		ms := e.botMessages(0)
 		last := ms[len(ms)-1]
-		return strings.Contains(last.Text, "Active agents") && buttonData(last, "Open") != "" && buttonData(last, "Open") != "o:0"
+		return strings.Contains(last.Text, "Active agents") && openData(last) != "" && openData(last) != "o:0"
 	})
 	ms := e.botMessages(0)
 	list := ms[len(ms)-1]
-	e.pressButton(list, buttonData(list, "Open"))
+	e.pressButton(list, openData(list))
 	e.waitFor("a second topic", func() bool { return len(e.tg.Topics(chatID)) == 2 })
 	second := e.tg.Topics(chatID)[1].ThreadID
 	e.waitText(second, "silent answer") // the backfill of the new topic
@@ -3547,10 +3537,7 @@ func TestTopicCreateWithoutAnAnswerSaysToTapAgain(t *testing.T) {
 	})
 	e.say(0, "/agents")
 	list := e.waitText(0, "Active agents")
-	if !strings.Contains(list.Text, "<code>proj</code>") {
-		t.Errorf("agents text = %q, want the folder in <code>", list.Text)
-	}
-	open := buttonData(list, "Open")
+	open := openData(list)
 
 	e.tg.FailNext("createForumTopic", 1, 502, "Bad Gateway", 0) // the outcome is unknown
 	e.pressButton(list, open)
@@ -3577,7 +3564,7 @@ func TestTopicCreateRefusedMentionsThreadedMode(t *testing.T) {
 	e.say(0, "/agents")
 	list := e.waitText(0, "Active agents")
 	e.tg.FailNext("createForumTopic", 1, 400, "Bad Request: the chat is not a forum", 0)
-	e.pressButton(list, buttonData(list, "Open"))
+	e.pressButton(list, openData(list))
 	e.waitFor("the alert", func() bool {
 		for _, s := range e.callbackTexts() {
 			if strings.Contains(s, "Threaded Mode") {
@@ -3650,7 +3637,7 @@ func TestDeletedTopicDetachesAutomaticallyFromAgents(t *testing.T) {
 	if got := len(e.tg.Calls("editForumTopic")); got != before {
 		t.Fatalf("restart or listing probed an idle topic: %d extra edits", got-before)
 	}
-	data := buttonData(list, "Open")
+	data := openData(list)
 	if data == "" || buttonURL(list, "Open") != "" {
 		t.Fatalf("the topic button must report the tap, not open a link: %+v", list.Markup)
 	}

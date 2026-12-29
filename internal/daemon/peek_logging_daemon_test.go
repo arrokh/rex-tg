@@ -23,9 +23,14 @@ func TestPeekTelegramFailuresDoNotLogRawErrors(t *testing.T) {
 		pane, ok, _ := e.peek().PaneByBlock(t.Context(), "local", rexBlock)
 		return ok && pane.ConversationID != 0 && pane.Source == store.SourceHook
 	})
-	e.say(0, "/agents")
-	list := e.waitText(0, "Active agents (1)")
-	peekButton := buttonData(list, "👁 Peek")
+	topic, err := e.tg.Client().CreateForumTopic(t.Context(), chatID, "peek here")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := topic.MessageThreadID
+	e.say(thread, "/attach")
+	list := e.waitText(thread, "Attach an agent")
+	peekButton := buttonData(list, "👁 1")
 
 	const rawCallbackError = "PRIVATE callback error description"
 	const rawSendError = "PRIVATE preview send error description"
@@ -38,7 +43,7 @@ func TestPeekTelegramFailuresDoNotLogRawErrors(t *testing.T) {
 
 	// Retry the same read-only Peek button after the injected failures.
 	e.pressButton(list, peekButton)
-	preview := e.waitText(0, "Conversation peek")
+	preview := e.waitText(thread, "Conversation peek")
 	refreshButton := buttonData(preview, "↻ Refresh")
 	const rawEditError = "PRIVATE preview edit error description"
 	e.tg.FailNext("editMessageText", 1, 400, rawEditError, 0)

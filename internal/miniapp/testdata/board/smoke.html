@@ -107,47 +107,49 @@
     report(!!boardTab && !!agentsTab && !!topicsTab, "Panel exposes the Agents, Topics and Board tabs");
     await waitFor(function () { return doc.querySelector('.cards button[aria-label^="Peek conversation with"]'); }, "linked agent Peek action");
     var agentSearch = doc.querySelector('input[aria-label="Search agents"]');
-    agentSearch.value = "rex-block-synthetic-001";
+    var rows = doc.querySelectorAll(".view-agents article.arow");
+    report(Array.prototype.map.call(doc.querySelectorAll(".rsession"), function (box) {
+      return box.querySelector(".rsname").textContent + ":" + Array.prototype.map.call(box.querySelectorAll(".rtab"), function (t) {
+        return t.querySelector(".rtnum").textContent + " " + t.querySelector(".rtname").textContent + " " + t.querySelectorAll("article.arow").length;
+      }).join(",");
+    }).join("|") === "Synthetic Rex session 1:1 Synthetic Rex tab 1 2,2 unnamed tab 2,3 Synthetic Rex tab 3 2|Synthetic Rex session 2:1 Synthetic Rex tab 4 2,2 Synthetic Rex tab 5 2,3 Synthetic Rex tab 6 1" && rows.length === 11,
+      "Agents follow Rex: session, tab, then pane");
+    report(doc.querySelector(".cards").textContent.indexOf("pane #") < 0 && doc.querySelector(".cards").textContent.indexOf("rex-block") < 0,
+      "Agents show no pane numbers or raw block IDs");
+    var pinnedRows = doc.querySelectorAll(".view-agents article.pin");
+    report(pinnedRows.length >= 1 && doc.querySelector(".cards").firstElementChild === pinnedRows[0], "agents that wait are also on top");
+    agentSearch.value = "synthetic rex tab 5";
     agentSearch.dispatchEvent(new doc.defaultView.Event("input", { bubbles: true }));
-    await waitFor(function () { return doc.querySelectorAll(".cards .card").length === 1; }, "search by the synthetic Rex block ID");
-    var searchedAgent = doc.querySelector(".cards .card");
-    report(searchedAgent.querySelector(".cpane-primary").textContent === "pi · pane #7301" &&
-      searchedAgent.textContent.indexOf("rex-block-synthetic-001") < 0,
-      "Agents keep runtime and pane number visible without showing the raw Rex block ID");
+    await waitFor(function () { return doc.querySelectorAll(".view-agents article.arow").length === 2; }, "search by Rex tab");
     agentSearch.value = "";
     agentSearch.dispatchEvent(new doc.defaultView.Event("input", { bubbles: true }));
-    await waitFor(function () { return doc.querySelectorAll(".cards .card").length === 11; }, "restore all Agents");
-    var longAgent = Array.prototype.find.call(doc.querySelectorAll(".cards article.card"), function (card) {
-      return card.querySelector(".cname").textContent === "Synthetic API cache agent";
-    });
-    report(longAgent.querySelector(".cpane-primary").textContent === "pi · pane #7301" &&
-      longAgent.querySelector(".cstate").textContent === "idle",
-      "long pane labels do not displace an Agent's runtime, pane number or state");
+    await waitFor(function () { return doc.querySelectorAll(".view-agents article.arow").length === 11; }, "restore all Agents");
+    function chip(value) { return doc.querySelector('.schips ui-toggle[value="' + value + '"] button'); }
+    var unlinkedCount = Number(chip("off").textContent.replace(/\D/g, ""));
+    chip("off").click();
+    await waitFor(function () { return doc.querySelectorAll(".view-agents article.arow").length === unlinkedCount; }, "the Not connected filter");
+    report(!doc.querySelector('.view-agents article.arow button[aria-label^="Open or reconnect"]'), "Not connected hides agents with a topic");
+    chip("all").click();
+    await waitFor(function () { return doc.querySelectorAll(".view-agents article.arow").length === 11; }, "the All filter");
+    var firstSession = doc.querySelector(".rsession"), sessionButton = firstSession.querySelector(".rsbtn");
+    sessionButton.click();
+    await waitFor(function () { return sessionButton.getAttribute("aria-expanded") === "false" && firstSession.querySelector("article.arow").offsetHeight === 0; }, "close a Rex session");
+    sessionButton.click();
+    await waitFor(function () { return firstSession.querySelector("article.arow").offsetHeight > 0; }, "open a Rex session");
+    function agentRow(name) {
+      return Array.prototype.find.call(doc.querySelectorAll(".view-agents article.arow"), function (row) { return row.querySelector(".cname").textContent === name; });
+    }
+    var longAgent = agentRow("Synthetic API cache agent");
     longAgent.querySelector(".rowmain").click();
-    await waitFor(function () { return longAgent.classList.contains("open"); }, "expand an Agent identity");
-    report(longAgent.querySelector(".ctitle").textContent === "Synthetic API cache plan with a full title that stays available when the agent card expands" &&
-      doc.defaultView.getComputedStyle(longAgent.querySelector(".cpane-label")).whiteSpace === "normal" &&
-      longAgent.querySelector(".cmap").textContent.indexOf("Synthetic pane label") < 0 &&
-      longAgent.textContent.indexOf("rex-block-synthetic-001") < 0,
-      "expanded Agents show the full unique title and Rex labels without repeating the pane or raw IDs");
+    await waitFor(function () { return longAgent.classList.contains("open"); }, "expand an Agent");
+    report(longAgent.querySelector(".cdetail").textContent.indexOf("Synthetic API cache plan with a full title that stays available when the agent card expands") >= 0 &&
+      longAgent.querySelector(".cdetail").textContent.indexOf("Topic: Synthetic cache") >= 0,
+      "expanded Agents show the folder, the topic and the full session title");
     longAgent.querySelector(".rowmain").click();
-    await waitFor(function () { return !longAgent.classList.contains("open"); }, "collapse the Agent after its identity check");
-    var connectCard = Array.prototype.find.call(doc.querySelectorAll(".cards article.card"), function (card) {
-      return card.querySelector(".cname").textContent === "Synthetic unlinked agent";
-    });
-    var quickConnect = connectCard.querySelector(".agent-topic-quick");
-    report(!!quickConnect && doc.defaultView.getComputedStyle(quickConnect).display !== "none",
-      "collapsed ready Agents retain a quick Connect action");
-    connectCard.querySelector(".rowmain").click();
-    await waitFor(function () { return connectCard.classList.contains("open"); }, "expand a ready Agent");
-    report(!connectCard.querySelector(".cpane-label") && connectCard.textContent.split("Synthetic unlinked agent").length === 2,
-      "a tab and pane matching the Agent name appear only once");
-    var expandedConnect = connectCard.querySelector(".cact .btn.primary");
-    report(doc.defaultView.getComputedStyle(quickConnect).display === "none" && !!expandedConnect &&
-      expandedConnect.textContent.indexOf("Connect to Telegram") >= 0,
-      "expanded ready Agents show one full Connect action instead of duplicate affordances");
-    connectCard.querySelector(".rowmain").click();
-    await waitFor(function () { return !connectCard.classList.contains("open"); }, "collapse the ready Agent after its Connect check");
+    await waitFor(function () { return !longAgent.classList.contains("open"); }, "collapse the Agent");
+    var connectRow = agentRow("Synthetic unlinked agent"), quickConnect = connectRow.querySelector(".rgo");
+    report(quickConnect.getAttribute("aria-label").indexOf("Connect ") === 0 && quickConnect.offsetWidth >= 44 && quickConnect.offsetHeight >= 44,
+      "an Agent without a topic has a touch-sized Connect icon");
     topicsTab.click();
     await waitFor(function () { return doc.querySelectorAll(".view-topics article.card").length === 2; }, "synthetic Topics identities");
     var topicCard = doc.querySelector(".view-topics article.card");

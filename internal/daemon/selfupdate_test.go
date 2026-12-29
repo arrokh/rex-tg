@@ -72,9 +72,6 @@ func TestAgoTextAndStateRank(t *testing.T) {
 			t.Errorf("agoText(%v) = %q, want %q", now.Sub(c.at), got, c.want)
 		}
 	}
-	if !(stateRank("blocked") < stateRank("working") && stateRank("working") < stateRank("idle") && stateRank("idle") < stateRank("error")) {
-		t.Error("waiting agents must come first, then working, then idle")
-	}
 }
 
 func TestAgentListStaysWithinTelegramLimits(t *testing.T) {

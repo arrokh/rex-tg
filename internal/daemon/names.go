@@ -12,7 +12,6 @@ import (
 	"rex-tg/internal/format"
 	"rex-tg/internal/registry"
 	"rex-tg/internal/rex"
-	"rex-tg/internal/store"
 )
 
 // maxTopicName is the longest topic name that rex-tg gives. Telegram allows
@@ -48,31 +47,30 @@ func topicName(paneLabel string, rt agents.Runtime, cwd, title string) string {
 	return "agent"
 }
 
-// agentDisplayName uses the same title on every agent list: a linked topic
-// name first, then the session title, folder, or runtime.
+// agentDisplayName is the name of an agent in every agent list: the name that
+// the user gave with /rename, else the title of its session. The topic and the
+// folder are details, not names.
 func agentDisplayName(v registry.AgentView) string {
-	if v.Thread != nil && v.Thread.Status != store.ThreadClosed {
-		if name := strings.TrimSpace(strings.TrimPrefix(v.Thread.Name, offlineMark)); name != "" {
-			return format.Redact(name)
+	if v.UserName != "" {
+		return format.Redact(v.UserName)
+	}
+	folder, title := "", v.Title
+	if v.Conversation != nil {
+		folder = folderBase(v.Conversation.CWD)
+		if t := strings.TrimSpace(v.Conversation.Title); t != "" {
+			title = t
 		}
 	}
-	if v.Conversation == nil {
-		return topicName(v.Pane.Label, v.Runtime, "", "")
+	for _, s := range []string{title, usefulRexPaneLabel(v.Pane.Label)} {
+		if s = tidyName(format.Redact(s), folder); s != "" {
+			return format.Truncate(s, maxAgentName)
+		}
 	}
-	return topicName("", v.Runtime, v.Conversation.CWD, v.Conversation.Title)
+	return noTitleYet
 }
 
-// rexPaneIdentity names the Rex pane or its tab/terminal subtitle and adds rex-tg's stable pane id.
-func rexPaneIdentity(v registry.AgentView) string {
-	name := usefulRexPaneLabel(v.Subtitle)
-	if name == "" {
-		name = usefulRexPaneLabel(v.Pane.Label)
-	}
-	if name == "" {
-		name = "unnamed pane"
-	}
-	return fmt.Sprintf("%s · pane #%d", format.Truncate(name, 60), v.Pane.ID)
-}
+// maxAgentName is the longest agent name in a list.
+const maxAgentName = 80
 
 // leadTag is a tag in brackets at the start of a name, such as the
 // "[resume.md]" that pi puts before a session name.

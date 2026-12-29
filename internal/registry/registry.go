@@ -51,6 +51,21 @@ type AgentView struct {
 	Resolution   string // hook, scan, guess, unresolved
 	Thread       *store.Thread
 	Subtitle     string // a safe Rex window, terminal, or pane label for display
+
+	// The daemon adds these for its lists.
+	Place    Place
+	Title    string // the title that the agent shows in its terminal, when the session has none
+	UserName string // the name that the user gave with /rename
+}
+
+// Place is where Rex shows a pane. A position counts from 1; 0 is unknown.
+type Place struct {
+	Session    string // the session's name, or ""
+	Window     string // the tab's ID
+	Tab        string // the tab's name, or ""
+	SessionPos int
+	TabPos     int
+	PanePos    int // in the tab
 }
 
 // ChangeKind names what happened.

@@ -264,7 +264,7 @@ func TestTopicSetupFailureClosesTheUninitializedTopic(t *testing.T) {
 	e.hookPi(p, "startup")
 	e.say(0, "/agents")
 	list := e.waitText(0, "Active agents")
-	open := buttonData(list, "Open")
+	open := openData(list)
 	if open == "" {
 		t.Fatalf("no Open button: %+v", list.Markup)
 	}

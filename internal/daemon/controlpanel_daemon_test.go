@@ -377,6 +377,21 @@ func TestControlPanel(t *testing.T) {
 		t.Errorf("repeated new: %+v, first %+v", again, r)
 	}
 
+	// It can go to another Rex session, as a new tab.
+	e.fake.On([]string{"window", "new"}, `{"window_id":"W9","block_ids":["B9"]}`, 0)
+	if r = do(miniapp.ControlAction{Op: miniapp.OpNew, Act: act(), Agent: "pi", Path: proj, Session: "gone"}); r.OK || !strings.Contains(r.Message, "session is gone") {
+		t.Errorf("new in a session that is gone: %+v", r)
+	}
+	if args := e.rexCommand("window", "new"); args != nil {
+		t.Errorf("a tab was made for a session that is gone: %q", args)
+	}
+	if r = do(miniapp.ControlAction{Op: miniapp.OpNew, Act: act(), Agent: "pi", Path: proj, Session: rexSess}); !r.OK || r.Block != "B9" {
+		t.Errorf("new in a chosen session: %+v", r)
+	}
+	if args := e.rexCommand("window", "new"); !slices.Contains(args, "--session="+rexSess) {
+		t.Errorf("rex %q: not in the chosen session", args)
+	}
+
 	// Things that are not there fail cleanly.
 	for _, a := range []miniapp.ControlAction{
 		{Op: miniapp.OpOpen, Pane: 99999},

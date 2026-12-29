@@ -398,6 +398,21 @@ func buttonData(m tgtest.Message, sub string) string {
 	return ""
 }
 
+// openData is the first button of an /agents list that opens a topic.
+func openData(m tgtest.Message) string {
+	if m.Markup == nil {
+		return ""
+	}
+	for _, row := range m.Markup.InlineKeyboard {
+		for _, b := range row {
+			if strings.HasPrefix(b.CallbackData, "o:") {
+				return b.CallbackData
+			}
+		}
+	}
+	return ""
+}
+
 // --- Rex helpers ---
 
 type rexCall struct {
@@ -602,7 +617,7 @@ func (e *env) openTopic() int64 {
 		return err == nil && ok && p.ConversationID != 0
 	})
 	list := e.agentsList()
-	data := buttonData(list, "Open")
+	data := openData(list)
 	if data == "" {
 		e.t.Fatalf("no open button in the agents list: %+v", list.Markup)
 	}
