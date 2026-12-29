@@ -28,7 +28,7 @@ func TestAttachButtonRejectsReusedPane(t *testing.T) {
 	})
 	e.say(thread, "/attach")
 	list := e.waitText(thread, "Attach an agent")
-	oldAttach := buttonData(list, "Attach proj")
+	oldAttach := buttonData(list, "＋ 1")
 	if !strings.HasPrefix(oldAttach, "at:") {
 		t.Fatalf("attach button = %q", oldAttach)
 	}

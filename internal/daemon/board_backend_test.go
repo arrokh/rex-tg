@@ -77,12 +77,11 @@ func TestControlBoardAnnotateLaunchStaysOnExactConversation(t *testing.T) {
 		t.Fatalf("first session Annotate history: %d %v", code, oldHistory)
 	}
 
-	// Rex distinguishes idle from done even though the Panel's existing label
-	// deliberately renders both as "idle".
+	// Rex distinguishes idle from done, and so does the Panel.
 	e.setStatus("done", "")
 	e.waitPaneState("done")
 	card = agent(controlState())
-	if card["rexState"] != "done" || card["state"] != "idle" {
+	if card["rexState"] != "done" || card["state"] != "done" {
 		t.Fatalf("raw/display state split: rexState=%v state=%v", card["rexState"], card["state"])
 	}
 	doneAt, ok := card["doneAt"].(string)

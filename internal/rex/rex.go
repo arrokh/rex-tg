@@ -372,20 +372,39 @@ func targetResolveUnsupported(err error) bool {
 
 // Window is one tab of a Rex session.
 type Window struct {
-	ID    string `json:"window_id"`
-	Label string `json:"label"`
+	ID     string
+	Label  string
+	Blocks []string // its panes, in the order of the layout: left to right, top to bottom
 }
 
-// Windows runs `rex window ls -s session --json`: the tabs of a session and
-// their names.
+// Windows runs `rex window ls -s session --json`: the tabs of a session in
+// their order, with their names and panes.
 func (c *Client) Windows(ctx context.Context, session string) ([]Window, error) {
 	var r struct {
-		Windows []Window `json:"windows"`
+		Windows []struct {
+			ID     string `json:"window_id"`
+			Label  string `json:"label"`
+			Layers []struct {
+				Blocks []struct {
+					ID string `json:"block_id"`
+				} `json:"blocks"`
+			} `json:"layers"`
+		} `json:"windows"`
 	}
 	if err := c.runJSON(ctx, "window ls", &r, "window", "ls", "-s", session, "--json"); err != nil {
 		return nil, err
 	}
-	return r.Windows, nil
+	windows := make([]Window, 0, len(r.Windows))
+	for _, w := range r.Windows {
+		window := Window{ID: w.ID, Label: w.Label}
+		for _, layer := range w.Layers {
+			for _, b := range layer.Blocks {
+				window.Blocks = append(window.Blocks, b.ID)
+			}
+		}
+		windows = append(windows, window)
+	}
+	return windows, nil
 }
 
 // DirectExecutable reports whether Rex's direct child is the foreground executable.

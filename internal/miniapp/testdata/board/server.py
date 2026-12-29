@@ -340,11 +340,20 @@ class Handler(BaseHTTPRequestHandler):
                     agent.update({
                         "pane": 7301 + index,
                         "label": "Synthetic pane label that is intentionally long enough to test truncation without hiding the runtime or pane number",
-                        "session": "Synthetic Rex session " + str(index + 1),
+                        "session": "Synthetic Rex session " + str(index // 6 + 1),
                         "tab": "Synthetic Rex tab " + str(index + 1),
+                        "rexId": "session:" + str(index // 6 + 1),
+                        "tabId": "window:" + str(index // 2 + 1),
+                        "tabPos": index % 6 // 2 + 1,
+                        "tabName": "" if index // 2 == 1 else "Synthetic Rex tab " + str(index // 2 + 1),
+                        "block": "rex-block-synthetic-" + str(index + 1).zfill(3),
                     })
+                state["sessions"] = [
+                    {"id": "session:1", "name": "Synthetic Rex session 1"},
+                    {"id": "session:2", "name": "Synthetic Rex session 2", "default": True},
+                ]
                 state["agents"][0]["title"] = "Synthetic API cache plan with a full title that stays available when the agent card expands"
-                state["agents"][10].update({"label": "Synthetic unlinked agent", "tab": "Synthetic unlinked agent", "ready": True})
+                state["agents"][10].update({"label": "Synthetic unlinked agent", "ready": True})
                 state["agents"][10]["conv"] = 511
                 state["topics"] = [
                     {

@@ -100,8 +100,9 @@ func TestTabFollowsTheTopicName(t *testing.T) {
 	e.waitFor("the topic named after the pane again", func() bool { return topic() == "pane one" })
 	skew.Add(int64(31 * time.Second))
 	e.waitFor("the tab named after the topic again", func() bool {
+		// The fake keeps the old label, so more renames may follow.
 		r := e.tabRenames()
-		return len(r) == 2 && r[1] == "pane one"
+		return len(r) >= 2 && r[1] == "pane one"
 	})
 }
 

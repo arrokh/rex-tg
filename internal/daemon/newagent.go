@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -634,13 +635,13 @@ func (d *daemon) expireNewFlows(now time.Time) {
 // is the message to show the progress in; 0 sends a new one. token names the
 // request ("" for /new with all its arguments).
 func (d *daemon) launch(token string, msg, chat, thread int64, a newAgent, dir string) {
-	d.launchWith(token, msg, chat, thread, a, dir, nil)
+	d.launchWith(token, msg, chat, thread, a, dir, "", nil)
 }
 
 // launchWith is launch that tells the caller how the start went: started is
 // called once, right after the tab exists (with its Rex ids and fail ""), or
 // when the start failed (with the reason in plain words).
-func (d *daemon) launchWith(token string, msg, chat, thread int64, a newAgent, dir string, started func(st rex.Started, fail string)) {
+func (d *daemon) launchWith(token string, msg, chat, thread int64, a newAgent, dir, session string, started func(st rex.Started, fail string)) {
 	defer d.emit(evNewDone{token})
 	if started == nil {
 		started = func(rex.Started, string) {}
@@ -663,10 +664,15 @@ func (d *daemon) launchWith(token string, msg, chat, thread int64, a newAgent, d
 	}
 	show("⏳ Starting " + name + " in " + where + "…")
 
-	st, in, err := d.startTab(a, dir)
+	st, in, err := d.startTab(a, dir, session)
 	if errors.Is(err, errNoRex) {
 		started(rex.Started{}, "Could not reach Rex, so nothing was started.")
 		show("⚠️ Could not reach Rex, so " + name + " was not started.")
+		return
+	}
+	if errors.Is(err, errSessionGone) {
+		started(rex.Started{}, "That Rex session is gone, so nothing was started. Pick another one.")
+		show("⚠️ That Rex session is gone, so " + name + " was not started.")
 		return
 	}
 	if err != nil {
@@ -687,6 +693,9 @@ func (d *daemon) launchWith(token string, msg, chat, thread int64, a newAgent, d
 	d.emit(evNewWaiting{token: token, answers: answers})
 	d.awaitAgent(chat, thread, a, st, token, answers)
 }
+
+// errSessionGone: the chosen Rex session does not exist, so nothing was started.
+var errSessionGone = errors.New("rex session gone")
 
 // errNoRex: Rex did not list its sessions, so nothing was started.
 var errNoRex = errors.New("rex sessions not listed")
@@ -762,10 +771,11 @@ func (d *daemon) moveKeepOpenProvenance(ctx context.Context, c registry.Change) 
 }
 
 // startTab opens a tab that runs the agent, in the Rex session for /new
-// (rex.new_session), or in a new session of that name (worker). in says
+// (rex.new_session), or in a new session of that name (worker). session is
+// the ID of another Rex session that the user chose, or "". in says
 // where, as HTML. A mutex and state-folder lock serialize its session lookup
 // and creation with other daemon and CLI starts.
-func (d *daemon) startTab(a newAgent, dir string) (st rex.Started, in string, err error) {
+func (d *daemon) startTab(a newAgent, dir, session string) (st rex.Started, in string, err error) {
 	d.newMu.Lock()
 	defer d.newMu.Unlock()
 	label := strings.TrimSpace(d.cfg.Rex.NewSession)
@@ -806,6 +816,14 @@ func (d *daemon) startTab(a newAgent, dir string) (st rex.Started, in string, er
 			d.log.Warn("new: list sessions", "err", err)
 			return errNoRex
 		}
+		var chosen rex.Session
+		if session != "" {
+			i := slices.IndexFunc(sessions, func(s rex.Session) bool { return s.ID == session })
+			if i < 0 {
+				return errSessionGone
+			}
+			chosen = sessions[i]
+		}
 		var before rex.Whoami
 		if tab.KeepOpen {
 			before, err = d.rx.Whoami(d.ctx)
@@ -813,7 +831,10 @@ func (d *daemon) startTab(a newAgent, dir string) (st rex.Started, in string, er
 				return errors.New("cannot verify Rex identity before keep-open launch")
 			}
 		}
-		if s, ok := d.ownSession(sessions); ok {
+		if chosen.ID != "" {
+			in = "a new tab <b>" + esc(tab.Label) + "</b> of the Rex session <b>" + esc(cmp.Or(usefulRexPaneLabel(chosen.Label), unnamedSession)) + "</b>"
+			st, err = d.rx.NewWindow(d.ctx, chosen.ID, tab)
+		} else if s, ok := d.ownSession(sessions); ok {
 			// Found by its ID when an agent renamed it; the name check names it
 			// back (keepSessionName).
 			in = "a new tab <b>" + esc(tab.Label) + "</b> of the Rex session <b>" + esc(label) + "</b>"

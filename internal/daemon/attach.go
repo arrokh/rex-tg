@@ -48,7 +48,7 @@ func (d *daemon) attachCommandPage(chatID, threadID int64, offset int) {
 			d.say(chatID, threadID, "Could not list the Rex agents.", nil)
 			return
 		}
-		views = attachableViews(views)
+		views = attachableViews(d.arrangeNow(ctx, views))
 		if len(views) == 0 {
 			d.say(chatID, threadID, "No unattached coding agent sessions are available.", nil)
 			return
@@ -58,15 +58,13 @@ func (d *daemon) attachCommandPage(chatID, threadID int64, offset int) {
 	})
 }
 
+// attachableViews keeps the agents without a topic: the ones that wait for
+// you first, then the others in Rex's order.
 func attachableViews(views []registry.AgentView) []registry.AgentView {
-	views = slices.Clone(views)
-	views = slices.DeleteFunc(views, func(v registry.AgentView) bool {
+	views = slices.DeleteFunc(slices.Clone(views), func(v registry.AgentView) bool {
 		return v.Conversation == nil || v.Thread != nil || v.Pane.ConversationID == 0 || !v.Pane.GoneAt.IsZero()
 	})
-	slices.SortStableFunc(views, func(a, b registry.AgentView) int {
-		return stateRank(a.Pane.State) - stateRank(b.Pane.State)
-	})
-	return views
+	return needsUserFirst(views)
 }
 
 const attachPageSize = 18
@@ -75,25 +73,26 @@ func renderAttachable(views []registry.AgentView, offset int) (string, *telegram
 	if offset < 0 || offset >= len(views) {
 		offset = 0
 	}
-	end := min(offset+attachPageSize, len(views))
-	var b strings.Builder
-	fmt.Fprintf(&b, "<b>Attach an agent (%d available)</b>\nChoose a Rex agent for this topic. Showing %d–%d.", len(views), offset+1, end)
-	rows := make([][]telegram.InlineKeyboardButton, 0, end-offset+1)
-	for _, v := range views[offset:end] {
-		conv := v.Conversation
-		name := agentDisplayName(v)
-		emoji, state := stateEmoji(v.Pane.State)
-		info := format.Escape(string(v.Runtime))
-		if folder := folderBase(conv.CWD); folder != "" {
-			info += " · <code>" + format.Escape(format.Truncate(folder, 36)) + "</code>"
+	var list strings.Builder
+	shown := writeAgentList(&list, views[offset:], offset+1, attachPageSize, func(v registry.AgentView) string {
+		_, state := stateEmoji(v.Pane.State)
+		if folder := folderBase(v.Conversation.CWD); folder != "" {
+			state += " · <code>" + format.Escape(format.Truncate(folder, 36)) + "</code>"
 		}
-		fmt.Fprintf(&b, "\n%s <b>%s</b> · %s\n   Rex: %s\n   %s",
-			emoji, esc(noAutoLink(name)), state, esc(noAutoLink(rexPaneIdentity(v))), info)
-		rows = append(rows, []telegram.InlineKeyboardButton{
-			{Text: "👁 Peek", CallbackData: fmt.Sprintf("pk:attach:%d:%d:0", v.Pane.ID, conv.ID)},
-			{Text: "Attach " + format.Truncate(name, 42), CallbackData: fmt.Sprintf("at:%d:%d", v.Pane.ID, conv.ID)},
-		})
+		return state
+	})
+	end := offset + len(shown)
+	var b strings.Builder
+	fmt.Fprintf(&b, "<b>Attach an agent (%d available)</b>\nTap ＋ and the number of the agent for this topic. 👁 shows its last messages. Showing %d–%d.", len(views), offset+1, end)
+	b.WriteString(list.String())
+	var buttons []telegram.InlineKeyboardButton
+	for i, v := range shown {
+		n := offset + i + 1
+		buttons = append(buttons,
+			telegram.InlineKeyboardButton{Text: fmt.Sprintf("＋ %d", n), CallbackData: fmt.Sprintf("at:%d:%d", v.Pane.ID, v.Conversation.ID)},
+			telegram.InlineKeyboardButton{Text: fmt.Sprintf("👁 %d", n), CallbackData: fmt.Sprintf("pk:attach:%d:%d:0", v.Pane.ID, v.Conversation.ID)})
 	}
+	rows := slices.Collect(slices.Chunk(buttons, 4))
 	var nav []telegram.InlineKeyboardButton
 	if offset > 0 {
 		nav = append(nav, telegram.InlineKeyboardButton{Text: "‹ Previous", CallbackData: fmt.Sprintf("ap:%d", max(0, offset-attachPageSize))})

@@ -67,6 +67,10 @@
   var optionsBox = optionsMenu.querySelector("ui-popover-content");
   var iconStart = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
   var openIcon = iconStart + '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
+  var chevronIcon = iconStart + '<path d="m9 5 7 7-7 7"/></svg>';
+  var arrowIcon = iconStart + '<path d="M7 17 17 7M9 7h8v8"/></svg>';
+  var plusIcon = iconStart + '<path d="M12 5v14M5 12h14"/></svg>';
+  var refreshIcon = iconStart + '<path d="M20 11a8 8 0 1 0-.6 4M20 4v7h-7"/></svg>';
   function optionButton(text, label) {
     var b = document.createElement("button");
     b.type = "button";
@@ -2098,7 +2102,7 @@
     Object.keys(acts).forEach(function (k) { if (acts[k].target === target) { delete acts[k]; } });
   }
   function actKey(a) {
-    return [a.op, a.pane || "", a.thread || "", a.conv || "", a.done_at || "", a.agent || "", a.path || "", a.name || "", a.kind || "", a.on ? "1" : "0"].join("|");
+    return [a.op, a.pane || "", a.thread || "", a.conv || "", a.done_at || "", a.agent || "", a.path || "", a.name || "", a.kind || "", a.session || "", a.on ? "1" : "0"].join("|");
   }
 
   // post runs one action. The buttons in lock stay off while it runs.
@@ -2167,14 +2171,14 @@
   // The kind of a state, for its colour and its filter chip.
   function stateKind(s) {
     s = (s || "").toLowerCase();
+    if (s === "waiting for session") { return "other"; }
     if (/^waiting/.test(s)) { return "waiting"; }
     if (/err|fail|stuck|offline|dead|crash/.test(s)) { return "bad"; }
     if (/work|run|busy|think|start/.test(s)) { return "working"; }
-    if (/idle|ready|done/.test(s)) { return "idle"; }
+    if (/done/.test(s)) { return "done"; }
+    if (/idle|ready/.test(s)) { return "idle"; }
     return "other";
   }
-  var kindOrder = ["waiting", "working", "idle", "bad", "other"];
-  var kindName = { waiting: "waiting", working: "working", idle: "idle", bad: "attention", other: "other" };
 
   function controlPanel() {
     document.body.classList.remove("fill");
@@ -2195,14 +2199,16 @@
     var tab = params.get("tab") === "board" || params.get("tab") === "automations" ? params.get("tab") : load("rex-tg.panel.tab");
     if (tab !== "new" && tab !== "topics" && tab !== "board" && tab !== "automations") { tab = "agents"; }
     var scrollAt = {}; // the scroll position of each tab
-    var group = load("rex-tg.panel.group") || "none";
-    if (["none", "state", "folder", "session"].indexOf(group) < 0) { group = "none"; }
-    var filters = {}, query = "";
+    var filter = "all", query = "";
     var open = {};  // the rows that are expanded, by pane
     var starts = []; // agents being started: { block, label, at }
     var pulse = null; // the pane of a new agent to show
     var cards = {}; // by pane: { sig, el }
-    var agentGroupHeads = Object.create(null);
+    var pinned = Object.create(null);   // the rows on top, by pane
+    var sessions = Object.create(null); // by Rex session: { el, panel, name, count }
+    var rexTabs = Object.create(null);  // by Rex tab: { el, head, num, name }
+    var closed = Object.create(null);   // the sessions that you closed
+    String(load("rex-tg.panel.closed") || "").split(" ").forEach(function (k) { if (k) { closed[k] = true; } });
     var sheet = null, newPanel = null;
     var boardFilter = load("rex-tg.panel.board-filter") || "all";
     var boardCards = Object.create(null);
@@ -2235,16 +2241,15 @@
       seg.appendChild(item);
     });
     var chipsRow = el("ui-toggle-group", "schips");
-    chipsRow.setAttribute("multiple", "");
-    chipsRow.setAttribute("aria-label", "Filter by state");
+    chipsRow.setAttribute("aria-label", "Filter agents");
     head.appendChild(banner);
     head.appendChild(seg);
     head.appendChild(chipsRow);
     chipsRow.addEventListener("valuechange", function (event) {
       if (event.detail.reason === "imperative") { return; }
-      filters = {};
-      (event.detail.value || []).forEach(function (value) { filters[value] = true; });
+      filter = String([].concat(event.detail.value || [])[0] || "all");
       hap("light");
+      drawHead();
       drawAgents();
     });
     header.appendChild(head);
@@ -2622,27 +2627,11 @@
     var tools = el("div", "tools2");
     var search = el("input", "txt");
     search.type = "search";
-    search.placeholder = "Search name, folder or agent";
+    search.placeholder = "Search title, folder, tab or session";
     search.setAttribute("aria-label", "Search agents");
     search.autocomplete = "off";
-    var reload = button("Refresh", "btn small", "Refresh now");
-    var groupSel = uiSelect("sel", "Group agents", "Group agents", [
-      { value: "none", label: "No grouping" },
-      { value: "state", label: "Group by state" },
-      { value: "folder", label: "Group by folder" },
-      { value: "session", label: "Group by Rex session" }
-    ]);
-    groupSel.value = group;
-    var expandAll = button("Expand all", "chip");
-    expandAll.hidden = true;
-    var row1 = el("div", "trow2");
-    row1.appendChild(search);
-    row1.appendChild(reload);
-    var row2 = el("div", "trow2");
-    row2.appendChild(groupSel);
-    row2.appendChild(expandAll);
-    tools.appendChild(row1);
-    tools.appendChild(row2);
+    tools.appendChild(search);
+    var agentsRefresh = menuItem(refreshIcon, "Refresh", function () { hap("light"); refresh(); });
     var cardsBox = el("div", "cards");
     var foot = el("div", "foot", "");
     agentsView.appendChild(tools);
@@ -2652,21 +2641,6 @@
     for (var i = 0; i < 3; i++) { cardsBox.appendChild(el("div", "skel card-skel")); }
 
     search.addEventListener("input", function () { query = search.value.trim().toLowerCase(); drawAgents(); });
-    reload.addEventListener("click", function () { hap("light"); refresh(); });
-    groupSel.addEventListener("valuechange", function (event) {
-      if (event.detail.reason === "imperative") { return; }
-      group = String(event.detail.value || "none");
-      save("rex-tg.panel.group", group === "none" ? null : group);
-      drawAgents();
-    });
-    expandAll.addEventListener("click", function () {
-      hap("light");
-      var shown = visible();
-      var anyClosed = shown.some(function (a) { return !open[a.pane]; });
-      shown.forEach(function (a) { if (anyClosed) { open[a.pane] = true; } else { delete open[a.pane]; } });
-      Object.keys(cards).forEach(function (k) { applyOpen(cards[k].el, k); });
-      syncExpandAll();
-    });
 
     // --- the Board tab: one linked session in one Rex-state column ---
     var boardHead = el("div", "board-head");
@@ -2899,7 +2873,7 @@
       (state && state.agents || []).forEach(function (agent) {
         if (!agent.pane) { return; }
         var name = agent.name || ("Pane " + agent.pane);
-        commandItem(commandSessions, "agent:" + String(agent.pane), name + " · " + (agent.agent || "agent") + " · pane " + agent.pane);
+        commandItem(commandSessions, "agent:" + String(agent.pane), name + " · " + (agent.agent || "agent") + " · " + placeText(agent));
       });
       boardAgents().forEach(function (agent) {
         var pair = boardPair(agent);
@@ -2923,10 +2897,8 @@
       if (value.indexOf("agent:") === 0) {
         var pane = value.slice(6), agent = (state && state.agents || []).filter(function (row) { return String(row.pane) === pane; })[0];
         if (!agent) { toast({ ok: false, message: "This agent is no longer in the loaded list. Refresh and search again." }); return; }
-        filters = {};
-        query = pane.toLowerCase();
-        search.value = query;
-        open[pane] = true;
+        showAll();
+        reveal(agent);
         setTab("agents");
         drawHead();
         drawAgents();
@@ -3455,13 +3427,6 @@
       submitBoardPrompt();
     });
 
-    function syncExpandAll() {
-      var shown = visible();
-      var anyClosed = shown.some(function (a) { return !open[a.pane]; });
-      expandAll.textContent = anyClosed ? "Expand all" : "Collapse all";
-      expandAll.hidden = !shown.length;
-    }
-
     // --- tabs and the Telegram buttons ---
     var tabBtns = [[tabAgents, "agents"], [tabTopics, "topics"], [tabBoard, "board"], [tabNew, "new"], [tabAutomations, "automations"]];
     function setTab(t, fromTabs) {
@@ -3478,6 +3443,7 @@
       automationView.hidden = t !== "automations";
       chipsRow.hidden = t !== "agents" || !state || !state.agents.length;
       boardBrowser.hidden = t !== "board" || !tg || !keyMode;
+      agentsRefresh.hidden = t !== "agents";
       if (t === "new" && newPanel) { newPanel.shown(); newPanel.update(); }
       if (state && changed) { drawHead(); drawActiveTab(); }
       document.body.classList.toggle("on-new", t === "new");
@@ -3544,7 +3510,7 @@
         var input = el("input", "txt big");
         input.type = "text";
         input.maxLength = 100;
-        input.value = (a.topic && a.topic.name) || a.name || "";
+        input.value = (a.topic && a.topic.name) || (a.name === noTitle ? "" : a.name) || "";
         input.setAttribute("aria-label", "New name");
         input.autocapitalize = "off";
         input.autocomplete = "off";
@@ -3590,41 +3556,65 @@
       tabTopics.setAttribute("aria-label", "Topics, " + nt);
       count.hidden = !state.agents.length;
       tabAgents.setAttribute("aria-label", "Agents, " + state.agents.length);
-      var n = {};
-      state.agents.forEach(function (a) { var k = stateKind(a.state); n[k] = (n[k] || 0) + 1; });
-      setSubtitle(state.agents.length + (state.agents.length === 1 ? " agent" : " agents") + (n.waiting ? " · " + n.waiting + " waiting" : ""));
-      Object.keys(filters).forEach(function (k) { if (!n[k]) { delete filters[k]; } });
-      chipsRow.hidden = tab !== "agents" || !state.agents.length;
+      var n = { all: state.agents.length, off: 0, waiting: 0, working: 0 };
+      state.agents.forEach(function (a) {
+        var k = stateKind(a.state);
+        if (!a.topic) { n.off++; }
+        if (k === "waiting" || k === "working") { n[k]++; }
+      });
+      setSubtitle(n.all + (n.all === 1 ? " agent" : " agents") + (n.waiting ? " · " + n.waiting + " waiting" : ""));
+      if (!n[filter]) { filter = "all"; }
+      chipsRow.hidden = tab !== "agents" || !n.all;
       if (tab !== "agents") { return; }
+      var sig = JSON.stringify([n, filter]);
+      if (chipsRow.sig === sig) { return; }
+      chipsRow.sig = sig;
+      var focused = chipsRow.contains(document.activeElement) ? document.activeElement.parentNode.getAttribute("value") : null;
       chipsRow.textContent = "";
-      kindOrder.forEach(function (k) {
-        if (!n[k]) { return; }
+      [["all", "All"], ["off", "Not connected"], ["waiting", "Waiting"], ["working", "Working"]].forEach(function (f) {
+        if (!n[f[0]]) { return; }
         var toggle = el("ui-toggle", "");
-        toggle.setAttribute("value", k);
-        var b = document.createElement("button");
-        b.type = "button";
-        b.className = "sc k-" + k;
-        b.appendChild(el("i", "dot", ""));
-        b.appendChild(document.createTextNode(n[k] + " " + kindName[k]));
-        b.setAttribute("aria-label", n[k] + " " + kindName[k]);
-        toggle.appendChild(b);
+        toggle.setAttribute("value", f[0]);
+        toggle.appendChild(button(f[1] + " " + n[f[0]], "sc"));
         chipsRow.appendChild(toggle);
       });
-      chipsRow.value = Object.keys(filters);
-      chipsRow.hidden = !state.agents.length;
+      chipsRow.value = [filter];
+      if (focused) {
+        var again = chipsRow.querySelector('ui-toggle[value="' + focused + '"] button');
+        if (again) { again.focus({ preventScroll: true }); }
+      }
     }
 
     // --- the agent rows ---
+    var noTitle = "No title yet";
     function match(a) {
-      var any = Object.keys(filters).length > 0;
-      if (any && !filters[stateKind(a.state)]) { return false; }
+      if (filter === "off" ? a.topic : filter !== "all" && stateKind(a.state) !== filter) { return false; }
       if (query) {
-        var hay = [a.name, a.folder, a.agent, a.title, a.session, a.label, a.block, a.pane].join(" ").toLowerCase();
+        var hay = [a.name, a.folder, a.agent, a.title, a.session, a.tabName, a.topic && a.topic.name].join(" ").toLowerCase();
         if (hay.indexOf(query) < 0) { return false; }
       }
       return true;
     }
     function visible() { return state ? state.agents.filter(match) : []; }
+
+    function tabText(a) { return (a.tabPos ? a.tabPos + " " : "") + (a.tabName || "unnamed tab"); }
+    function placeText(a) { return (a.session || "unnamed session") + " › " + tabText(a); }
+    function sessionKey(a) { return a.rexId || a.session || "-"; }
+    function showAll() { filter = "all"; query = ""; search.value = ""; }
+    function setClosed(k, on) {
+      if (on) { closed[k] = true; } else { delete closed[k]; }
+      save("rex-tg.panel.closed", Object.keys(closed).join(" ") || null);
+    }
+    // reveal opens the row of an agent, and its session.
+    function reveal(a) {
+      open[a.pane] = true;
+      if (closed[sessionKey(a)]) { setClosed(sessionKey(a), false); }
+    }
+    function iconSpan(icon, cls) {
+      var x = el("span", cls);
+      x.innerHTML = icon; // constant icons
+      return x;
+    }
 
     function rexMap(session, tabName, paneLabel, name, title) {
       var parts = [];
@@ -3728,73 +3718,71 @@
       c.classList.toggle("open", on);
     }
 
-    function card(a) {
-      var kind = stateKind(a.state);
-      var c = el("article", "card k-" + kind);
-      var nm = a.name || "Agent";
-      var did = "d" + a.pane;
+    function stateLine(a) { return (a.state || "") + (a.since ? " · " + a.since : ""); }
 
+    // topicButton is the icon at the right of a row: open the topic, or
+    // connect the agent in a new one.
+    function topicIcon(a, lock) {
+      var nm = a.name || "Agent";
+      var b = button("", "rgo", a.topic ? "Open or reconnect the topic of " + nm : "Connect " + nm + " to Telegram in a new topic");
+      b.innerHTML = a.topic ? arrowIcon : plusIcon; // constant icons
+      b.addEventListener("click", function () { openAgentTopic(a.pane, lock, refresh); });
+      return b;
+    }
+
+    // rowText is the name of an agent and one line about it.
+    function rowText(a, after) {
+      var x = el("span", "cmid");
+      x.appendChild(el("span", "cname" + (a.name === noTitle ? " none" : ""), a.name || "Agent"));
+      var m = el("span", "rmeta");
+      m.appendChild(el("b", "cstate", stateLine(a)));
+      m.appendChild(document.createTextNode((a.state ? " · " : "") + after));
+      x.appendChild(m);
+      return x;
+    }
+
+    // pinnedRow repeats an agent that waits for you at the top of the list.
+    function pinnedRow(a) {
+      var c = el("article", "pin k-waiting");
+      var go = button("", "pinmain", "Show " + (a.name || "Agent") + " in the list");
+      go.removeAttribute("aria-label");
+      go.appendChild(rowText(a, placeText(a)));
+      go.addEventListener("click", function () { hap("light"); reveal(a); pulse = a.pane; drawAgents(); });
+      c.appendChild(go);
+      if (a.topic || a.ready) { c.appendChild(topicIcon(a, c)); }
+      return c;
+    }
+
+    function card(a) {
+      var c = el("article", "arow k-" + stateKind(a.state));
+      var nm = a.name || "Agent";
       var details = el("ui-collapsible", "agent-details");
       var top = el("div", "ctop");
       var detailTrigger = el("ui-collapsible-trigger", "");
-      var rowBtn = document.createElement("button");
-      rowBtn.type = "button";
-      rowBtn.className = "rowmain";
-      rowBtn.appendChild(el("span", "cemoji", a.emoji || "•"));
-      var mid = el("span", "cmid");
-      mid.appendChild(el("span", "cname", nm));
-      var paneName = a.label === nm ? "" : (a.label || "");
-      mid.appendChild(paneIdentity(a.agent, a.pane, paneName));
-      var st = a.state || "";
-      if (a.since) { st += (st ? " · " : "") + a.since; }
-      mid.appendChild(el("span", "cstate", st));
-      rowBtn.appendChild(mid);
-      rowBtn.appendChild(el("span", "chev", "›"));
+      var rowBtn = button("", "rowmain");
+      rowBtn.appendChild(iconSpan(chevronIcon, "chev"));
+      rowBtn.appendChild(rowText(a, (a.agent || "agent") + (a.mac ? " · 💻 on the Mac" : "")));
       detailTrigger.appendChild(rowBtn);
       top.appendChild(detailTrigger);
-      if (a.ready && a.conv) {
-        var peek = button("👁", "ibtn small", "Peek conversation with " + nm);
-        peek.addEventListener("click", function () {
-          peekSheet(nm, topicIdentity(a), a.agent, st,
-            { thread: a.topic && a.topic.thread, pane: a.pane, conv: a.conv, link: a.topic && a.topic.link });
-        });
-        top.appendChild(peek);
-      }
-      if (a.topic || a.ready) {
-        var sc = button(a.topic ? "↗" : "＋", "ibtn small agent-topic-quick", a.topic ? "Open or reconnect the topic of " + nm : "Connect " + nm + " to Telegram in a new topic");
-        sc.addEventListener("click", function () { openAgentTopic(a.pane, c, refresh); });
-        top.appendChild(sc);
-      }
+      if (a.topic || a.ready) { top.appendChild(topicIcon(a, c)); }
       details.appendChild(top);
 
       var det = el("ui-collapsible-panel", "cdetail");
-      det.id = did;
+      det.id = "d" + a.pane;
       det.setAttribute("keep-mounted", "");
-      if (a.folder && group !== "folder") { det.appendChild(el("div", "cmeta", "Folder: " + a.folder)); }
+      var topic = a.topic ? "Topic: " + a.topic.name + (a.topic.status === "offline" ? " (offline)" : "") : "Not connected to Telegram";
+      det.appendChild(el("p", "cmeta", [a.folder, topic].filter(Boolean).join(" · ")));
       var title = String(a.title || "").trim();
-      if (title && title !== paneName && title !== String(nm).trim()) { det.appendChild(el("div", "ctitle", title)); }
-      var map = rexMap(group === "session" ? "" : a.session, a.tab, paneName, nm, title);
-      if (map) { det.appendChild(el("div", "cmap", "Rex: " + map)); }
-      var tags = el("div", "tags");
-      if (a.mac) { tags.appendChild(tag("💻 on the Mac")); }
-      if (a.topic && a.topic.status === "offline") { tags.appendChild(tag("topic offline", "warn")); }
-      if (tags.children.length) { det.appendChild(tags); }
+      if (title && title !== nm.trim()) { det.appendChild(el("p", "cmeta", "Session title: " + title)); }
 
       var acts2 = el("div", "cact");
-      if (a.topic) {
-        var t = button("↗ Open / reconnect", "btn primary", "Open or reconnect the topic of " + nm);
-        t.addEventListener("click", function () { openAgentTopic(a.pane, c, refresh); });
-        acts2.appendChild(t);
-      } else if (a.ready) {
-        var o = button("＋ Connect to Telegram", "btn primary", "Connect " + nm + " to Telegram in a new topic");
-        o.addEventListener("click", function () { openAgentTopic(a.pane, c, refresh); });
-        acts2.appendChild(o);
-      } else {
-        acts2.appendChild(el("span", "waiting", "Waiting for the session…"));
+      function act(text, label, cls, run) {
+        var b = button(text, "btn small" + cls, label);
+        b.addEventListener("click", run);
+        acts2.appendChild(b);
       }
-      function pageBtn(icon, text, kindKey) {
-        var b = button(icon + " " + text, "btn", text + " of " + nm);
-        b.addEventListener("click", function () {
+      function page(text, kindKey) {
+        act(text, text + " of " + nm, "", function () {
           hap("light");
           post({ op: "page", pane: a.pane, kind: kindKey }, c).then(function (r) {
             if (r.page) { goPage(r.page); return; }
@@ -3802,25 +3790,33 @@
             refresh();
           });
         });
-        acts2.appendChild(b);
       }
       if (a.topic) {
-        pageBtn("🖥", "Screen", "screen");
-        if (state.files) { pageBtn("📂", "Files", "files"); }
-        if (state.changes) { pageBtn("📝", "Changes", "changes"); }
+        act("Open topic", "Open topic of " + nm, " primary", function () { openAgentTopic(a.pane, c, refresh); });
+      } else if (a.ready) {
+        act("Connect", "Connect " + nm, " primary", function () { openAgentTopic(a.pane, c, refresh); });
+      } else {
+        acts2.appendChild(el("span", "waiting", "Waiting for the session…"));
       }
-      var rn = button("✏️ Rename", "btn", "Rename " + nm);
-      rn.addEventListener("click", function () { hap("light"); renameSheet(a); });
-      acts2.appendChild(rn);
+      if (a.ready && a.conv) {
+        act("Peek", "Peek conversation with " + nm, "", function () {
+          peekSheet(nm, placeText(a), a.agent, stateLine(a),
+            { thread: a.topic && a.topic.thread, pane: a.pane, conv: a.conv, link: a.topic && a.topic.link });
+        });
+      }
       if (a.topic) {
-        var ul = button("🔌 Unlink", "btn danger", "Unlink " + nm);
-        ul.addEventListener("click", function () {
+        page("Screen", "screen");
+        if (state.files) { page("Files", "files"); }
+        if (state.changes) { page("Changes", "changes"); }
+      }
+      act("Rename", "Rename " + nm, "", function () { hap("light"); renameSheet(a); });
+      if (a.topic) {
+        act("Unlink", "Unlink " + nm, " danger", function () {
           hap("light");
           confirmAsk({ title: "Unlink this session?", message: "rex-tg stops mirroring this session; the topic stays as history.", ok: "Unlink", danger: true }, function () {
             post({ op: "unlink", thread: a.topic.thread }, c).then(function (r) { toast(r); refresh(); });
           });
         });
-        acts2.appendChild(ul);
       }
       det.appendChild(acts2);
       details.appendChild(det);
@@ -3830,16 +3826,53 @@
       details.addEventListener("openchange", function (event) {
         if (event.detail.value) { open[a.pane] = true; } else { delete open[a.pane]; }
         c.classList.toggle("open", !!event.detail.value);
-        syncExpandAll();
       });
       applyOpen(c, a.pane);
       return c;
     }
 
-    function groupOf(a) {
-      if (group === "state") { var k = stateKind(a.state); return { key: k, label: kindName[k], order: kindOrder.indexOf(k) }; }
-      if (group === "folder") { return { key: a.folder || "", label: a.folder || "No folder", order: 0 }; }
-      return { key: a.session || "", label: a.session ? "Rex session " + a.session : "No Rex session", order: 0 };
+    // sessionBox is a Rex session: a heading that closes its tabs.
+    function sessionBox(k) {
+      var box = el("ui-collapsible", "rsession"), trigger = el("ui-collapsible-trigger", "");
+      var h = el("h2", "rshead"), b = button("", "rsbtn"), name = el("span", "rsname"), n = el("span", "rscount");
+      b.appendChild(iconSpan(chevronIcon, "chev"));
+      b.appendChild(name);
+      b.appendChild(n);
+      trigger.appendChild(b);
+      h.appendChild(trigger);
+      box.appendChild(h);
+      var panel = el("ui-collapsible-panel", "rspanel");
+      panel.setAttribute("keep-mounted", "");
+      box.appendChild(panel);
+      box.addEventListener("openchange", function (event) {
+        if (event.target !== box || event.detail.reason === "imperative") { return; }
+        hap("light");
+        setClosed(k, !event.detail.value);
+      });
+      return { el: box, panel: panel, name: name, count: n };
+    }
+
+    // rexTabBox is a Rex tab: its number and name over the agents in it.
+    function rexTabBox() {
+      var box = el("section", "rtab"), h = el("h3", "rthead"), num = el("span", "rtnum"), name = el("span", "rtname");
+      h.appendChild(num);
+      h.appendChild(name);
+      box.appendChild(h);
+      return { el: box, head: h, num: num, name: name };
+    }
+
+    // place puts nodes into parent in this order and moves only what changed.
+    function place(parent, nodes) {
+      var cursor = parent.firstElementChild;
+      nodes.forEach(function (node) {
+        if (node !== cursor) { parent.insertBefore(node, cursor); }
+        cursor = node.nextElementSibling;
+      });
+      while (cursor) {
+        var next = cursor.nextElementSibling;
+        cursor.remove();
+        cursor = next;
+      }
     }
 
     // startRow is the temporary row of an agent that is being started.
@@ -3849,7 +3882,6 @@
       c.setAttribute("role", "status");
       var t = el("div", "stext");
       t.appendChild(el("div", "cname", lost ? "Not seen yet — check the main chat" : "⏳ Starting " + sx.label + "…"));
-      if (sx.block) { t.appendChild(el("div", "cpane", "Rex pane " + sx.block)); }
       if (lost) { t.appendChild(el("div", "cstate", sx.label)); }
       c.appendChild(t);
       if (lost) {
@@ -3865,8 +3897,8 @@
       starts = starts.filter(function (sx) {
         var found = state.agents.filter(function (a) { return a.block && a.block === sx.block; })[0];
         if (!found) { return true; }
-        if (!match(found)) { filters = {}; query = ""; search.value = ""; drawHead(); }
-        open[found.pane] = true;
+        if (!match(found)) { showAll(); drawHead(); }
+        reveal(found);
         pulse = found.pane;
         return false;
       });
@@ -3887,9 +3919,7 @@
 
     function afterStart(r, label) {
       if (!r.ok) { return; }
-      filters = {};
-      query = "";
-      search.value = "";
+      showAll();
       if (r.block && !starts.some(function (o) { return o.block === r.block; })) { starts.push({ block: r.block, label: label, at: Date.now() }); }
       setTab("agents");
       drawHead();
@@ -3897,53 +3927,27 @@
       window.scrollTo(0, 0);
     }
 
+    // rowFor keeps the row of an agent while nothing but its age changed, and
+    // while one of its actions runs.
+    function rowFor(cache, make, a) {
+      var calm = {};
+      Object.keys(a).forEach(function (k) { if (k !== "since") { calm[k] = a[k]; } });
+      var sig = JSON.stringify([calm, state.files, state.changes]);
+      var row = cache[a.pane];
+      var busy = row && row.el.getAttribute("aria-busy") === "true";
+      if (!row || (row.sig !== sig && !busy)) {
+        row = cache[a.pane] = { sig: sig, el: make(a) };
+      } else if (!busy) {
+        var st = row.el.querySelector(".cstate"), text = stateLine(a);
+        if (st.textContent !== text) { st.textContent = text; }
+      }
+      return row.el;
+    }
+
     function drawAgents() {
-      var list = visible();
-      var seen = {};
+      var list = visible(), seen = {};
       state.agents.forEach(function (a) { seen[a.pane] = true; });
-      Object.keys(cards).forEach(function (k) { if (!seen[k]) { delete cards[k]; delete open[k]; } });
-      var nodes = [];
-      function cardFor(a) {
-        var calm = {};
-        Object.keys(a).forEach(function (k) { if (k !== "since") { calm[k] = a[k]; } });
-        var sig = JSON.stringify([calm, state.files, state.changes]);
-        var cd = cards[a.pane];
-        // a card whose action runs is kept until it returns
-        var busy = cd && cd.el.getAttribute("aria-busy") === "true";
-        if (!cd || (cd.sig !== sig && !busy)) { cd = cards[a.pane] = { sig: sig, el: card(a) }; }
-        else if (!busy) {
-          // only the age changed: update its text in place
-          var stEl = cd.el.querySelector(".cstate");
-          var st = a.state || "";
-          if (a.since) { st += (st ? " · " : "") + a.since; }
-          if (stEl && stEl.textContent !== st) { stEl.textContent = st; }
-        }
-        return cd.el;
-      }
-      if (group === "none") {
-        list.forEach(function (a) { nodes.push(cardFor(a)); });
-      } else {
-        var gs = [], idx = {};
-        list.forEach(function (a) {
-          var g = groupOf(a);
-          if (idx[g.key] === undefined) { idx[g.key] = gs.length; gs.push({ label: g.label, order: g.order, items: [] }); }
-          gs[idx[g.key]].items.push(a);
-        });
-        if (group === "state") { gs.sort(function (x, y) { return x.order - y.order; }); }
-        gs.forEach(function (g) {
-          var key = group + ":" + g.key, heading = agentGroupHeads[key];
-          if (!heading) {
-            var h = el("h3", "ghead"), label = el("span", ""), count = el("span", "gcount");
-            h.appendChild(label);
-            h.appendChild(count);
-            heading = agentGroupHeads[key] = { el: h, label: label, count: count };
-          }
-          heading.label.textContent = g.label;
-          heading.count.textContent = String(g.items.length);
-          nodes.push(heading.el);
-          g.items.forEach(function (a) { nodes.push(cardFor(a)); });
-        });
-      }
+      Object.keys(cards).forEach(function (k) { if (!seen[k]) { delete cards[k]; delete open[k]; delete pinned[k]; } });
       var keep = document.activeElement && cardsBox.contains(document.activeElement) ? document.activeElement : null;
       var wanted = starts.map(startRow);
       if (!state.agents.length && !starts.length) {
@@ -3955,30 +3959,47 @@
         go.addEventListener("click", function () { setTab("new"); });
         e.appendChild(go);
         wanted.push(e);
-      } else if (list.length) {
-        Array.prototype.push.apply(wanted, nodes);
-      } else if (state.agents.length) {
+      } else if (!list.length && state.agents.length) {
         var e2 = el("div", "empty");
         e2.appendChild(el("div", "etitle", "No agent matches."));
-        var clear = button("Clear filters", "btn");
-        clear.addEventListener("click", function () { filters = {}; query = ""; search.value = ""; drawHead(); drawAgents(); });
+        var clear = button("Show all", "btn");
+        clear.addEventListener("click", function () { showAll(); drawHead(); drawAgents(); });
         e2.appendChild(clear);
         wanted.push(e2);
       }
-      var cursor = cardsBox.firstElementChild;
-      wanted.forEach(function (node) {
-        if (node !== cursor) { cardsBox.insertBefore(node, cursor); }
-        cursor = node.nextElementSibling;
+      list.forEach(function (a) { if (stateKind(a.state) === "waiting") { wanted.push(rowFor(pinned, pinnedRow, a)); } });
+      // The agents come in Rex's order: session, tab, pane.
+      var groups = [], bySession = Object.create(null);
+      list.forEach(function (a) {
+        var sk = sessionKey(a), tk = sk + " " + (a.tabId || "p" + a.pane), g = bySession[sk];
+        if (!g) { g = bySession[sk] = { key: sk, name: a.session, n: 0, tabs: [], byTab: Object.create(null) }; groups.push(g); }
+        g.n++;
+        var t = g.byTab[tk];
+        if (!t) { t = g.byTab[tk] = { key: tk, pos: a.tabPos, name: a.tabName, rows: [] }; g.tabs.push(t); }
+        t.rows.push(rowFor(cards, card, a));
       });
-      while (cursor) {
-        var next = cursor.nextElementSibling;
-        cursor.remove();
-        cursor = next;
-      }
+      groups.forEach(function (g) {
+        var sb = sessions[g.key] || (sessions[g.key] = sessionBox(g.key));
+        sb.name.textContent = g.name || "unnamed session";
+        sb.count.textContent = String(g.n);
+        // A search looks into closed sessions too.
+        var on = !closed[g.key] || !!query;
+        if (sb.on !== on || sb.el.open !== on) { sb.on = on; sb.el.open = on; }
+        place(sb.panel, g.tabs.map(function (t) {
+          var tb = rexTabs[t.key] || (rexTabs[t.key] = rexTabBox());
+          tb.num.textContent = t.pos ? String(t.pos) : "";
+          tb.num.hidden = !t.pos;
+          tb.name.textContent = t.name || "unnamed tab";
+          tb.name.classList.toggle("none", !t.name);
+          place(tb.el, [tb.head].concat(t.rows));
+          return tb.el;
+        }));
+        wanted.push(sb.el);
+      });
+      place(cardsBox, wanted);
       if (keep && keep.isConnected && document.activeElement !== keep) { try { keep.focus({ preventScroll: true }); } catch (e3) { /* focus is unavailable */ } }
       showNew();
-      syncExpandAll();
-      foot.textContent = "Updated " + (state.at || "") + " · " + list.length + " of " + state.agents.length + " shown";
+      foot.textContent = "Updated " + (state.at || "") + (list.length < state.agents.length ? " · " + list.length + " of " + state.agents.length + " shown" : "");
     }
 
     // --- the Topics tab: every topic, with the Rex session, tab and pane of its agent ---
@@ -4168,7 +4189,7 @@
 
     // --- the New agent tab ---
     function buildNew() {
-      var agent = null, folder = null, hidden = false, list = null, loading = 0, fq = "", busy = false, sig = "", loaded = false;
+      var agent = null, rexSession = null, folder = null, hidden = false, list = null, loading = 0, fq = "", busy = false, sig = "", loaded = false;
       var inner = el("div", "newinner");
       newView.appendChild(inner);
 
@@ -4176,6 +4197,12 @@
       var pickAgent = el("ui-radio-group", "acards");
       pickAgent.setAttribute("aria-label", "Agent");
       inner.appendChild(pickAgent);
+
+      inner.appendChild(el("h2", "sect", "Rex session"));
+      var pickSession = el("ui-radio-group", "acards");
+      pickSession.setAttribute("aria-label", "Rex session");
+      inner.appendChild(pickSession);
+      inner.appendChild(el("p", "hint", "The agent opens in a new tab at the end of this session."));
 
       inner.appendChild(el("h2", "sect", "Folder"));
       var recent = el("div", "recent");
@@ -4233,8 +4260,14 @@
       function starters() { return (state && state.starters) || []; }
       function chosenStarter() { return starters().filter(function (x) { return x.key === agent; })[0]; }
 
+      function rexSessions() { return (state && state.sessions) || []; }
+      function chosenSession() {
+        var all = rexSessions();
+        return all.filter(function (x) { return x.id === rexSession; })[0] || all.filter(function (x) { return x.default; })[0] || null;
+      }
+
       function updateStart() {
-        var s = chosenStarter();
+        var s = chosenStarter(), rs = chosenSession();
         var paused = !!(state && state.paused);
         var ready = !!(s && folder && !paused && !busy);
         var text = busy ? "Starting…" : (s && folder ? "Start " + s.name + " in " + folder.shown : "Start an agent");
@@ -4244,6 +4277,10 @@
           summary.appendChild(el("b", "", s.name));
           summary.appendChild(document.createTextNode(" in "));
           summary.appendChild(el("code", "", folder.shown));
+          if (rs) {
+            summary.appendChild(document.createTextNode(", in the Rex session "));
+            summary.appendChild(el("b", "", rs.name));
+          }
         } else {
           summary.appendChild(el("span", "muted", "Pick an agent and a folder."));
         }
@@ -4258,7 +4295,9 @@
         busy = true;
         updateStart();
         hap("light");
-        post({ op: "new", agent: s.key, path: folder.path }, newView).then(function (r) {
+        var rs = chosenSession(), action = { op: "new", agent: s.key, path: folder.path };
+        if (rs && !rs.default) { action.session = rs.id; }
+        post(action, newView).then(function (r) {
           busy = false;
           toast(r, "Progress continues in the main chat.");
           afterStart(r, s.name + " in " + folder.shown);
@@ -4282,6 +4321,29 @@
         if (!starters().length) { pickAgent.appendChild(el("div", "muted", "No agents can be started.")); }
         pickAgent.value = agent || null;
       }
+      // The value of the default session is "default": rex-tg finds or makes it.
+      function sessionValue(x) { return x.default ? "default" : x.id; }
+      function drawSessionPick() {
+        pickSession.textContent = "";
+        rexSessions().forEach(function (x) {
+          var label = el("label", "acard"), radio = el("ui-radio", "");
+          radio.setAttribute("value", sessionValue(x));
+          radio.appendChild(el("ui-radio-indicator", ""));
+          label.appendChild(radio);
+          label.appendChild(el("span", "an", x.name));
+          if (x.default) { label.appendChild(el("span", "adef", x.id ? "default" : "default, new")); }
+          pickSession.appendChild(label);
+        });
+        var rs = chosenSession();
+        pickSession.value = rs ? sessionValue(rs) : null;
+      }
+      pickSession.addEventListener("valuechange", function (event) {
+        if (event.detail.reason === "imperative") { return; }
+        hap("light");
+        var v = String(event.detail.value || "");
+        rexSession = v === "default" ? null : v;
+        updateStart();
+      });
       pickAgent.addEventListener("valuechange", function (event) {
         if (event.detail.reason === "imperative") { return; }
         hap("light");
@@ -4470,9 +4532,9 @@
         // update takes a new state: it redraws only what changed, so the form stays as it is
         update: function () {
           if (tab !== "new") { return; }
-          var s = JSON.stringify([state.starters, state.folders]);
+          var s = JSON.stringify([state.starters, state.folders, state.sessions]);
           if (!agent || !starters().some(function (x) { return x.key === agent; })) { agent = starters().length ? starters()[0].key : null; }
-          if (s !== sig) { sig = s; drawAgentPick(); drawChips(); }
+          if (s !== sig) { sig = s; drawAgentPick(); drawSessionPick(); drawChips(); }
           if (tab === "new" && !loaded && state && state.home && state.home.path) { loaded = true; load(state.home.path); }
           updateStart();
         }

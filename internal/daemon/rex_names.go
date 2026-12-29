@@ -41,11 +41,14 @@ type rexPaneTitleKey struct {
 func (key rexPaneTitleKey) paneKey() string { return rexPaneKey(key.session, key.block) }
 
 type rexPaneSession struct {
+	pos       int // its place in Rex's list, from 1
 	label     string
 	labelAt   time.Time
 	blocks    map[string]rex.Block
 	blocksAt  time.Time
 	windows   map[string]string
+	tabPos    map[string]int // by window ID, from 1
+	panePos   map[string]int // by block ID, from 1 in its tab
 	windowsAt time.Time
 }
 
@@ -217,7 +220,7 @@ func pruneRexPaneNameCache(c *rexPaneNameCache, now time.Time) {
 			session.blocks, session.blocksAt = nil, time.Time{}
 		}
 		if !session.windowsAt.IsZero() && now.Sub(session.windowsAt) >= rexPaneCacheMaxStale {
-			session.windows, session.windowsAt = nil, time.Time{}
+			session.windows, session.tabPos, session.panePos, session.windowsAt = nil, nil, nil, time.Time{}
 		}
 		c.sessions[sessionID] = session
 	}
@@ -307,7 +310,7 @@ func (d *daemon) refreshRexPaneNameCache(ctx context.Context, generation uint64,
 			continue
 		}
 		block, ok := session.blocks[request.key.block]
-		if !ok || block.ID == "" || usefulRexPaneLabel(session.windows[block.WindowID]) != "" {
+		if !ok || block.ID == "" {
 			continue
 		}
 		validRequests = append(validRequests, request)
@@ -319,6 +322,7 @@ func (d *daemon) refreshRexPaneNameCache(ctx context.Context, generation uint64,
 	if c.generation == generation {
 		for i := range views {
 			views[i].Subtitle, _ = c.subtitle(views[i])
+			views[i].Place, views[i].Title = c.place(views[i].Pane), c.agentTitle(views[i])
 		}
 		if refreshMetadata {
 			c.sessions = sessions
@@ -338,7 +342,7 @@ func (d *daemon) refreshRexPaneNameCache(ctx context.Context, generation uint64,
 		}
 		pruneRexPaneTitlesForSessions(c.titles, c.sessions)
 		for _, view := range views {
-			if label, _ := c.subtitle(view); label != view.Subtitle {
+			if label, _ := c.subtitle(view); label != view.Subtitle || c.place(view.Pane) != view.Place || c.agentTitle(view) != view.Title {
 				changed = true
 				break
 			}
@@ -364,11 +368,12 @@ func (d *daemon) fetchRexPaneSessions(ctx context.Context, old map[string]rexPan
 	}
 
 	refreshed := make(map[string]rexPaneSession, len(sessions))
-	for _, session := range sessions {
+	for i, session := range sessions {
 		if session.ID == "" {
 			continue
 		}
 		cached := old[session.ID]
+		cached.pos = i + 1
 		cached.label = usefulRexPaneLabel(session.Label)
 		cached.labelAt = now
 
@@ -384,13 +389,7 @@ func (d *daemon) fetchRexPaneSessions(ctx context.Context, old map[string]rexPan
 			cached.blocksAt = now
 		}
 		if windowErr == nil {
-			cached.windows = make(map[string]string, len(windows))
-			for _, window := range windows {
-				if window.ID != "" {
-					cached.windows[window.ID] = window.Label
-				}
-			}
-			cached.windowsAt = now
+			cached.setWindows(windows, now)
 		}
 		refreshed[session.ID] = cached
 	}
@@ -447,7 +446,7 @@ func rexPaneTitleRequestsForViews(views []registry.AgentView, sessions map[strin
 			continue
 		}
 		block, ok := session.blocks[view.Pane.Block]
-		if !ok || block.ID == "" || usefulRexPaneLabel(session.windows[block.WindowID]) != "" {
+		if !ok || block.ID == "" || usefulRexPaneLabel(session.windows[block.WindowID]) != "" && !needsAgentTitle(view) {
 			continue
 		}
 		key := rexPaneTitleKey{session: view.Pane.Session, block: view.Pane.Block, conversationID: view.Pane.ConversationID}

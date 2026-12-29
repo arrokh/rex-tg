@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"rex-tg/internal/automation"
@@ -32,8 +33,9 @@ const KindControl = "control"
 // ControlState is what the control panel shows.
 type ControlState struct {
 	Paused      bool            `json:"paused"`      // /pause: nothing is typed into panes (the panel only shows it)
-	Agents      []ControlAgent  `json:"agents"`      // the agents in Rex panes, the ones that wait for you first
+	Agents      []ControlAgent  `json:"agents"`      // the agents in Rex panes, in Rex's order
 	Starters    []Starter       `json:"starters"`    // the agents that "New agent" can start
+	Sessions    []RexSession    `json:"sessions"`    // the Rex sessions that a new agent can go to, in Rex's order
 	Folders     []Folder        `json:"folders"`     // folders for a new agent: the pinned ones, then recent ones
 	Home        Folder          `json:"home"`        // where the folder explorer starts
 	Topics      []TopicRow      `json:"topics"`      // every topic that is not closed, live or offline
@@ -47,9 +49,9 @@ type ControlState struct {
 type ControlAgent struct {
 	Pane     int64         `json:"pane"`
 	Conv     int64         `json:"conv,omitempty"`     // the current conversation id in rex-tg
-	Name     string        `json:"name"`               // the name of its topic, or the one a topic would get
+	Name     string        `json:"name"`               // the name that you gave it, or its session's title
 	Label    string        `json:"label"`              // the safe Rex window, terminal, or pane label shown in the agent identity
-	Agent    string        `json:"agent"`              // "Claude Code", "pi", "Codex"
+	Agent    string        `json:"agent"`              // "Claude Code", "cux", "pi", "Codex"
 	Emoji    string        `json:"emoji"`              // the state's emoji
 	State    string        `json:"state"`              // "working", "idle", "waiting for you", …
 	RexState string        `json:"rexState"`           // raw Rex state: idle, working, done, blocked, error, or unknown
@@ -60,6 +62,10 @@ type ControlAgent struct {
 	Title    string        `json:"title,omitempty"`    // the session's title, redacted
 	Session  string        `json:"session,omitempty"`  // the Rex session the pane is in
 	Tab      string        `json:"tab,omitempty"`      // the name of the Rex tab the pane is in
+	RexID    string        `json:"rexId"`              // the ID of that Rex session
+	TabID    string        `json:"tabId,omitempty"`    // the ID of that tab
+	TabPos   int           `json:"tabPos,omitempty"`   // the tab's place in the session, from 1; 0 is unknown
+	TabName  string        `json:"tabName,omitempty"`  // the tab's own name, or "" when it has none
 	Block    string        `json:"block"`              // the pane's id in Rex (OpNew's result names it)
 	Ready    bool          `json:"ready"`              // the session is known, so a topic can open
 	Mac      bool          `json:"mac,omitempty"`      // you work in the pane on the Mac
@@ -107,6 +113,13 @@ type AutomationRow struct {
 type Starter struct {
 	Key  string `json:"key"`  // pi, claude, cux, codex
 	Name string `json:"name"` // its name in the panel
+}
+
+// RexSession is a Rex session that a new agent can go to.
+type RexSession struct {
+	ID      string `json:"id"` // "" is the default session, which Rex does not have yet
+	Name    string `json:"name"`
+	Default bool   `json:"default,omitempty"` // [rex] new_session
 }
 
 // Folder is a folder: its absolute path, and how the panel shows it.
@@ -183,6 +196,7 @@ type ControlAction struct {
 	Name         string                 `json:"name,omitempty"`
 	Agent        string                 `json:"agent,omitempty"`
 	Path         string                 `json:"path,omitempty"`
+	Session      string                 `json:"session,omitempty"` // OpNew: the ID of the Rex session for the new tab; "" is the default one
 	Kind         string                 `json:"kind,omitempty"`    // OpPage: PageScreen, PageFiles, or PageChanges
 	Text         string                 `json:"text,omitempty"`    // OpNotes/OpTemplateMessage: text to send as a chat message
 	Conv         int64                  `json:"conv,omitempty"`    // page-bound action: the page's current agent session
@@ -285,6 +299,9 @@ func (a ControlAction) Check() error {
 	case OpNew:
 		if a.Agent == "" || !filepath.IsAbs(a.Path) || len(a.Path) > maxPathBytes || strings.ContainsRune(a.Path, 0) {
 			return errors.New("pick an agent and a folder")
+		}
+		if len(a.Session) > 200 || strings.HasPrefix(a.Session, "-") || strings.ContainsFunc(a.Session, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+			return errors.New("pick a Rex session")
 		}
 	case OpUnlink:
 		if a.Thread <= 0 {

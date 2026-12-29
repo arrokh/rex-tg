@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 	"rex-tg/internal/format"
 	"rex-tg/internal/inbound"
 	"rex-tg/internal/miniapp"
-	"rex-tg/internal/registry"
 	"rex-tg/internal/rex"
 	"rex-tg/internal/store"
 	"rex-tg/internal/telegram"
@@ -139,10 +137,7 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 	}
 	labels, tabs, subtitles := d.rexPaneNames(ctx, views)
 	now := d.now()
-	views = slices.Clone(views)
-	slices.SortStableFunc(views, func(a, b registry.AgentView) int {
-		return cmp.Compare(stateRank(a.Pane.State), stateRank(b.Pane.State))
-	})
+	views = d.arrange(ctx, views)
 	st := miniapp.ControlState{
 		Paused:   d.paused.Load(),
 		Files:    d.miniAppReady() && d.cfg.MiniApp.Files,
@@ -163,7 +158,7 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 			Pane:     v.Pane.ID,
 			Conv:     v.Pane.ConversationID,
 			Label:    subtitles[paneKey],
-			Agent:    runtimeName(v.Runtime),
+			Agent:    programName(v.Runtime, v.Pane),
 			Emoji:    emoji,
 			State:    state,
 			RexState: controlRexState(v.Pane.State),
@@ -171,6 +166,10 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 			Title:    format.Truncate(format.Redact(title), 100),
 			Session:  labels[v.Pane.Session],
 			Tab:      tabs[paneKey],
+			RexID:    v.Pane.Session,
+			TabID:    v.Place.Window,
+			TabPos:   v.Place.TabPos,
+			TabName:  v.Place.Tab,
 			Block:    v.Pane.Block,
 			Ready:    v.Conversation != nil,
 		}
@@ -186,10 +185,9 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 			if th.Status == store.ThreadOffline {
 				status = "offline"
 			}
-			a.Name = format.Redact(strings.TrimPrefix(th.Name, offlineMark))
 			a.Mac = mac[th.ID]
 			a.Topic = &miniapp.ControlTopic{
-				Thread: th.ID, Conv: th.CurrentConversationID, Name: a.Name, Status: status,
+				Thread: th.ID, Conv: th.CurrentConversationID, Name: format.Redact(strings.TrimPrefix(th.Name, offlineMark)), Status: status,
 				Link: d.topicLink(th.MessageThreadID), Custom: custom,
 			}
 			if a.RexState == "done" && th.CurrentConversationID > 0 && !v.Pane.StateAt.IsZero() {
@@ -204,6 +202,7 @@ func (c *controlPanel) State(ctx context.Context) (miniapp.ControlState, error) 
 	for _, s := range d.newAgents() {
 		st.Starters = append(st.Starters, miniapp.Starter{Key: s.key, Name: s.name()})
 	}
+	st.Sessions = d.newSessionChoices()
 	for _, f := range d.folderChoices(d.ownerChat, 0, maxPanelFolders) {
 		st.Folders = append(st.Folders, miniapp.Folder{Path: f.path, Shown: d.tildePath(f.path), Pinned: f.pinned})
 	}
@@ -636,7 +635,7 @@ func (c *controlPanel) newAgent(a miniapp.ControlAction) (miniapp.ControlResult,
 	}
 	got := make(chan start, 1) // launchWith calls back once
 	d.spawn(func() {
-		d.launchWith(token, 0, d.ownerChat, 0, ag, dir, func(st rex.Started, fail string) { got <- start{st, fail} })
+		d.launchWith(token, 0, d.ownerChat, 0, ag, dir, a.Session, func(st rex.Started, fail string) { got <- start{st, fail} })
 	})
 	return miniapp.ControlResult{}, c.background(a.Act, func() miniapp.ControlResult {
 		// launchWith calls back once on every path, after Rex answers or
