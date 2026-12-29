@@ -29,7 +29,6 @@ const maxDraftBytes = 16000
 // AnnotateList is one request's answers.
 type AnnotateList struct {
 	Title string         `json:"title"`
-	Bot   string         `json:"bot"` // the bot's username, for t.me links
 	Items []AnnotateItem `json:"items"`
 	More  bool           `json:"more"` // older answers exist
 }
@@ -154,7 +153,7 @@ func (s *Server) renderAnnotateList(r *http.Request, p Page, before int64) (Anno
 	if err != nil {
 		return AnnotateList{}, err
 	}
-	out := AnnotateList{Title: p.Title, Bot: s.annot.BotName(), Items: make([]AnnotateItem, 0, len(items)), More: more}
+	out := AnnotateList{Title: p.Title, Items: make([]AnnotateItem, 0, len(items)), More: more}
 	for _, it := range items {
 		body := ""
 		if it.Plain {

@@ -5019,10 +5019,6 @@
 
   // --- the Annotate page ---
 
-  var annotModes = ["send", "copy", "box"];
-  var annotModeLabel = { send: "Send to agent", copy: "Copy", box: "Put in message box (beta)" };
-  var annotModeButton = { send: "Send to agent", copy: "Copy notes", box: "Put in message box" };
-
   // sheetUI shows a bottom sheet. build(box, close) fills it; Back closes it.
   function sheetUI(label, build, onClose) {
     var shell = uiDrawerShell(label, "sheet drawer-sheet");
@@ -5094,11 +5090,6 @@
       var keep = notes.length || msg || pend;
       save(storeKey, keep ? JSON.stringify({ notes: notes, msg: msg, pend: pend || undefined }) : null);
     }
-    var mode = load("rex-tg.annotate.mode");
-    if (externalAnnotateMode) { mode = "copy"; }
-    else if (annotModes.indexOf(mode) < 0) { mode = "send"; }
-    var bot = (pg && pg.bot) || "";
-
     function order(a, b) {
       return (a.item - b.item) || (a.ord - b.ord) || ((a.ts || 0) - (b.ts || 0));
     }
@@ -5286,6 +5277,26 @@
     // --- the note sheet ---
     // o: { id, item, at, ord, quote }, and for a note on several lines ids and
     // parts (their blocks and texts); again and done run after the sheet closes.
+    // sheetHead puts icons on both sides of a sheet's title. They stay above the
+    // text, where the phone's keyboard cannot cover them.
+    function sheetHead(box, close, closeLabel) {
+      var head = el("div", "nhead"), actions = el("div", "nacts"), content = box.parentNode;
+      function icon(parent, path, label, cls, run) {
+        var b = button("", "nbtn " + cls, label);
+        b.innerHTML = iconStart + path + "</svg>";
+        b.title = label;
+        b.addEventListener("click", run);
+        parent.appendChild(b);
+        return b;
+      }
+      content.classList.add("nsheet");
+      icon(head, '<path d="M7 7l10 10M17 7 7 17"/>', closeLabel, "ncancel", function () { close(); });
+      head.appendChild(content.querySelector("ui-drawer-title"));
+      head.appendChild(actions);
+      content.insertBefore(head, box);
+      return { actions: actions, icon: function (path, label, cls, run) { return icon(actions, path, label, cls, run); } };
+    }
+
     function noteSheet(o, again, done) {
       var existing = find(o.id);
       function noteWith(text) {
@@ -5333,17 +5344,7 @@
         ta.value = existing ? existing.note : "";
         controlElement(ta).setAttribute("autocapitalize", "sentences");
         box.appendChild(lab);
-        // The buttons stay above the text, where the phone's keyboard cannot cover them.
-        var head = el("div", "nhead"), actions = el("div", "nacts"), content = box.parentNode;
-        content.classList.add("nsheet");
-        function iconButton(parent, path, label, cls, run) {
-          var b = button("", "nbtn " + cls, label);
-          b.innerHTML = iconStart + path + "</svg>";
-          b.title = label;
-          b.addEventListener("click", run);
-          parent.appendChild(b);
-          return b;
-        }
+        var head = sheetHead(box, close, "Cancel");
         function save() {
           var text = ta.value.trim();
           if (!text) { return; }
@@ -5351,17 +5352,13 @@
           hap("success");
           close();
         }
-        iconButton(head, '<path d="M7 7l10 10M17 7 7 17"/>', "Cancel", "ncancel", function () { close(); });
-        head.appendChild(content.querySelector("ui-drawer-title"));
         if (existing) {
-          iconButton(actions, '<path d="M4 6.5h16M9 6.5V5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5v1.5M18.2 6.5l-.8 12a2 2 0 0 1-2 1.9H8.6a2 2 0 0 1-2-1.9l-.8-12M10 11v5M14 11v5"/>', "Delete note", "ndelete", function () {
+          head.icon('<path d="M4 6.5h16M9 6.5V5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5v1.5M18.2 6.5l-.8 12a2 2 0 0 1-2 1.9H8.6a2 2 0 0 1-2-1.9l-.8-12M10 11v5M14 11v5"/>', "Delete note", "ndelete", function () {
             hap("light");
             confirmAsk({ title: "Delete this note?", message: "The note is removed from the list.", ok: "Delete", danger: true }, function () { dropNote(o.id); close(); });
           });
         }
-        var sv = iconButton(actions, '<path d="m6 12.5 4 4 8-9"/>', "Save note", "nsave", save);
-        head.appendChild(actions);
-        content.insertBefore(head, box);
+        var sv = head.icon('<path d="m6 12.5 4 4 8-9"/>', "Save note", "nsave", save);
         function ok() { sv.disabled = !ta.value.trim(); }
         ok();
         ta.addEventListener("input", ok);
@@ -5441,67 +5438,41 @@
         var mta = el("textarea", "atxt");
         mta.rows = 3;
         mta.value = msg;
-        var mlab = uiField("Message to the agent (optional)", mta, "alabel");
+        var mlab = uiField("Message to the agent (optional)", mta, "nfield");
+        mta.placeholder = "Message to the agent (optional)";
         box.appendChild(mlab);
 
-        var seg2 = el("ui-radio-group", "segc stack");
-        seg2.setAttribute("aria-label", "How to send");
-        box.appendChild(seg2);
+        var head = sheetHead(box, close, "Close"), sd = null;
+        head.icon('<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M5.5 15.5A1.5 1.5 0 0 1 4 14V6.5A2.5 2.5 0 0 1 6.5 4H14a1.5 1.5 0 0 1 1.5 1.5"/>', "Copy notes", "ncopy", function () {
+          var text = taken();
+          if (text) { copyText(text); }
+        });
+        if (!externalAnnotateMode) {
+          sd = head.icon('<path d="M20.5 3.5 10.5 13.5M20.5 3.5l-6 17-4-7-7-4z"/>', "Send to agent", "nsave", function () {
+            var text = taken();
+            if (text) { sendNow(text); }
+          });
+          sd.setAttribute("data-agent-confirm", "Sends these notes to the exact linked conversation.");
+        }
         var hint = el("p", "shint", "");
-        box.appendChild(hint);
-        var go = button("", "btn primary big wide");
-        box.appendChild(go);
+        hint.setAttribute("role", "status");
+        box.parentNode.insertBefore(hint, box); // always in sight, below the icons that it explains
         var busy = false;
 
-        function canSend() { return !!(sorted().length || mta.value.trim()); }
-        function sync() {
-          go.textContent = busy ? "Sending…" : annotModeButton[mode];
-          if (mode === "send") {
-            go.setAttribute("data-agent-confirm", "Sends these notes to the exact linked conversation.");
-          } else {
-            go.removeAttribute("data-agent-confirm");
-          }
-          go.disabled = busy || !canSend();
-          seg2.value = mode;
-          hint.textContent = mode === "send" && !sendPath() ? noSendText() : "";
-        }
-        (externalAnnotateMode ? ["copy"] : annotModes).forEach(function (m) {
-          var option = el("label", "annot-mode");
-          var radio = el("ui-radio", "");
-          radio.setAttribute("value", m);
-          radio.appendChild(el("ui-radio-indicator", ""));
-          option.appendChild(radio);
-          option.appendChild(document.createTextNode(annotModeLabel[m]));
-          seg2.appendChild(option);
-        });
-        seg2.addEventListener("valuechange", function (event) {
-          if (event.detail.reason === "imperative") { return; }
-          hap("light");
-          mode = String(event.detail.value || "copy");
-          if (!externalAnnotateMode) { save("rex-tg.annotate.mode", mode === "send" ? null : mode); }
-          sync();
-        });
-        mta.addEventListener("input", function () { msg = mta.value; persist(); sync(); });
-
-        go.addEventListener("click", function () {
+        // taken keeps the message and returns the whole text to send or copy.
+        function taken() {
           msg = mta.value;
           persist();
-          var text = compose();
-          if (!text) { return; }
-          if (mode === "copy") { copyText(text); return; }
-          if (mode === "box") { putInBox(text); return; }
-          if (!sendPath()) {
-            toast({ ok: false, message: noSendText() });
-            mode = "copy";
-            sync();
-            return;
-          }
-          if (utf8Length(text) > 16000) {
-            toast({ ok: false, message: "These notes are too long to send (16000 bytes at most). Remove a note, or use Copy." });
-            return;
-          }
-          sendNow(text);
-        });
+          return compose();
+        }
+        function sync() {
+          var empty = !sorted().length && !mta.value.trim();
+          head.actions.querySelector(".ncopy").disabled = empty;
+          if (sd) { sd.disabled = busy || empty || !sendPath(); }
+          hint.textContent = busy ? "Sending…" : sd && !sendPath() ? noSendText() : "";
+        }
+        mta.addEventListener("input", function () { msg = mta.value; persist(); sync(); });
+
         // sendDirect sends through the server (signed init data or a key
         // authenticated by the owner's Tailscale login). A retry keeps its act.
         function sendDirect(text) {
@@ -5588,21 +5559,10 @@
         sync();
         setShortcut(function (e) {
           var key = e.key.toLowerCase();
-          if (key === "enter") {
-            msg = mta.value;
-            persist();
-            var text = compose();
-            if (text) { sendNow(text); }
-            return true;
-          }
-          if (key === "y") {
-            msg = mta.value;
-            persist();
-            var text = compose();
-            if (text) { copyText(text); }
-            return true;
-          }
-          return false;
+          if (key !== "enter" && key !== "y") { return false; }
+          var text = taken();
+          if (text && key === "enter") { sendNow(text); } else if (text) { copyText(text); }
+          return true;
         });
         setTimeout(function () { try { mta.focus(); } catch (e) { /* none */ } }, 30);
       }, function () { reviewClose = null; focusInitialBlock(true); });
@@ -5680,18 +5640,6 @@
         box.appendChild(row);
         setTimeout(function () { try { ta.focus(); ta.select(); } catch (e) { /* none */ } }, 30);
       });
-    }
-
-    function putInBox(text) {
-      if (!bot) { toast({ ok: false, message: "The bot's name is not known. Use Copy." }); return; }
-      if (!tg || !tg.openTelegramLink) { toast({ ok: false, message: "This Telegram cannot do that. Use Copy." }); return; }
-      if (text.length > 3500) { toast({ ok: false, message: "These notes are too long for the message box. Use Copy or Send to agent." }); return; }
-      var link;
-      try { link = "https://t.me/" + bot + "?text=" + encodeURIComponent(text); } catch (e) {
-        toast({ ok: false, message: "These notes could not be put in the message box. Use Copy." });
-        return;
-      }
-      tg.openTelegramLink(link);
     }
 
     // --- the answers ---
@@ -6097,7 +6045,6 @@
         .then(function (r) {
           if (r.title && firstLoad) { pageHead("annotate", r.title); }
           firstLoad = false;
-          bot = r.bot || bot;
           (r.items || []).forEach(function (it) {
             list.appendChild(card(it));
             oldest = it.id;
