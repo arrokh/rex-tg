@@ -197,6 +197,7 @@ type daemon struct {
 	reg            *registry.Registry
 	snd            *sender.Sender
 	adapters       map[agents.Runtime]agents.Adapter
+	answers        answerCache    // where the answers of transcripts are (answer_index.go)
 	rules          registry.Rules // how a process is told to be an agent
 	// hasProgram reports whether a program that /new can start (cux) is
 	// installed; see installed.

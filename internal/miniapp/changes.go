@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -103,37 +104,64 @@ type repo struct {
 	branch string
 	main   string // the main branch, such as "origin/main"; "" for none
 	fork   string // where HEAD left main; "" for none
+	// news lists the new files that git does not track. It reads them once
+	// for all the lists of one request.
+	news func() ([]Change, error)
 }
 
 // openRepo reads the repository of dir.
 func openRepo(ctx context.Context, dir string) (repo, error) {
 	var r repo
-	out, err := gitLit(ctx, dir, changesTimeout, "", "rev-parse", "--show-toplevel")
-	if err != nil {
-		return r, ErrNotRepo
+	// One call gives the top folder and the last commit. It fails before the
+	// first commit; then the top folder is asked for alone.
+	out, err := gitLit(ctx, dir, changesTimeout, "", "rev-parse", "--show-toplevel", "--verify", "-q", "HEAD^{commit}")
+	if top, head, ok := cutLastLine(strings.TrimRight(string(out), "\n")); err == nil && ok {
+		r.top, r.head = top, head
+	} else {
+		out, err := gitLit(ctx, dir, changesTimeout, "", "rev-parse", "--show-toplevel")
+		if err != nil {
+			return r, ErrNotRepo
+		}
+		r.top = strings.TrimRight(string(out), "\n")
 	}
-	r.top = strings.TrimRight(string(out), "\n")
 	if r.top == "" {
 		return r, ErrNotRepo
 	}
 	if r.real, err = filepath.EvalSymlinks(r.top); err != nil {
 		return r, ErrNotRepo
 	}
-	if out, err := gitLit(ctx, r.top, changesTimeout, "", "rev-parse", "--verify", "-q", "HEAD^{commit}"); err == nil {
-		r.head = strings.TrimSpace(string(out))
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if out, err := gitLit(ctx, r.top, changesTimeout, "", "branch", "--show-current"); err == nil {
+			r.branch = strings.TrimSpace(string(out))
+		}
+	})
+	if r.head != "" {
+		r.main, r.fork = mainBranch(ctx, r.top)
 	}
-	if out, err := gitLit(ctx, r.top, changesTimeout, "", "branch", "--show-current"); err == nil {
-		r.branch = strings.TrimSpace(string(out))
-	}
+	wg.Wait()
 	if r.branch == "" && len(r.head) >= 7 {
 		r.branch = r.head[:7]
 	}
-	if r.head == "" {
-		return r, nil
+	found := r // what news needs: top and real
+	r.news = sync.OnceValues(func() ([]Change, error) { return found.newFiles(ctx) })
+	return r, nil
+}
+
+// cutLastLine splits s at its last newline.
+func cutLastLine(s string) (before, last string, ok bool) {
+	i := strings.LastIndexByte(s, '\n')
+	if i < 0 {
+		return "", "", false
 	}
-	// The main branch: the remote's default, else a usual name.
+	return s[:i], s[i+1:], true
+}
+
+// mainBranch finds the main branch of the repository at top, the remote's
+// default, else a usual name, and where HEAD left it.
+func mainBranch(ctx context.Context, top string) (main, fork string) {
 	var cands []string
-	if out, err := gitLit(ctx, r.top, changesTimeout, "", "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"); err == nil {
+	if out, err := gitLit(ctx, top, changesTimeout, "", "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		if s := strings.TrimSpace(string(out)); s != "" {
 			cands = append(cands, s)
 		}
@@ -144,17 +172,17 @@ func openRepo(ctx context.Context, dir string) (repo, error) {
 		if strings.HasPrefix(c, "origin/") {
 			ref = "refs/remotes/" + c
 		}
-		if _, err := gitLit(ctx, r.top, changesTimeout, "", "rev-parse", "--verify", "-q", ref+"^{commit}"); err == nil {
-			r.main = c
+		if _, err := gitLit(ctx, top, changesTimeout, "", "rev-parse", "--verify", "-q", ref+"^{commit}"); err == nil {
+			main = c
 			break
 		}
 	}
-	if r.main != "" {
-		if out, err := gitLit(ctx, r.top, changesTimeout, "", "merge-base", "HEAD", r.main); err == nil {
-			r.fork = strings.TrimSpace(string(out))
+	if main != "" {
+		if out, err := gitLit(ctx, top, changesTimeout, "", "merge-base", "HEAD", main); err == nil {
+			fork = strings.TrimSpace(string(out))
 		}
 	}
-	return r, nil
+	return main, fork
 }
 
 // turnOf is the turn range when it is of this repository.
@@ -221,15 +249,21 @@ func AllChanges(ctx context.Context, root string, turn TurnRange) ([]ChangeList,
 		return nil, err
 	}
 	turn = r.liveTurn(ctx, turn)
-	head, err := r.list(ctx, BaseHead, turn)
-	if err != nil {
-		return nil, err
+	bases := []string{BaseHead, BaseBranch, BaseTurn}
+	lists, errs := make([]ChangeList, len(bases)), make([]error, len(bases))
+	var wg sync.WaitGroup
+	for i, b := range bases {
+		wg.Go(func() { lists[i], errs[i] = r.list(ctx, b, turn) })
 	}
-	out := []ChangeList{head}
-	for _, b := range []string{BaseBranch, BaseTurn} {
+	wg.Wait()
+	if errs[0] != nil {
+		return nil, errs[0]
+	}
+	out := []ChangeList{lists[0]}
+	for i := 1; i < len(bases); i++ {
 		// A base that fails is left out, so the others still show.
-		if l, err := r.list(ctx, b, turn); err == nil {
-			out = append(out, l)
+		if errs[i] == nil {
+			out = append(out, lists[i])
 		}
 	}
 	return out, nil
@@ -276,27 +310,29 @@ func (r repo) list(ctx context.Context, base string, turn TurnRange) (ChangeList
 	if to != "" {
 		revs = append(revs, to)
 	}
-	num, err := gitLit(ctx, r.top, changesTimeout, "", append(append(append(diffArgs, "--numstat", "-z"), revs...), "--")...)
-	if err != nil {
-		return l, err
-	}
-	names, err := gitLit(ctx, r.top, changesTimeout, "", append(append(append(diffArgs, "--name-status", "-z"), revs...), "--")...)
-	if err != nil {
-		return l, err
-	}
-	var news []byte
+	// One diff gives both the statuses and the counts.
+	var news []Change
+	var newsErr error
+	var wg sync.WaitGroup
 	if to == "" {
-		if news, err = gitLit(ctx, r.top, changesTimeout, "", "ls-files", "--others", "--exclude-standard", "-z"); err != nil {
-			return l, err
-		}
+		wg.Go(func() { news, newsErr = r.news() })
 	}
-	l.Files = append(l.Files, parseNameStatus(names)...)
+	out, err := gitLit(ctx, r.top, changesTimeout, "", append(append(append(diffArgs, "--raw", "--numstat", "-z"), revs...), "--")...)
+	wg.Wait()
+	if err != nil {
+		return l, err
+	}
+	if newsErr != nil {
+		return l, newsErr
+	}
+	changed, num := parseRaw(out)
+	l.Files = append(l.Files, changed...)
 	byPath := make(map[string]int, len(l.Files))
 	for i, c := range l.Files {
 		byPath[c.Path] = i
 	}
-	// The counts: "added\tremoved\tpath\0", "-" for a binary file.
-	for _, rec := range strings.Split(string(num), "\x00") {
+	// The counts: "added\tremoved\tpath", "-" for a binary file.
+	for _, rec := range num {
 		f := strings.SplitN(rec, "\t", 3)
 		if len(f) != 3 {
 			continue
@@ -313,23 +349,7 @@ func (r repo) list(ctx context.Context, base string, turn TurnRange) (ChangeList
 		c.Added, _ = strconv.Atoi(f[0])
 		c.Removed, _ = strconv.Atoi(f[1])
 	}
-	budget, counted := int64(maxCountTotal), 0
-	for _, p := range strings.Split(string(news), "\x00") {
-		if p == "" || strings.HasSuffix(p, "/") { // "/": a repository inside
-			continue
-		}
-		if ctx.Err() != nil {
-			return l, ctx.Err()
-		}
-		c := Change{Path: p, Status: "untracked"}
-		if !hiddenPath(p, true) && budget > 0 && counted < maxChangeFiles {
-			n, bin, read := countLines(r.real, p)
-			c.Added, c.Binary = n, bin
-			budget -= max(read, 4<<10) // an open costs too
-			counted++
-		}
-		l.Files = append(l.Files, c)
-	}
+	l.Files = append(l.Files, news...)
 	sort.SliceStable(l.Files, func(i, j int) bool { return l.Files[i].Path < l.Files[j].Path })
 	for i := range l.Files {
 		c := &l.Files[i]
@@ -345,28 +365,53 @@ func (r repo) list(ctx context.Context, base string, turn TurnRange) (ChangeList
 	return l, nil
 }
 
-// parseNameStatus reads "git diff --name-status -z": a status, then a path.
-func parseNameStatus(out []byte) []Change {
+// newFiles lists the new files that git does not track, with their lines.
+func (r repo) newFiles(ctx context.Context) ([]Change, error) {
+	news, err := gitLit(ctx, r.top, changesTimeout, "", "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
+	}
 	var cs []Change
-	f := strings.Split(string(out), "\x00")
-	for i := 0; i+1 < len(f); i += 2 {
-		if f[i] == "" {
-			break
+	budget, counted := int64(maxCountTotal), 0
+	for _, p := range strings.Split(string(news), "\x00") {
+		if p == "" || strings.HasSuffix(p, "/") { // "/": a repository inside
+			continue
 		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		c := Change{Path: p, Status: "untracked"}
+		if !hiddenPath(p, true) && budget > 0 && counted < maxChangeFiles {
+			n, bin, read := countLines(r.real, p)
+			c.Added, c.Binary = n, bin
+			budget -= max(read, 4<<10) // an open costs too
+			counted++
+		}
+		cs = append(cs, c)
+	}
+	return cs, nil
+}
+
+// parseRaw reads "git diff --raw --numstat -z": for each file a header that
+// ends in its status, then its path; after them the counts, one record each.
+func parseRaw(out []byte) (cs []Change, counts []string) {
+	f := strings.Split(string(out), "\x00")
+	i := 0
+	for ; i+1 < len(f) && strings.HasPrefix(f[i], ":"); i += 2 {
 		status := "modified"
-		switch f[i][0] {
-		case 'A':
+		switch f[i][strings.LastIndexByte(f[i], ' ')+1:] {
+		case "A":
 			status = "added"
-		case 'D':
+		case "D":
 			status = "deleted"
-		case 'T':
+		case "T":
 			status = "type"
-		case 'U':
+		case "U":
 			status = "conflict"
 		}
 		cs = append(cs, Change{Path: f[i+1], Status: status})
 	}
-	return cs
+	return cs, f[i:]
 }
 
 // newFile opens the new file rel in the folder real (without links). A
@@ -601,7 +646,7 @@ func (r repo) image(rel string) string {
 	} else if d, err := filepath.EvalSymlinks(dir); err != nil || d != dir {
 		return ""
 	}
-	v, err := showFile(full, rel, nil)
+	v, err := showFile(full, rel, nil, nil)
 	if err != nil {
 		return ""
 	}

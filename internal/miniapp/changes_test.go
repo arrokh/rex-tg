@@ -12,7 +12,7 @@ import (
 )
 
 // gitT runs git in dir for a test, as a fixed author.
-func gitT(t *testing.T, dir string, args ...string) string {
+func gitT(t testing.TB, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@example.com", "-c", "user.name=t",
 		"-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"}, args...)...)
@@ -24,7 +24,7 @@ func gitT(t *testing.T, dir string, args ...string) string {
 }
 
 // changesRepo is a repository with one commit on main.
-func changesRepo(t *testing.T) string {
+func changesRepo(t testing.TB) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
@@ -387,5 +387,53 @@ func TestChangeOfDeletedBinaryAndImageFiles(t *testing.T) {
 	fc, err = ChangeOf(ctx, root, "main.go", BaseHead, true, TurnRange{}, nil)
 	if err != nil || !strings.Contains(fc.HTML, `class="dl add"`) || strings.Contains(fc.HTML, `class="dl del"`) {
 		t.Errorf("main.go as new: %+v %v", fc, err)
+	}
+}
+
+// The statuses and counts come from one diff, and every list of a request
+// shares one reading of the new files: odd names, a move, a binary file, a
+// detached head, and lists read at the same time.
+func TestListChangesWithOddNamesAndADetachedHead(t *testing.T) {
+	root := changesRepo(t)
+	names := []string{"sp ace", "ta\tb", "new\nline", "-dash", ":colon", "*star"}
+	for _, n := range names {
+		write(t, filepath.Join(root, n), "one\n")
+	}
+	write(t, filepath.Join(root, "bin"), "a\x00b")
+	gitT(t, root, "add", "-A")
+	gitT(t, root, "commit", "-q", "-m", "names")
+	gitT(t, root, "checkout", "-q", "--detach")
+	for _, n := range names {
+		write(t, filepath.Join(root, n), "one\ntwo\n")
+		write(t, filepath.Join(root, "new "+n), "n\n")
+	}
+	write(t, filepath.Join(root, "bin"), "a\x00c")
+	gitT(t, root, "mv", "old.txt", "moved.txt")
+
+	all, err := AllChanges(context.Background(), root, TurnRange{})
+	if err != nil || len(all) != 2 {
+		t.Fatalf("%+v %v", all, err)
+	}
+	head := all[0]
+	if head.Branch != gitT(t, root, "rev-parse", "HEAD")[:7] || head.Main != "main" {
+		t.Errorf("branch %q, main %q", head.Branch, head.Main)
+	}
+	got := byPath(head)
+	for _, n := range names {
+		if c := got[n]; c.Status != "modified" || c.Added != 1 || c.Removed != 0 {
+			t.Errorf("%q: %+v", n, c)
+		}
+		if c := got["new "+n]; c.Status != "untracked" || c.Added != 1 {
+			t.Errorf("new %q: %+v", n, c)
+		}
+	}
+	if got["old.txt"].Status != "deleted" || got["moved.txt"].Status != "added" || !got["bin"].Binary {
+		t.Errorf("%+v", head.Files)
+	}
+	branch := byPath(all[1])
+	for _, n := range names {
+		if branch["new "+n] != got["new "+n] {
+			t.Errorf("new %q differs between the lists", n)
+		}
 	}
 }

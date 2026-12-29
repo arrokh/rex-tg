@@ -20,7 +20,8 @@ import (
 
 // The Annotate page reads a session's answers from the agent's own transcript,
 // so an answer shows whether or not it went to Telegram. The file is read from
-// its end, one page at a time.
+// its end, one page at a time, and answer_index.go remembers where the answers
+// are.
 //
 // An answer's id is its place in the file: transcriptIDBase + the offset of
 // its line * transcriptLineSlots + its position among the line's events. It
@@ -111,85 +112,6 @@ func linesBackward(ctx context.Context, r io.ReaderAt, end int64, chunk, maxLine
 	return nil
 }
 
-// answersBackward returns up to n answers of a transcript older than the
-// answer before (0: the newest), newest first, and whether older ones exist.
-//
-// A final or error text is an answer. Commentary is one when it is the last
-// thing that a turn without a final text did (the turn tracker posts it as
-// the answer too), or when posted says that it went to the topic as an answer.
-func answersBackward(ctx context.Context, r io.ReaderAt, size int64, a agents.Adapter, c store.Conversation, before int64, n int, posted func(key string) bool) ([]transcriptAnswer, bool, error) {
-	end, slot := size, transcriptLineSlots
-	// What the part of the turn after the current line has. A page that starts
-	// at an older answer starts inside a turn that has its answer already.
-	ended, busy := false, false
-	if before > 0 {
-		at := before - transcriptIDBase
-		off := at / transcriptLineSlots
-		if at < 0 || off >= size {
-			return nil, false, errNoTranscript
-		}
-		slot, ended, busy = int(at%transcriptLineSlots), true, true
-		if off > 0 {
-			var b [1]byte
-			if _, err := r.ReadAt(b[:], off-1); err != nil || b[0] != '\n' {
-				return nil, false, errNoTranscript // the file was written anew
-			}
-		}
-		// Read the line of the answer again: it can hold older answers.
-		if slot > 0 {
-			next, err := lineEnd(r, off, size)
-			if err != nil {
-				return nil, false, err
-			}
-			end = next
-		} else {
-			end, slot = off, transcriptLineSlots
-		}
-	}
-	var out []transcriptAnswer
-	more := false
-	err := linesBackward(ctx, r, end, transcriptChunk, transcriptMaxLine, func(line []byte, off int64) bool {
-		limit := slot
-		slot = transcriptLineSlots
-		evs, err := a.ParseLine(line, agents.LineContext{SessionID: c.NativeID, Offset: off, CWD: c.CWD})
-		if err != nil {
-			return true
-		}
-		for i := min(len(evs), limit) - 1; i >= 0; i-- {
-			e := evs[i]
-			answer := false
-			switch e.Kind {
-			case agents.UserPrompt:
-				ended, busy = true, false
-			case agents.TurnEnd:
-				ended = true
-			case agents.ToolCall:
-				busy = true
-			case agents.AssistantText:
-				answer = e.Phase == agents.Final || e.Phase == agents.Error || (ended && !busy) || posted(e.Key)
-				busy = true
-			}
-			if !answer {
-				continue
-			}
-			text := strings.TrimSpace(format.Redact(e.Text))
-			if text == "" {
-				continue
-			}
-			if len(out) == n {
-				more = true
-				return false
-			}
-			out = append(out, transcriptAnswer{id: transcriptIDBase + off*transcriptLineSlots + int64(i), key: e.Key, at: e.At, text: text})
-		}
-		return true
-	})
-	if err != nil {
-		return nil, false, err
-	}
-	return out, more, nil
-}
-
 // lineEnd is the offset after the newline of the line at off.
 func lineEnd(r io.ReaderAt, off, size int64) (int64, error) {
 	buf := make([]byte, 64<<10)
@@ -214,7 +136,7 @@ func (d *daemon) transcriptAnswers(ctx context.Context, c store.Conversation, be
 		return nil, false, err
 	}
 	defer f.Close()
-	items, more, err := answersBackward(ctx, f, fi.Size(), a, c, before, n, func(key string) bool {
+	items, more, err := d.answers.page(ctx, f, a, c, before, n, func(key string) bool {
 		row, ok, err := d.answerRow(ctx, c.ThreadID, key)
 		return err == nil && ok && row.Kind != "block"
 	})

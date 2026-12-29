@@ -100,6 +100,7 @@ type Server struct {
 	changes       func() bool          // whether the changes view is on (nil: off)
 	turn          func(Page) TurnRange // the last turn of a changes page's topic (nil: none)
 	redact        func(string) string  // cleans a file's text before it is shown
+	views         viewCache            // the redacted views of the files shown last
 	control       Control              // the control panel (nil: off)
 	home          string               // where the control panel's folder explorer starts
 	attach        Attacher             // rex-tg attach (nil: off)
@@ -683,7 +684,7 @@ func (s *Server) readFile(r *http.Request, root, rel, offeredFile string) (View,
 	ctx := context.WithoutCancel(r.Context())
 	allowIgnored := offeredFile != "" && cleanFilePath(rel) == cleanFilePath(offeredFile)
 	got, err := s.reads.do(filesKey(root, rel, allowIgnored), s.wait, func() (any, error) {
-		return browse(ctx, root, rel, s.redact, offeredFile)
+		return browse(ctx, root, rel, s.redact, offeredFile, &s.views)
 	})
 	if err != nil {
 		return View{}, err
