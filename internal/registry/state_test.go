@@ -255,6 +255,7 @@ func TestReadyNeedsSessionAndPane(t *testing.T) {
 	if ok, _ := e.ready(id, e.at(10)); ok {
 		t.Error("no agent in the pane")
 	}
+	e.rx.removeBlock(sess1, "b1")
 	e.event(rex.BlockClosed, "b1")
 	if ok, _ := e.ready(id, e.at(10)); ok {
 		t.Error("pane is gone")
@@ -343,6 +344,7 @@ func TestAgentsView(t *testing.T) {
 	if b.Pane.Block != "b2" || b.Runtime != agents.Pi || b.Resolution != "unresolved" || b.Conversation != nil || b.Thread != nil {
 		t.Errorf("second = %+v", b)
 	}
+	e.rx.removeBlock(sess1, "b2")
 	e.event(rex.BlockClosed, "b2")
 	if views, _ = e.reg.Agents(e.ctx); len(views) != 1 {
 		t.Errorf("closed pane still listed: %d", len(views))

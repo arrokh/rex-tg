@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -718,6 +719,46 @@ func (d *daemon) rememberKeepOpen(st rex.Started, rt agents.Runtime, command []s
 		return err
 	}
 	return d.st.Set(d.ctx, keepOpenProvenanceKey(p.Host, p.Session, p.Block), string(data))
+}
+
+// moveKeepOpenProvenance keeps the launch record of a pane whose tab moved to
+// another Rex session. Rex must list the block there; else the old record
+// stays, and it matches no pane.
+func (d *daemon) moveKeepOpenProvenance(ctx context.Context, c registry.Change) {
+	who, err := d.rx.Whoami(ctx)
+	if err != nil || who.HostID == "" {
+		return
+	}
+	oldKey := keepOpenProvenanceKey(who.HostID, c.FromSession, c.Block)
+	text, ok, err := d.st.Get(ctx, oldKey)
+	var p keepOpenProvenance
+	if err != nil || !ok || json.Unmarshal([]byte(text), &p) != nil || p.Instance != who.InstanceID ||
+		p.Host != who.HostID || p.Session != c.FromSession || p.Block != c.Block {
+		return
+	}
+	blocks, err := d.rx.Blocks(ctx, c.ToSession)
+	if err != nil {
+		return
+	}
+	i := slices.IndexFunc(blocks, func(b rex.Block) bool { return b.ID == c.Block && b.HostID == who.HostID })
+	if i < 0 {
+		return
+	}
+	p.Session = c.ToSession
+	if p.Window != "" {
+		p.Window = blocks[i].WindowID
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return
+	}
+	if err := d.st.Set(ctx, keepOpenProvenanceKey(p.Host, p.Session, p.Block), string(data)); err != nil {
+		d.log.Warn("save the launch record of a moved pane", "err", err)
+		return
+	}
+	if err := d.st.Delete(ctx, oldKey); err != nil {
+		d.log.Warn("delete the old launch record of a moved pane", "err", err)
+	}
 }
 
 // startTab opens a tab that runs the agent, in the Rex session for /new

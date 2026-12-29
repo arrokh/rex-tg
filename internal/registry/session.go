@@ -37,13 +37,13 @@ func (r *Registry) syncPane(ctx context.Context, rexSession, block, label string
 	}
 	// A pane's name can change in Rex at any time, and a pane that a hook
 	// reported first has no name yet. Topic names follow it.
+	out := movedChange(pane, exists, rexSession)
 	if !exists || !pane.GoneAt.IsZero() || pane.Session != rexSession || (label != "" && label != pane.Label) {
 		if pane, err = r.st.UpsertPane(ctx, r.opt.Host, block, rexSession, label, now); err != nil {
 			return nil, fmt.Errorf("registry: upsert pane: %w", err)
 		}
 	}
 	mem := r.memFor(ctx, pane)
-	var out []Change
 	if mem.hasProc && (!isAgent || mem.proc.pid != fg.PID || mem.proc.name != fg.Name) {
 		ch, err := r.stopOccupant(ctx, pane, mem)
 		if err != nil {
@@ -110,6 +110,36 @@ func (r *Registry) topicOffline(ctx context.Context, conv, paneID int64, reason 
 		return nil, nil
 	}
 	return []Change{{Kind: TopicOffline, PaneID: paneID, ConversationID: conv, ThreadID: th.ID, Reason: reason}}, nil
+}
+
+// movedChange reports that an open pane is now in another Rex session.
+func movedChange(pane store.Pane, exists bool, session string) []Change {
+	if !exists || !pane.GoneAt.IsZero() || pane.Session == "" || pane.Session == session {
+		return nil
+	}
+	return []Change{{Kind: PaneMoved, PaneID: pane.ID, ConversationID: pane.ConversationID, Block: pane.Block, FromSession: pane.Session, ToSession: session}}
+}
+
+// paneClosedOrMoved handles a block that left its Rex session. A tab that
+// moves to another session closes its blocks in the old one, but they keep
+// their IDs and processes. The pane is gone only when no session has it. When
+// Rex cannot answer, the pane stays as it is until the next scan.
+func (r *Registry) paneClosedOrMoved(ctx context.Context, pane store.Pane, now time.Time) ([]Change, error) {
+	session, err := r.sessionForBlock(ctx, pane.Block)
+	if err != nil {
+		return nil, err
+	}
+	if session == "" {
+		return r.paneGone(ctx, pane, now)
+	}
+	proc, err := r.rx.Process(ctx, session, pane.Block)
+	if rex.IsGone(err) {
+		return r.paneGone(ctx, pane, now)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("registry: process of %s: %w", pane.Block, err)
+	}
+	return r.syncPane(ctx, session, pane.Block, "", proc, true, now)
 }
 
 // paneGone handles a closed Rex block.
