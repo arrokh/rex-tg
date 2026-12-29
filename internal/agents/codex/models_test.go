@@ -32,6 +32,19 @@ func TestSwitchReadsCodexsAnswer(t *testing.T) {
 	}
 }
 
+// A refusal of an earlier try is not the answer to this one.
+func TestSwitchIgnoresOldRefusals(t *testing.T) {
+	old := "■ Model 'gpt-6-sol' is unavailable.\n› "
+	sw := codex.New().(agents.Switcher).NewSwitch("model", "gpt-6-sol")
+	sw.Before(old)
+	if step := sw.Step(old); step.Fail != "" {
+		t.Errorf("an old refusal: %+v", step)
+	}
+	if step := sw.Step("■ Model 'gpt-6-sol' is unavailable.\n" + old); step.Fail == "" {
+		t.Error("the new refusal is missed")
+	}
+}
+
 // A model without the current level gets its highest one.
 func TestModelChangeKeepsAFittingLevel(t *testing.T) {
 	got, err := codex.New().(agents.Controller).Command("model", "gpt-6-luna", map[string]string{"model": "gpt-6-sol", "effort": "ultra"})

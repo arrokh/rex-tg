@@ -70,8 +70,12 @@ const maxSwitchKeys = 80
 // the agent said nothing in time. confirmed reports a change that the
 // transcript already shows; it is nil when the change needs keys.
 func (d *daemon) followSwitch(ctx context.Context, threadID, updateID int64, pane store.Pane, sw agents.Switch, confirmed func() bool) agents.SwitchStep {
+	maybeOpen := agents.SwitchStep{Fail: "the agent's list did not react, and it may still be open. Look at the pane"}
 	unlock, err := d.beginPaneInput(ctx, pane.Session, pane.Block)
 	if err != nil {
+		if confirmed == nil {
+			return maybeOpen
+		}
 		return agents.SwitchStep{}
 	}
 	defer unlock()
@@ -109,9 +113,15 @@ func (d *daemon) followSwitch(ctx context.Context, threadID, updateID int64, pan
 			return step
 		}
 	}
+	if screen == "" && confirmed == nil {
+		return maybeOpen // nothing was read, so nothing is pressed
+	}
 	if key := sw.Cancel(screen); key != "" {
-		if err := press(key); err != nil {
-			return agents.SwitchStep{Fail: "the agent's list did not react, and it may still be open. Look at the pane"}
+		if err := press(key); err != nil || !sleepCtx(ctx, d.timing.SwitchPoll) {
+			return maybeOpen
+		}
+		if s, err := d.rx.Capture(ctx, pane.Session, pane.Block); err != nil || sw.Cancel(s) != "" {
+			return maybeOpen
 		}
 		return agents.SwitchStep{Fail: "the agent's list did not react"}
 	}

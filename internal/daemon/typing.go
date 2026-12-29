@@ -662,6 +662,14 @@ func (d *daemon) startTyping(th store.Thread, in store.Inbound, res prepResult) 
 				return
 			}
 		}
+		if sw != nil {
+			before, err := d.rx.Capture(ctx, pane.Session, pane.Block)
+			if err != nil {
+				d.emit(evTyped{thread: th.ID, in: in, steered: steered, err: errRetryBefore})
+				return
+			}
+			sw.Before(before)
+		}
 		err := d.typeInto(ctx, th.ID, in.UpdateID, pane, text, delay, submit, piVim, claudeVim, guard, errorRecovery)
 		if err == nil && sw != nil {
 			step := d.followSwitch(ctx, th.ID, in.UpdateID, pane, sw, confirmed)

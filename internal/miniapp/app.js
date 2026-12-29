@@ -756,6 +756,7 @@
     [box, notice, keys].forEach(function (n) { page.appendChild(n); });
 
     var ws = null, open = false, paused = false, ctrl = false, lock = "", pending = 0, wait = 700, timer = null, sent = "", shown = "";
+    var seeded = false, failed = 0, dead = false;
     function theme() {
       var css = getComputedStyle(root), dark = backgroundIsDark(), t = { background: css.getPropertyValue("--bg").trim(), foreground: css.getPropertyValue("--fg").trim() };
       var colors = terminalColors[dark ? "dark" : "light"];
@@ -771,7 +772,8 @@
     });
     term.open(box);
     var input = box.querySelector("textarea");
-    new MutationObserver(function () { term.options.theme = theme(); }).observe(root, { attributes: true, attributeFilter: ["data-theme", "data-effective-theme"] });
+    var themes = new MutationObserver(function () { term.options.theme = theme(); });
+    themes.observe(root, { attributes: true, attributeFilter: ["data-theme", "data-effective-theme"] });
 
     // Rex answers the questions that programs ask a terminal. This page must
     // not answer them too: its answers would be typed to the agent.
@@ -829,16 +831,17 @@
 
     function connect(first) {
       clearTimeout(timer);
-      if (paused || ws) { return; }
+      if (paused || dead || ws) { return; }
       setStatus("Connecting…");
       var asked = first ? Promise.resolve({ ticket: first }) : api("api/terminal?id=" + encodeURIComponent(id), {});
       ws = {}; // one attempt at a time
       asked.then(function (r) {
-        if (paused) { ws = null; return; }
+        if (paused || dead) { ws = null; return; }
         var s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + location.pathname.replace(/[^/]*$/, "") + "api/terminal/ws");
         ws = s;
         s.binaryType = "arraybuffer";
         s.onopen = function () {
+          if (paused) { s.close(); return; }
           var z = size();
           open = true;
           sent = z.cols + "x" + z.rows;
@@ -858,9 +861,32 @@
       open = false;
       if (pending > 0) { say("Check the screen: your last keys may not have arrived."); }
       pending = 0;
-      if (paused) { setStatus("⏸ Paused"); } else { retry("Reconnecting…"); }
+      if (paused) { setStatus("⏸ Paused"); return; }
+      if (!seeded && ++failed >= 2) { giveUp(); return; }
+      retry("Reconnecting…");
+    }
+    // The live pane never came: show the read-only preview.
+    function giveUp() {
+      dead = true;
+      clearTimeout(timer);
+      clearTimeout(settle);
+      window.removeEventListener("resize", layout);
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener("resize", layout);
+        window.visualViewport.removeEventListener("scroll", layout);
+      }
+      if (tg && tg.offEvent) { tg.offEvent("viewportChanged", layout); }
+      scaleHooks.splice(scaleHooks.indexOf(rescale), 1);
+      themes.disconnect();
+      pause.remove();
+      term.dispose();
+      document.body.classList.remove("terminal");
+      document.body.style.height = document.body.style.top = "";
+      setSubtitle(topic);
+      previewScreen(lock || "The live Terminal could not connect.");
     }
     function retry(text) {
+      if (dead) { return; }
       setStatus(text);
       if (document.hidden) { return; } // again when the page shows
       timer = setTimeout(connect, wait);
@@ -874,6 +900,7 @@
         term.resize(m.cols, m.rows);
       } else if (m.type === "seed") {
         wait = 700;
+        seeded = true;
         term.reset();
         setStatus("● Live");
       } else if (m.type === "lock") {
@@ -918,8 +945,10 @@
     ctrlKey.setAttribute("aria-pressed", "false");
     key("^C", "Control C", press("\x03"));
 
-    // A finger scrolls the history. In a full-screen program it turns the
-    // mouse wheel instead: such a program scrolls by itself.
+    // A finger scrolls the history. In a program that takes the mouse it turns
+    // the wheel instead: such a program scrolls by itself. In another
+    // full-screen program it does nothing, because the terminal would make Up
+    // and Down keys of the wheel, and they can change an answer.
     var touchY = null;
     function programScrolls() { return term.buffer.active.type === "alternate" || term.modes.mouseTrackingMode !== "none"; }
     box.addEventListener("touchstart", function (e) { touchY = e.touches.length === 1 ? e.touches[0].clientY : null; }, { capture: true, passive: true });
@@ -927,6 +956,7 @@
       if (touchY === null || !programScrolls()) { return; }
       e.preventDefault();
       e.stopPropagation();
+      if (term.modes.mouseTrackingMode === "none") { return; }
       var t = e.touches[0], step = term._core._renderService.dimensions.css.cell.height, target = box.querySelector(".xterm-screen");
       while (Math.abs(touchY - t.clientY) >= step) {
         var down = touchY > t.clientY;
@@ -952,10 +982,12 @@
       window.visualViewport.addEventListener("scroll", layout);
     }
     if (tg && tg.onEvent) { tg.onEvent("viewportChanged", layout); }
-    scaleHooks.push(function () { term.options.fontSize = Math.round(13 * scale); layout(); });
+    function rescale() { term.options.fontSize = Math.round(13 * scale); layout(); }
+    scaleHooks.push(rescale);
 
     // The Mac gets its own size back while nobody looks at this page.
     document.addEventListener("visibilitychange", function () {
+      if (dead) { return; }
       if (document.hidden) {
         if (open) { ws.send('{"type":"release"}'); }
       } else if (open) { sendSize(true); }
@@ -5251,6 +5283,13 @@
           q.setAttribute("aria-expanded", on ? "true" : "false");
         });
         box.appendChild(q);
+        if (o.line && !existing) {
+          // A screen reader cannot press and hold a line, so it gets a button.
+          var pickMore = button("Pick more lines", "sr-only");
+          pickMore.tabIndex = -1; // the keyboard has Shift+Enter
+          pickMore.addEventListener("click", function () { close(); startPicking(o.line); });
+          box.appendChild(pickMore);
+        }
         var ta = el("textarea", "atxt");
         var lab = uiField("Your note", ta, "alabel");
         ta.rows = 4;
@@ -5733,7 +5772,7 @@
         var many = notes.filter(function (n) { return n.ids && n.ids.indexOf(b.id) >= 0; })[0];
         if (many) { noteSheet(many); return; }
       }
-      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote });
+      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote, line: e });
     }
 
     // --- one note on several lines of an answer ---
@@ -6607,7 +6646,7 @@
       nextTimer = setTimeout(function () {
         if (!host.isConnected) { return; }
         if (document.visibilityState === "hidden" || hasOpenSheet() || dirtyChanges(latest).length) { followNext(latest); return; }
-        refresh();
+        refresh(true);
       }, 3000);
     }
     function draw(state) {
@@ -6767,19 +6806,21 @@
         if (!pending) { refresh(); }
       });
     }
-    function refresh() {
+    function refresh(quiet) {
       if (refreshing) { return; }
       refreshing = true;
-      if (latest) { draw(latest); }
+      if (latest && !quiet) { draw(latest); }
       api("api/config?id=" + encodeURIComponent(id)).then(function (state) {
         refreshing = false;
         // A sent change that no longer waits has ended; it can be sent again.
         (state.controls || []).forEach(function (item) { if (!item.next) { delete submittedValues[item.name]; } });
-        draw(state);
+        // Redrawing takes the focus and the filter text away.
+        if (!quiet || JSON.stringify(state) !== JSON.stringify(latest)) { draw(state); }
         scheduleModelRetry(state);
         followNext(state);
       }).catch(function (e) {
         refreshing = false;
+        if (quiet && !e.status) { followNext(latest); return; } // no connection: look again
         clearModelRetry();
         content.textContent = "";
         content.appendChild(el("p", "", e.message || "This Config page is no longer current. Open it again from the topic."));

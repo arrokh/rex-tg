@@ -35,6 +35,8 @@ type picker struct {
 	picked               bool   // the choice was made
 	confirmed            bool   // Claude Code's question about the cache was answered
 	effort               string // the level that the picker showed for the model
+	oldText              string // the last answer on the screen before this change
+	oldCount             int    // how many answers were there
 }
 
 var (
@@ -77,11 +79,26 @@ func (p *picker) title() string {
 	return "Select model"
 }
 
+func (p *picker) Before(screen string) { p.oldText, p.oldCount = p.answers(screen) }
+
+// Cancel closes everything that is not Claude Code's input line. In a low pane
+// the head of the picker can be off the screen.
 func (p *picker) Cancel(screen string) string {
-	if pickerLines(screen, p.title()) != nil || question(screen) != "" {
+	if pickerLines(screen, p.title()) != nil || question(screen) != "" || !inputLine(screen) {
 		return "escape"
 	}
 	return ""
+}
+
+// inputLine tells whether the input is on the screen: "❯" below a rule.
+func inputLine(screen string) bool {
+	lines := strings.Split(screen, "\n")
+	for i := 1; i < len(lines); i++ {
+		if strings.HasPrefix(lines[i], "❯") && strings.HasPrefix(strings.TrimSpace(lines[i-1]), "───") {
+			return true
+		}
+	}
+	return false
 }
 
 // question returns the text of a question that Claude Code asks at the end of
@@ -252,9 +269,28 @@ func (p *picker) result(screen string) agents.SwitchStep {
 		}
 		return agents.SwitchStep{Key: "escape", Fail: "Claude Code asked a question about the change; make this change on the Mac"}
 	}
+	text, count := p.answers(screen)
+	if text == "" || text == p.oldText && count <= p.oldCount {
+		return agents.SwitchStep{} // no answer yet
+	}
+	if v := settingSet(text); v[p.control] == p.value {
+		if p.control == "model" && p.effort != "" {
+			v["effort"] = p.effort
+		}
+		return agents.SwitchStep{Done: true, Values: v}
+	}
+	if len(text) > 200 {
+		text = strings.ToValidUTF8(text[:200], "") + "…"
+	}
+	return agents.SwitchStep{Fail: "Claude Code says: " + text}
+}
+
+// answers returns what Claude Code said to the last command of this kind on
+// the screen ("" when nothing yet), and how many such commands have an answer.
+func (p *picker) answers(screen string) (last string, count int) {
 	lines := strings.Split(strings.TrimRight(screen, " \n\t"), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.TrimSpace(lines[i]) != "❯ /"+p.control {
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "❯ /"+p.control {
 			continue
 		}
 		var out []string
@@ -265,7 +301,7 @@ func (p *picker) result(screen string) agents.SwitchStep {
 					continue
 				}
 				if !strings.HasPrefix(t, "⎿") {
-					return agents.SwitchStep{}
+					break
 				}
 				t = strings.TrimSpace(strings.TrimPrefix(t, "⎿"))
 			} else if t == "" || strings.HasPrefix(t, "──") {
@@ -273,22 +309,11 @@ func (p *picker) result(screen string) agents.SwitchStep {
 			}
 			out = append(out, t)
 		}
-		if len(out) == 0 {
-			return agents.SwitchStep{}
+		if last = oneLine(out); last != "" {
+			count++
 		}
-		text := oneLine(out)
-		if v := settingSet(text); v[p.control] == p.value {
-			if p.control == "model" && p.effort != "" {
-				v["effort"] = p.effort
-			}
-			return agents.SwitchStep{Done: true, Values: v}
-		}
-		if len(text) > 200 {
-			text = strings.ToValidUTF8(text[:200], "") + "…"
-		}
-		return agents.SwitchStep{Fail: "Claude Code says: " + text}
 	}
-	return agents.SwitchStep{}
+	return last, count
 }
 
 // settingSet reads the value from Claude Code's own line about a change.

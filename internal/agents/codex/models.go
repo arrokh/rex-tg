@@ -41,16 +41,39 @@ func (adapter) SwitchText(command string) string { return command }
 // NewSwitch waits for Codex's own line about the change. The texts are in
 // codex-rs/tui/src/app/model_defaults.rs and chatwidget/model_command.rs.
 func (adapter) NewSwitch(control, value string) agents.Switch {
-	return changed{control: control, value: value}
+	return &changed{control: control, value: value}
 }
 
-type changed struct{ control, value string }
+type changed struct {
+	control, value string
+	old            map[string]int // refusals that were on the screen before
+}
+
+func (c *changed) Before(screen string) {
+	c.old = map[string]int{}
+	for _, l := range strings.Split(screen, "\n") {
+		if l = strings.TrimSpace(l); c.refusal(l) {
+			c.old[l]++
+		}
+	}
+}
+
+// refusal tells whether a line is Codex's refusal of this change.
+func (c *changed) refusal(l string) bool {
+	for _, bad := range []string{"■ Model '" + c.value + "'", "■ Reasoning level '" + c.value + "'", "■ Session is still starting", "■ Model arguments are unavailable"} {
+		if strings.HasPrefix(l, bad) {
+			return true
+		}
+	}
+	return false
+}
 
 var modelChanged = regexp.MustCompile(`^• Model changed to (\S+)(?: (\S+))?`)
 
-func (changed) Cancel(string) string { return "" }
+func (*changed) Cancel(string) string { return "" }
 
-func (c changed) Step(screen string) agents.SwitchStep {
+func (c *changed) Step(screen string) agents.SwitchStep {
+	seen := map[string]int{}
 	lines := strings.Split(screen, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := strings.TrimSpace(lines[i])
@@ -66,8 +89,8 @@ func (c changed) Step(screen string) agents.SwitchStep {
 			}
 			return agents.SwitchStep{Done: true, Values: v}
 		}
-		for _, bad := range []string{"■ Model '", "■ Reasoning level '", "■ Session is still starting", "■ Model arguments are unavailable"} {
-			if strings.HasPrefix(l, bad) && (strings.HasPrefix(bad, "■ S") || strings.HasPrefix(bad, "■ Model a") || strings.HasPrefix(l, bad+c.value+"'")) {
+		if c.refusal(l) {
+			if seen[l]++; seen[l] > c.old[l] {
 				return agents.SwitchStep{Fail: "Codex says: " + strings.TrimPrefix(l, "■ ")}
 			}
 		}

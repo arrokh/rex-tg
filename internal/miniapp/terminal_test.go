@@ -189,3 +189,28 @@ func TestTerminalSocket(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// A page that lost its network does not answer pings: the pane is given back.
+func TestTerminalEndsWithoutPongs(t *testing.T) {
+	s, ft, _, c := terminalServer(t)
+	s.terminalPing = 20 * time.Millisecond
+	_, body := c.do("POST", "/api/terminal?id=sc", map[string]string{"X-Rex-Key": testKey, "Tailscale-User-Login": "me@example.com"}, "")
+	ticket, _ := body["ticket"].(string)
+	ws, err := dialTerminal(t, c, "https://mac.example.ts.net:8443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(terminalIn{Ticket: ticket, Cols: 47, Rows: 30})
+	sendMessage(t, ws, websocket.MessageText, string(b)) // and no read, so no pong
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		ft.mu.Lock()
+		closed := slices.Contains(ft.did, "close")
+		ft.mu.Unlock()
+		if closed {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the terminal stays open")
+		}
+	}
+}

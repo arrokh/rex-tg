@@ -32,6 +32,8 @@ func open(screen string) bool {
 	return strings.Contains(screen, "Enter to select") && strings.Contains(screen, "Escape to cancel")
 }
 
+func (selector) Before(string) {}
+
 func (selector) Cancel(screen string) string {
 	if open(screen) {
 		return "escape"
