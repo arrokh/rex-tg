@@ -8,11 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"rex-tg/internal/agents"
+	"rex-tg/internal/agents/codex"
 	"rex-tg/internal/miniapp"
 	"rex-tg/internal/store"
 )
@@ -40,17 +42,20 @@ func (d *daemon) configControl(conv store.Conversation, name string) (agents.Con
 		case agents.Pi:
 			c.Choices = piConfigModels(d.cfg.LiveDir(), conv.NativeID)
 		case agents.Codex:
-			c.Choices = codexConfigModels(conv)
+			c.Choices = codex.KnownModels(codexConfigModels(conv))
 		case agents.Claude:
 			c.Choices = claudeModelChoices(conv, "/Library/Application Support/ClaudeCode/managed-settings.json", c.Choices)
 		}
+	}
+	if missing := d.missingModels(conv); len(missing) > 0 {
+		c.Choices = slices.DeleteFunc(slices.Clone(c.Choices), func(id string) bool { return missing[id] != 0 })
 	}
 	choices := make([]string, 0, len(c.Choices))
 	seen := map[string]bool{}
 	// Check the adapter's free-value syntax even for catalog entries: an
 	// extension or local model configuration may contain unusable IDs.
 	base := c
-	base.Choices = nil
+	base.Choices, base.Free = nil, true
 	for _, choice := range c.Choices {
 		if v, err := base.CheckValue(choice); err == nil && !seen[strings.ToLower(v)] {
 			choices = append(choices, v)
@@ -115,15 +120,36 @@ func (d *daemon) State(ctx context.Context, thread, convID int64) (miniapp.Confi
 		return miniapp.ConfigState{}, errors.New("agent has no settings")
 	}
 	values := d.currentValues(conv, ctrl)
+	waiting := d.waitingSettings(ctx, conv.ID)
 	out := miniapp.ConfigState{Controls: make([]miniapp.ConfigItem, 0)}
 	for _, name := range []string{"model", "effort"} {
 		c, _, ok := d.configControl(conv, name)
 		if !ok {
 			continue
 		}
-		out.Controls = append(out.Controls, miniapp.ConfigItem{
+		item := miniapp.ConfigItem{
 			Name: c.Name, Title: c.Title, Value: values[c.Name], Choices: append([]string(nil), c.Choices...), Free: c.Free,
-		})
+		}
+		if next := waiting[name]; next != "" {
+			item.Next, item.NextState = next, "waiting"
+		} else if next := values[typedKey(name)]; next != "" {
+			item.Next, item.NextState = next, "typed"
+		}
+		for _, v := range append([]string{item.Value, item.Next}, item.Choices...) {
+			if l := c.Label(v); l != v {
+				if item.Labels == nil {
+					item.Labels = map[string]string{}
+				}
+				item.Labels[v] = l
+			}
+		}
+		if lister, ok := a.(agents.ModelLister); ok && name == "effort" {
+			item.ByModel = map[string][]string{}
+			for _, m := range lister.Models() {
+				item.ByModel[m.ID] = append([]string{}, m.Efforts...)
+			}
+		}
+		out.Controls = append(out.Controls, item)
 	}
 	if len(out.Controls) == 0 {
 		return miniapp.ConfigState{}, errors.New("agent has no model or effort controls")

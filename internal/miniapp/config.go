@@ -18,6 +18,11 @@ type ConfigItem struct {
 	Value   string   `json:"value,omitempty"`
 	Choices []string `json:"choices,omitempty"`
 	Free    bool     `json:"free,omitempty"`
+
+	Labels    map[string]string   `json:"labels,omitempty"`     // how values are shown, when not as they are
+	ByModel   map[string][]string `json:"by_model,omitempty"`   // the choices that fit a model
+	Next      string              `json:"next,omitempty"`       // a new value that is not confirmed yet
+	NextState string              `json:"next_state,omitempty"` // "waiting" for the agent, or "typed"
 }
 
 // ConfigState is the current agent session's available settings.

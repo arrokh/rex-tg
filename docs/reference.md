@@ -272,21 +272,35 @@ Save any message by replying to it with `/bookmark` or `/b`, in the main chat or
 
 ### `/model` and `/effort`
 
-In a linked topic, open the **Config** tab inside **📁 Project** to change the model and thinking effort of that session. Choose a model and/or thinking level, then tap the single **Save** button to submit the changes together; changing a selection alone does not apply them. After the change is queued, the Mini App closes. Choose a model from a searchable list: Pi reports the session’s scoped models (from `enabledModels` or `--models`), or its available registry when the session has no scope. Codex uses the catalog configured in the linked session’s Codex home, or that home’s model cache if no custom catalog is configured. Claude Code (including CUX) uses an `availableModels` allowlist from managed settings, or the linked profile and project settings when no managed allowlist is set. Allowlist entries match model ID prefixes by default; Managed Settings can set `availableModelsMatch` to `"exact"` to require an exact match. It follows managed `modelPicker` settings, or the linked profile’s `modelPicker`; without a custom picker, it uses Claude’s built-in model choices. A custom `modelPicker` can add to or replace the built-in choices; Config shows model IDs, not custom labels. These local sources do not expose account-only options or launch-time overrides that exist only in the running agent. Config rejects models outside the list. A model list set under `[agents.<name>.choices]` overrides discovery. If a Pi session has not reported its model list, or the linked Codex profile has no catalog or cache yet, Config keeps model selection unavailable. It retries automatically for up to about seven seconds; if the source is still unavailable, tap **Refresh model list** after it becomes available. For Pi, rerun `rex-tg install --only pi` after upgrading and restart the Pi session to load the updated extension. Config uses the same queue as the commands below. It does not change defaults for new sessions. If the topic switches to another session, reopen Config before making a change.
+In a linked topic, open the **Config** tab inside **📁 Project**. Choose a model, a thinking effort, or both, then tap **Save**. Nothing changes before you tap Save. The Mini App then closes, and the topic shows the result. A change is for **this agent session only**. It does not change the default for new sessions.
 
-- `/model` and `/effort` with no value show the current value and buttons. `/model opus` or `/effort high` set a value at once. Use `/model <name>` for a model that has no button.
-- rex-tg types the agent's own command, such as `/model opus`, like a message. It waits until the agent is idle, and every safety check applies. A button press gets no 👀 on your message, but the bot says "⚙️ Sending …". The agent writes no prompt for a slash command, so the 👍 comes as soon as it is typed. This holds for every slash command you send to the agent, such as `/restart`.
-- The commands by agent:
+**Which values Config shows.** Each agent has one file in the source code with its models and effort levels, the official source, and the date of the check (`internal/agents/<agent>/models.go`). Config shows a model only when it is in that file and your account can use it:
 
-| Agent | `/model <v>` types | `/effort <v>` types | Values of `/effort` |
+- **Claude Code** (and CUX): the file, limited by `availableModels` and `modelPicker` in the managed, profile, and project settings. An allowlist entry can be a family (`sonnet`), the start of a model ID, or a full ID. With `availableModelsMatch: "exact"` in the managed settings, the start of an ID is not enough. Only Claude Code itself knows what your account has. When its picker does not have a model, rex-tg tells you and hides that model for one day.
+- **Codex**: the file, limited to the models in the session's own Codex home (its configured catalog, else `models_cache.json`).
+- **pi**: the models that the running session reports. A fixed file is not possible, because your own providers decide what pi can use. If the list is missing, run `rex-tg install --only pi` and restart the pi session.
+
+The effort levels follow the model that you choose. If there is no model list yet, Config tries again for about seven seconds; after that, tap **Refresh model list**. `[agents.<name>.choices]` replaces the list. If the topic moves to another session, open Config again.
+
+**When a value is active.** Config shows each new value in one of these states:
+
+1. **Waiting for the agent**: the change waits until the agent is idle.
+2. **Typed, not confirmed yet**: rex-tg typed it, but the agent has not confirmed it.
+3. **Current**: the agent confirmed it on its screen or in its transcript.
+
+The topic gets one message with the result: `✅` when the agent confirmed the change, or `⚠️ Not changed` with the reason. rex-tg never types a change twice.
+
+**Commands.** `/model` and `/effort` with no value show the current value and buttons. `/model opus` or `/effort high` set a value at once. Both use the same queue and the same checks as Config. If the agent's input holds text that you typed on the Mac, the change is refused and your text stays.
+
+| Agent | A new model | A new effort | Effort levels |
 | --- | --- | --- | --- |
-| Claude Code | `/model <v>` | `/effort <v>` | `low`, `medium`, `high`, `xhigh`, `max` |
-| Codex | `/model <v> --reasoning=<effort>` | `/model <model> --reasoning=<v>` | `low`, `medium`, `high`, `xhigh`, `max` |
+| Claude Code | opens `/model`, goes to the model, and presses the key for "this session only" | the same in `/effort` | `low`, `medium`, `high`, `xhigh`, `max` |
+| Codex | `/model <v> --reasoning=<effort>` | `/model <model> --reasoning=<v>` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
 | pi | `/model <v>` | `/thinking <v>` | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
 
-- A model name may use letters, digits, and `. _ : / [ ] -` only, up to 80 characters. Anything else is refused, because the text goes into a terminal.
+- Claude Code can ask "Switch model?" when the session has a warm cache. Your Save is the answer, so rex-tg confirms it, but only when the question names the model you chose. For any other question it presses Escape and tells you.
+- Claude Code takes only the models in the file. Codex and pi also take another name with `/model <name>`. A name may use letters, digits, and `. _ : / [ ] -` only, up to 80 characters, because the text goes into a terminal.
 - rex-tg learns the current values from the transcript, so they show after the agent's first reply. Codex needs both values to change one. Before its first turn, rex-tg answers "send a message first".
-- Buttons for the model: Claude Code has `opus`, `sonnet`, `haiku`, and `fable`. Codex has the models in `~/.codex/models_cache.json`. pi has none, because it knows hundreds of models. Set your own with `[agents.<name>.choices]` (see Configuration).
 - `//model` still sends `/model` to the agent unchanged.
 
 ### /at (legacy schedules)

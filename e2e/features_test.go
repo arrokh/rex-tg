@@ -267,7 +267,7 @@ func TestFeatureTour(t *testing.T) {
 	var sonnet string
 	for _, row := range card.Markup.InlineKeyboard {
 		for _, b := range row {
-			if strings.Contains(b.Text, "sonnet") {
+			if strings.HasSuffix(b.Text, "Sonnet 5.6") {
 				sonnet = b.CallbackData
 			}
 		}
@@ -277,20 +277,21 @@ func TestFeatureTour(t *testing.T) {
 	}
 	tg.PushCallback(chatID, thread, ownerID, card.ID, sonnet)
 	tg.PushCallback(chatID, thread, ownerID, card.ID, sonnet) // a quick second tap
-	eventually(t, 30*time.Second, "/model sonnet typed", func() bool {
-		_, ok := findEntry(agentLog, "prompt", "/model sonnet")
+	// The fake Claude Code has a picker; "enter" there would save a default.
+	eventually(t, 30*time.Second, "Sonnet chosen in the picker", func() bool {
+		_, ok := findEntry(agentLog, "set", "/model Sonnet 5.6")
 		return ok
 	})
-	eventually(t, 30*time.Second, "its answer", func() bool {
-		return botMessageContaining(tg, chatID, thread, "ECHO: /model sonnet") != nil
+	eventually(t, 30*time.Second, "the model result", func() bool {
+		return botMessageContaining(tg, chatID, thread, "✅ Model: <b>Sonnet 5.6</b>") != nil
 	})
 	tg.PushMessage(chatID, thread, ownerID, "/effort high")
-	eventually(t, 30*time.Second, "/effort high typed", func() bool {
-		_, ok := findEntry(agentLog, "prompt", "/effort high")
+	eventually(t, 30*time.Second, "high chosen in the picker", func() bool {
+		_, ok := findEntry(agentLog, "set", "/effort high")
 		return ok
 	})
-	eventually(t, 30*time.Second, "its answer", func() bool {
-		return botMessageContaining(tg, chatID, thread, "ECHO: /effort high") != nil
+	eventually(t, 30*time.Second, "the effort result", func() bool {
+		return botMessageContaining(tg, chatID, thread, "✅ Thinking effort: <b>high</b>") != nil
 	})
 	tg.PushMessage(chatID, thread, ownerID, "/model")
 	eventually(t, 20*time.Second, "a card with the new values", func() bool {
@@ -387,7 +388,7 @@ func TestFeatureTour(t *testing.T) {
 
 	// Each answer once, nothing lost or doubled, no warnings.
 	time.Sleep(2 * time.Second)
-	for _, p := range []string{macPrompt, "hello from telegram", "/model sonnet", "/effort high", ask + " (answer 1)", "after the update"} {
+	for _, p := range []string{macPrompt, "hello from telegram", ask + " (answer 1)", "after the update"} {
 		got := 0
 		for _, m := range tg.Messages(chatID) {
 			if m.FromBot && m.ThreadID == thread && !m.Deleted && strings.Contains(m.Text, "ECHO: "+p) {
@@ -404,7 +405,7 @@ func TestFeatureTour(t *testing.T) {
 			typed = append(typed, e.Text)
 		}
 	}
-	want := []string{macPrompt, "hello from telegram", "/model sonnet", "/effort high", ask, "after the update"}
+	want := []string{macPrompt, "hello from telegram", ask, "after the update"}
 	if fmt.Sprint(typed) != fmt.Sprint(want) {
 		t.Errorf("prompts in the pane: %q, want %q", typed, want)
 	}

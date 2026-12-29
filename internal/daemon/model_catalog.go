@@ -8,6 +8,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"rex-tg/internal/agents/claude"
 	"rex-tg/internal/store"
 )
 
@@ -83,19 +84,54 @@ type claudeModelSettings struct {
 	ModelPicker          *claudeModelPicker `json:"modelPicker"`
 }
 
-// claudeModelChoices returns explicit Claude settings when available, and the
-// adapter's built-in aliases otherwise. Empty configured lists remain empty.
-func claudeModelChoices(conv store.Conversation, managed string, defaults []string) []string {
-	models, configured := claudeConfigModels(conv, managed, defaults)
-	if !configured {
-		return append([]string(nil), defaults...)
+// claudeModelChoices returns the models of the adapter's file that the Claude
+// settings of this session allow.
+func claudeModelChoices(conv store.Conversation, managed string, models []string) []string {
+	allowed, picker, ok := claudeModelRules(conv, managed)
+	if !ok {
+		return nil
 	}
-	return models
+	var out []string
+	for _, id := range models {
+		if picker != nil && picker.ReplaceBuiltInOptions && !claudeAllows(picker.names(), id, true) {
+			continue
+		}
+		if allowed == nil || claudeAllows(allowed.names, id, allowed.exact) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
-// claudeConfigModels resolves managed and session-local settings. availableModels
-// remains an allowlist; modelPicker supplies the ordered picker lineup.
-func claudeConfigModels(conv store.Conversation, managed string, defaults []string) ([]string, bool) {
+func (p claudeModelPicker) names() []string {
+	var out []string
+	for _, o := range p.Options {
+		out = append(out, o.Model)
+	}
+	return out
+}
+
+type claudeAllowlist struct {
+	names []string
+	exact bool
+}
+
+// claudeAllows tells whether a list of families ("sonnet"), version prefixes,
+// and full IDs has a model.
+func claudeAllows(names []string, id string, exact bool) bool {
+	for _, name := range names {
+		name = claude.PlainModel(strings.ToLower(strings.TrimSpace(name)))
+		if name != "" && (name == id || strings.HasPrefix(id, "claude-"+name+"-") || !exact && strings.HasPrefix(id, name+"-")) {
+			return true
+		}
+	}
+	return false
+}
+
+// claudeModelRules reads the managed and session-local settings: the
+// availableModels allowlist (nil when there is none), and the picker's lineup.
+// ok is false when a settings file cannot be read.
+func claudeModelRules(conv store.Conversation, managed string) (allow *claudeAllowlist, picker *claudeModelPicker, ok bool) {
 	read := func(path string) (claudeModelSettings, bool, bool) {
 		var cfg claudeModelSettings
 		b, err := readCatalogFile(path)
@@ -109,7 +145,7 @@ func claudeConfigModels(conv store.Conversation, managed string, defaults []stri
 	}
 	managedCfg, _, ok := read(managed)
 	if !ok {
-		return nil, true
+		return nil, nil, false
 	}
 
 	var allowed []string
@@ -146,7 +182,7 @@ func claudeConfigModels(conv store.Conversation, managed string, defaults []stri
 	for _, source := range paths {
 		cfg, _, ok := read(source.path)
 		if !ok {
-			return nil, true
+			return nil, nil, false
 		}
 		if source.user {
 			userCfg = cfg
@@ -157,71 +193,12 @@ func claudeConfigModels(conv store.Conversation, managed string, defaults []stri
 		}
 	}
 
-	picker := managedCfg.ModelPicker
+	if allowedFound {
+		allow = &claudeAllowlist{names: allowed, exact: matchMode == "exact"}
+	}
+	picker = managedCfg.ModelPicker
 	if picker == nil {
 		picker = userCfg.ModelPicker
 	}
-	if picker != nil {
-		choices := claudePickerChoices(*picker, defaults)
-		if allowedFound {
-			choices = filterClaudeAllowed(choices, allowed, matchMode == "exact")
-		}
-		return choices, true
-	}
-	if allowedFound {
-		return cleanModelNames(allowed), true
-	}
-	return nil, false
-}
-
-func claudePickerChoices(picker claudeModelPicker, defaults []string) []string {
-	var choices []string
-	if !picker.ReplaceBuiltInOptions {
-		choices = append(choices, defaults...)
-	}
-	for _, option := range picker.Options {
-		choices = append(choices, option.Model)
-	}
-	return cleanModelNames(choices)
-}
-
-func cleanModelNames(models []string) []string {
-	out := make([]string, 0, len(models))
-	seen := make(map[string]bool, len(models))
-	for _, model := range models {
-		model = strings.TrimSpace(model)
-		key := strings.ToLower(model)
-		if model != "" && !seen[key] {
-			out = append(out, model)
-			seen[key] = true
-		}
-	}
-	return out
-}
-
-func filterClaudeAllowed(choices, allowed []string, exact bool) []string {
-	set := make(map[string]bool, len(allowed))
-	for _, model := range allowed {
-		if model = strings.TrimSpace(model); model != "" {
-			set[strings.ToLower(model)] = true
-		}
-	}
-	out := make([]string, 0, len(choices))
-	for _, model := range choices {
-		key := strings.ToLower(model)
-		if set[key] {
-			out = append(out, model)
-			continue
-		}
-		if exact {
-			continue
-		}
-		for prefix := range set {
-			if strings.HasPrefix(key, prefix+"-") {
-				out = append(out, model)
-				break
-			}
-		}
-	}
-	return out
+	return allow, picker, true
 }

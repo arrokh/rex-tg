@@ -6545,7 +6545,7 @@
       host.classList.add("config-page");
       host.textContent = "";
     }
-    var hint = el("p", "config-hint", "Choose a value and tap Save to apply it. Changes apply only to this topic's current agent session.");
+    var hint = el("p", "config-hint", "Choose a value and tap Save. It changes only this agent session, not the default for new ones.");
     var content = el("div", "config-list");
     host.appendChild(hint);
     host.appendChild(content);
@@ -6583,15 +6583,33 @@
         refresh();
       }, modelRetryDelays[modelRetryCount]);
     }
+    function shown(item, value) { return item.labels && item.labels[value] || value; }
+    // effortChoices are the levels that the chosen model takes.
+    function effortChoices(item) {
+      var fits = item.by_model && item.by_model[selectedValues.model];
+      return (item.choices || []).filter(function (value) { return !fits || fits.indexOf(value) >= 0; });
+    }
     function dirtyChanges(state) {
       return (state && state.controls || []).filter(function (item) {
-        return selectedValues[item.name] && selectedValues[item.name] !== (item.value || "") && selectedValues[item.name] !== submittedValues[item.name];
+        var value = selectedValues[item.name];
+        if (item.name === "effort" && effortChoices(item).indexOf(value) < 0) { return false; }
+        return value && value !== (item.next || item.value || "") && value !== submittedValues[item.name];
       }).map(function (item) { return { name: item.name, value: selectedValues[item.name] }; });
     }
     function syncSaveButton() {
       if (saveButton) { saveButton.disabled = !!pending || dirtyChanges(latest).length === 0; }
     }
-    var saveButton = null;
+    var saveButton = null, drawEfforts = null, nextTimer = null;
+    // While a change waits for the agent, look again until it is confirmed.
+    function followNext(state) {
+      clearTimeout(nextTimer);
+      if (!(state.controls || []).some(function (item) { return item.next; })) { return; }
+      nextTimer = setTimeout(function () {
+        if (!host.isConnected) { return; }
+        if (document.visibilityState === "hidden" || hasOpenSheet() || dirtyChanges(latest).length) { followNext(latest); return; }
+        refresh();
+      }, 3000);
+    }
     function draw(state) {
       latest = state;
       (state.controls || []).forEach(function (item) {
@@ -6599,12 +6617,13 @@
       });
       if (!selectionsReady) {
         selectedValues = {};
-        (state.controls || []).forEach(function (item) { selectedValues[item.name] = item.value || ""; });
+        (state.controls || []).forEach(function (item) { selectedValues[item.name] = item.next || item.value || ""; });
         if (pending && pending.changes) { pending.changes.forEach(function (change) { selectedValues[change.name] = change.value; }); }
         selectionsReady = true;
       }
       content.textContent = "";
       saveButton = null;
+      drawEfforts = null;
       if (pending) {
         var alert = el("div", "config-pending");
         alert.appendChild(el("p", "", "A setting change may still be queued. Check its status before choosing another value."));
@@ -6617,7 +6636,12 @@
       (state.controls || []).forEach(function (item) {
         var card = el("section", "config-item");
         card.appendChild(el("h2", "config-name", item.title));
-        card.appendChild(el("p", "config-current", item.value ? "Current: " + item.value : "Current value not seen yet"));
+        card.appendChild(el("p", "config-current", item.value ? "Current: " + shown(item, item.value) : "Current value not seen yet"));
+        if (item.next) {
+          var next = el("p", "config-next", (item.next_state === "waiting" ? "Waiting for the agent: " : "Typed, not confirmed yet: ") + shown(item, item.next));
+          next.setAttribute("role", "status");
+          card.appendChild(next);
+        }
         var options = el("div", item.name === "model" ? "config-options config-model-options" : "config-options");
         var selected = selectedValues[item.name] || "";
         if (item.name === "model") {
@@ -6638,9 +6662,9 @@
             select.disabled = !!pending;
             function filter() {
               var query = search.value.trim().toLowerCase();
-              var visible = models.filter(function (model) { return model.toLowerCase().includes(query); });
+              var visible = models.filter(function (model) { return (model + " " + shown(item, model)).toLowerCase().includes(query); });
               setUISelectItems(select, visible.map(function (model) {
-                return { value: model, label: model };
+                return { value: model, label: shown(item, model) };
               }));
               select.value = visible.indexOf(selected) < 0 ? "" : selected;
             }
@@ -6649,6 +6673,7 @@
               if (event.detail.reason === "imperative") { return; }
               selected = String(event.detail.value || "");
               selectedValues[item.name] = selected;
+              if (drawEfforts) { drawEfforts(); }
               syncSaveButton();
             });
             filter();
@@ -6659,16 +6684,25 @@
           var choiceGroup = el("ui-radio-group", "config-options");
           choiceGroup.setAttribute("aria-label", item.title);
           choiceGroup.disabled = !!pending;
-          (item.choices || []).forEach(function (value) {
-            var label = el("label", "btn");
-            var radio = el("ui-radio", "");
-            radio.setAttribute("value", value);
-            radio.appendChild(el("ui-radio-indicator", ""));
-            label.appendChild(radio);
-            label.appendChild(document.createTextNode(value));
-            choiceGroup.appendChild(label);
-          });
-          choiceGroup.value = selected || null;
+          var noChoice = el("p", "note", "This model has no effort levels.");
+          var fill = function () {
+            var values = item.name === "effort" ? effortChoices(item) : item.choices || [];
+            choiceGroup.textContent = "";
+            values.forEach(function (value) {
+              var label = el("label", "btn");
+              var radio = el("ui-radio", "");
+              radio.setAttribute("value", value);
+              radio.appendChild(el("ui-radio-indicator", ""));
+              label.appendChild(radio);
+              label.appendChild(document.createTextNode(shown(item, value)));
+              choiceGroup.appendChild(label);
+            });
+            noChoice.hidden = values.length > 0;
+            choiceGroup.value = values.indexOf(selectedValues[item.name]) < 0 ? null : selectedValues[item.name];
+          };
+          if (item.name === "effort") { drawEfforts = fill; }
+          fill();
+          options.appendChild(noChoice);
           choiceGroup.addEventListener("valuechange", function (event) {
             if (event.detail.reason === "imperative") { return; }
             if (pending) { event.preventDefault(); return; }
@@ -6739,8 +6773,11 @@
       if (latest) { draw(latest); }
       api("api/config?id=" + encodeURIComponent(id)).then(function (state) {
         refreshing = false;
+        // A sent change that no longer waits has ended; it can be sent again.
+        (state.controls || []).forEach(function (item) { if (!item.next) { delete submittedValues[item.name]; } });
         draw(state);
         scheduleModelRetry(state);
+        followNext(state);
       }).catch(function (e) {
         refreshing = false;
         clearModelRetry();

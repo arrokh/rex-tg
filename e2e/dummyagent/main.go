@@ -220,6 +220,7 @@ func (a *agent) readInput(out chan<- string) {
 	var pending []byte
 	var line []byte
 	inPaste := false
+	var menu *picker // Claude Code's open /model or /effort picker
 	buf := make([]byte, 4096)
 	for {
 		n, err := os.Stdin.Read(buf)
@@ -249,6 +250,18 @@ func (a *agent) readInput(out chan<- string) {
 				inPaste = true
 				continue
 			}
+			if menu != nil {
+				used := 1
+				if len(pending) >= 3 && pending[0] == 0x1b {
+					used = 3
+				}
+				if menu.press(string(pending[:used])) {
+					a.record(map[string]any{"ev": "set", "text": menu.set})
+					menu = nil
+				}
+				pending = pending[used:]
+				continue
+			}
 			if pending[0] == 0x1b {
 				if len(pending) < len(pasteStart) && bytes.HasPrefix([]byte(pasteStart), pending) {
 					break // possible partial marker
@@ -269,6 +282,10 @@ func (a *agent) readInput(out chan<- string) {
 				if strings.TrimSpace(text) == "" {
 					continue
 				}
+				if a.format == "claude" && (text == "/model" || text == "/effort") {
+					menu = newPicker(text)
+					continue
+				}
 				busy := a.pending.Add(1) > 1
 				a.record(map[string]any{"ev": "prompt", "busy": busy, "text": text})
 				out <- text
@@ -281,6 +298,71 @@ func (a *agent) readInput(out chan<- string) {
 			return
 		}
 	}
+}
+
+// picker is a small copy of Claude Code's /model and /effort pickers.
+type picker struct {
+	command string
+	values  []string
+	cur     int
+	set     string // the choice, for example "/model Sonnet 5.6"
+}
+
+func newPicker(command string) *picker {
+	p := &picker{command: command, values: []string{"Opus 5.6", "Sonnet 5.6"}}
+	if command == "/effort" {
+		p.values = []string{"low", "medium", "high"}
+	}
+	p.draw()
+	return p
+}
+
+func (p *picker) draw() {
+	fmt.Print("\x1b[2J\x1b[H❯ " + p.command + "\r\n\r\n▔▔▔▔▔▔▔▔▔▔▔▔\r\n")
+	if p.command == "/effort" {
+		marks, words := "", ""
+		for i, v := range p.values {
+			mark := strings.Repeat("─", len(v))
+			if i == p.cur {
+				mark = "▲" + mark[len("─"):]
+			}
+			marks, words = marks+mark+"─────", words+v+"     "
+		}
+		fmt.Print("  Effort\r\n\r\n  " + marks + "\r\n  " + words + "\r\n")
+	} else {
+		fmt.Print("  Select model\r\n\r\n")
+		for i, v := range p.values {
+			mark := " "
+			if i == p.cur {
+				mark = "❯"
+			}
+			fmt.Printf("  %s %d.  %s   For tasks\r\n", mark, i+1, v)
+		}
+	}
+	fmt.Print("\r\n  s to use this session only · enter to save · esc to cancel\r\n")
+}
+
+// press takes one key and reports whether the picker is closed.
+func (p *picker) press(key string) bool {
+	switch key {
+	case "\x1b[A", "\x1bOA", "\x1b[D", "\x1bOD":
+		p.cur = max(p.cur-1, 0)
+	case "\x1b[B", "\x1bOB", "\x1b[C", "\x1bOC":
+		p.cur = min(p.cur+1, len(p.values)-1)
+	case "s":
+		p.set = p.command + " " + p.values[p.cur]
+		said := "Set model to " + p.values[p.cur] + " for this session only"
+		if p.command == "/effort" {
+			said = "Set effort level to " + p.values[p.cur] + " (this session only)"
+		}
+		fmt.Print("\x1b[2J\x1b[H❯ " + p.command + "\r\n  ⎿  " + said + "\r\n\r\n")
+		return true
+	case "\r":
+		p.set = p.command + " saved as the default"
+		return true
+	}
+	p.draw()
+	return false
 }
 
 // answer simulates a run: working, then the transcript lines, then done. A
