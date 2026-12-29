@@ -278,7 +278,7 @@ In a linked topic, open the **Config** tab inside **📁 Project**. Choose a mod
 
 - **Claude Code** (and CUX): the file, limited by `availableModels` and `modelPicker` in the managed, profile, and project settings. An allowlist entry can be a family (`sonnet`), the start of a model ID, or a full ID. With `availableModelsMatch: "exact"` in the managed settings, the start of an ID is not enough. Only Claude Code itself knows what your account has. When its picker does not have a model, rex-tg tells you and hides that model for one day.
 - **Codex**: the file, limited to the models in the session's own Codex home (its configured catalog, else `models_cache.json`).
-- **pi**: the models that the running session reports. A fixed file is not possible, because your own providers decide what pi can use. If the list is missing, run `rex-tg install --only pi` and restart the pi session.
+- **pi**: the models that the running session reports. These are the models of `pi --list-models`, limited by `enabledModels` in pi's settings (such as `"gpt-6*"` in `~/.pi/agent/settings.json`) or by `pi --models`. Without such a limit, all of them are offered. A fixed file is not possible, because your own providers decide what pi can use. If the list is missing, run `rex-tg install --only pi` and restart the pi session.
 
 The effort levels follow the model that you choose. If there is no model list yet, Config tries again for about seven seconds; after that, tap **Refresh model list**. `[agents.<name>.choices]` replaces the list. If the topic moves to another session, open Config again.
 

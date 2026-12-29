@@ -14,7 +14,8 @@ import (
 //
 // There is no model list here on purpose. The user's own providers and
 // models.json decide what Pi can use, so rex-tg's Pi extension reports the
-// models that the running session can take, and Config offers exactly those.
+// models that the running session can take, and Config offers exactly those:
+// the list of "pi --list-models", limited by enabledModels in Pi's settings.
 // Pi lowers a level that a model does not have, and records the real one.
 var thinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 
