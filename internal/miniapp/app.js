@@ -476,6 +476,42 @@
     return { drawer: drawer, backdrop: backdrop, content: content, scroll: scroll };
   }
 
+  var touchOnly = !!window.matchMedia && window.matchMedia("(hover: none) and (pointer: coarse)").matches; // a phone or a tablet
+
+  // A tap outside an open menu or list closes it, and does nothing else. ui-sdk
+  // waits for a click, but iOS sends none for a tap on plain text or a gap.
+  var outsideTap = null;
+  function openPopups() {
+    return Array.prototype.filter.call(document.querySelectorAll("ui-popover, ui-select"), function (p) { return p.open; });
+  }
+  document.addEventListener("touchstart", function (e) {
+    outsideTap = null;
+    if (e.touches.length !== 1 || (e.target.closest && e.target.closest("ui-popover-content, ui-select-content"))) { return; }
+    var popups = openPopups().filter(function (p) { return !p.contains(e.target); });
+    if (popups.length) { outsideTap = { popups: popups, x: e.touches[0].clientX, y: e.touches[0].clientY }; }
+  }, { capture: true, passive: true });
+  document.addEventListener("touchend", function (e) {
+    var tap = outsideTap, t = e.changedTouches[0];
+    outsideTap = null;
+    if (!tap || Math.abs(t.clientX - tap.x) > 10 || Math.abs(t.clientY - tap.y) > 10) { return; } // a scroll
+    if (e.cancelable) { e.preventDefault(); }
+    tap.popups.forEach(function (p) { p.open = false; });
+  }, { capture: true, passive: false });
+  document.addEventListener("touchcancel", function () { outsideTap = null; }, true);
+  // With a mouse, ui-sdk closes the options menu, but the click also reaches the
+  // page. The window hears the press before ui-sdk closes the menu.
+  var outsidePress = false;
+  window.addEventListener("pointerdown", function (e) {
+    outsidePress = e.pointerType === "mouse" && optionsMenu.open && !optionsMenu.contains(e.target) && !(e.target.closest && e.target.closest("ui-popover-content"));
+  }, true);
+  window.addEventListener("click", function (e) {
+    if (!outsidePress) { return; }
+    outsidePress = false;
+    e.preventDefault();
+    e.stopPropagation();
+    optionsMenu.open = false;
+  }, true);
+
   function hasOpenSheet() {
     return !!document.querySelector(".scrim, .drawer-scrim[data-open]");
   }
@@ -5291,67 +5327,64 @@
           box.appendChild(pickMore);
         }
         var ta = el("textarea", "atxt");
-        var lab = uiField("Your note", ta, "alabel");
+        var lab = uiField("Your note", ta, "nfield");
+        ta.placeholder = "Write a note…";
         ta.rows = 4;
         ta.value = existing ? existing.note : "";
         controlElement(ta).setAttribute("autocapitalize", "sentences");
         box.appendChild(lab);
-        var quick = el("div", "npresets");
-        quick.setAttribute("role", "group");
-        quick.setAttribute("aria-label", "Quick annotation choices");
-        function fillComment(text) { ta.value = text; ok(); }
-        function saveQuick(text) {
+        // The buttons stay above the text, where the phone's keyboard cannot cover them.
+        var head = el("div", "nhead"), actions = el("div", "nacts"), content = box.parentNode;
+        content.classList.add("nsheet");
+        function iconButton(parent, path, label, cls, run) {
+          var b = button("", "nbtn " + cls, label);
+          b.innerHTML = iconStart + path + "</svg>";
+          b.title = label;
+          b.addEventListener("click", run);
+          parent.appendChild(b);
+          return b;
+        }
+        function save() {
+          var text = ta.value.trim();
+          if (!text) { return; }
           setNote(noteWith(text));
           hap("success");
           close();
         }
-        var yes = button("Yes", "btn preset-yes");
-        yes.addEventListener("click", function () { saveQuick("Yes"); });
-        var no = button("No", "btn preset-no");
-        no.addEventListener("click", function () { saveQuick("No"); });
-        quick.appendChild(yes);
-        quick.appendChild(no);
-        var reusable = existing;
-        if (!reusable) {
-          notes.forEach(function (n) {
-            if (n.id !== o.id && (!reusable || (n.ts || 0) > (reusable.ts || 0))) { reusable = n; }
+        iconButton(head, '<path d="M7 7l10 10M17 7 7 17"/>', "Cancel", "ncancel", function () { close(); });
+        head.appendChild(content.querySelector("ui-drawer-title"));
+        if (existing) {
+          iconButton(actions, '<path d="M4 6.5h16M9 6.5V5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5v1.5M18.2 6.5l-.8 12a2 2 0 0 1-2 1.9H8.6a2 2 0 0 1-2-1.9l-.8-12M10 11v5M14 11v5"/>', "Delete note", "ndelete", function () {
+            hap("light");
+            confirmAsk({ title: "Delete this note?", message: "The note is removed from the list.", ok: "Delete", danger: true }, function () { dropNote(o.id); close(); });
           });
         }
-        if (reusable) {
-          var useExisting = button("Existing comment", "btn preset-comment");
-          useExisting.setAttribute("aria-label", existing ? "Restore the existing comment" : "Reuse the latest existing comment");
-          useExisting.addEventListener("click", function () { fillComment(reusable.note); });
-          quick.appendChild(useExisting);
-        }
-        box.appendChild(quick);
-        var row = el("div", "srow");
-        var sv = button("Save", "btn primary big");
-        var del = button("Delete", "btn danger big");
-        var cancel = button("Cancel", "btn big");
-        row.appendChild(sv);
-        if (existing) { row.appendChild(del); }
-        row.appendChild(cancel);
-        box.appendChild(row);
+        var sv = iconButton(actions, '<path d="m6 12.5 4 4 8-9"/>', "Save note", "nsave", save);
+        head.appendChild(actions);
+        content.insertBefore(head, box);
         function ok() { sv.disabled = !ta.value.trim(); }
         ok();
         ta.addEventListener("input", ok);
-        sv.addEventListener("click", function () {
-          if (!ta.value.trim()) { return; }
-          setNote(noteWith(ta.value.trim()));
-          hap("success");
-          close();
+        // Enter saves. With a hardware keyboard, Shift+Enter starts a new line.
+        // A phone turns Shift on by itself after a sentence, so it does not count there.
+        var native = controlElement(ta), newLine = false;
+        native.setAttribute("enterkeyhint", "done");
+        native.addEventListener("keydown", function (e) {
+          newLine = e.key === "Enter" && e.shiftKey && !touchOnly;
+          if (e.key !== "Enter" || newLine || e.isComposing || e.keyCode === 229) { return; }
+          e.preventDefault();
+          if (!e.repeat) { save(); } // the Enter that opened the note can still be down
         });
-        del.addEventListener("click", function () { dropNote(o.id); hap("light"); close(); });
-        cancel.addEventListener("click", function () { close(); });
+        // Some Android keyboards do not name the key: they only add the line.
+        native.addEventListener("beforeinput", function (e) {
+          if (newLine || e.isComposing || (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph")) { return; }
+          e.preventDefault();
+          save();
+        });
         setShortcut(function (e) {
-          var key = e.key.toLowerCase();
-          if (key === "enter") {
-            if (!sv.disabled) { sv.click(); }
-            return true;
-          }
-          if (key === "y") { saveQuick("Yes"); return true; }
-          if (key === "n") { saveQuick("No"); return true; }
-          return false;
+          if (e.key !== "Enter") { return false; }
+          save();
+          return true;
         });
         setTimeout(function () { try { ta.focus(); } catch (e) { /* none */ } }, 30);
       }, function () {
@@ -5912,6 +5945,7 @@
     function holdToPick(body) {
       body.addEventListener("touchstart", function (ev) {
         endHold();
+        if (outsideTap) { return; } // it closes a menu
         var b = ev.touches.length === 1 && !(ev.target.closest && ev.target.closest("a,button")) && blockOf(ev.target, body);
         if (!b) { return; }
         var t = ev.touches[0];
@@ -6016,6 +6050,7 @@
         if (ev.key !== "Enter" && ev.key !== " ") { return; }
         if (!ev.target._bk) { return; }
         ev.preventDefault();
+        if (ev.repeat) { return; } // such as the Enter that saved a note
         if (picked && ev.key === "Enter" && !ev.shiftKey) { notePicked(); return; }
         if (picked) { pickTo(ev.target); return; }
         if (ev.shiftKey) { startPicking(ev.target); return; }
@@ -6095,7 +6130,6 @@
     // --- a note on a selection ---
     var sel = null, hideTimer = null;
     function hidePill() { pill.hidden = true; sel = null; }
-    var touchOnly = window.matchMedia && window.matchMedia("(hover: none) and (pointer: coarse)").matches; // a hold picks lines there
     if (!externalAnswerMode && !touchOnly) {
       document.addEventListener("selectionchange", function () {
         clearTimeout(hideTimer);
