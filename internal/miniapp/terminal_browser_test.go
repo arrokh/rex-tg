@@ -10,8 +10,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -277,5 +279,117 @@ func TestAnnotateHoldToSend(t *testing.T) {
 	b.wait(open)
 	if len(fc.did) != 1 {
 		t.Fatalf("a hold without notes sent %+v", fc.did)
+	}
+}
+
+// Notes on the files of the file browser: they stay over several files, they
+// name the file and the lines, and Return in Review sends them.
+func TestAnnotateFiles(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "guide.md"), "# Guide\n\nFirst paragraph.\n\n- one\n- two\n")
+	var code strings.Builder
+	code.WriteString("\npackage main\n\nfunc main() {\n}\n")
+	for i := range 60 {
+		fmt.Fprintf(&code, "// comment %d\n", i)
+	}
+	write(t, filepath.Join(root, "main.go"), code.String())
+	fc := &fakeControl{}
+	var conv atomic.Int64
+	conv.Store(5)
+	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) {
+		return Page{Kind: KindProject, Title: "📁 repo", Thread: 7, Conv: conv.Load(), Dir: root}, id == "p1"
+	}, nil).WithControl(fc, t.TempDir()).WithFiles(func() bool { return true }, nil).
+		WithLaunch(&fakeLauncher{}, func(k string) bool { return k == testKey }).
+		WithAnnotate(&fakeAnnotations{}).WithTailnetOnly(true).
+		WithLogins(&fakeLogins{allow: map[string]bool{"me@example.com": true}})
+	handler := s.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Tailscale-User-Login", "me@example.com")
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	b := newPhone(t)
+	shot := func(name string) {
+		if dir := os.Getenv("ANNOTATE_SHOTS"); dir != "" {
+			b.eval("new Promise(r => setTimeout(() => r(true), 500))")
+			b.ab("", "screenshot", filepath.Join(dir, name+".png"))
+		}
+	}
+	const sheet = `document.querySelector(".drawer-sheet[data-open]")`
+	const bar = `document.querySelector(".abar")`
+	const chip = `[...document.querySelectorAll(".chip")].find(c => c.textContent.startsWith("Review "))`
+	open := func(name string) {
+		b.wait(`[...document.querySelectorAll("ui-tree-item")].some(e => e.offsetParent && e.textContent.includes("` + name + `"))`)
+		b.eval(`(()=>{const e=[...document.querySelectorAll("ui-tree-item")].find(e=>e.textContent.includes("` + name + `"));(e.querySelector("ui-tree-item-label")||e).click();return true})()`)
+		b.wait(`!!document.querySelector(".ans [data-bk]") && !` + bar + `.hidden`)
+	}
+	note := func(block, text string) {
+		b.eval(`(()=>{[...document.querySelectorAll(".ans [data-bk]")].find(e=>e.textContent.trim()==="` + block + `").click();return true})()`)
+		b.wait("!!" + sheet)
+		b.eval(`(()=>{const t=document.getElementById("note-text");t.value="` + text + `";t.dispatchEvent(new Event("input",{bubbles:true}));t.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));return true})()`)
+		b.wait("!" + sheet)
+	}
+	back := func() {
+		b.eval(`[...document.querySelectorAll(".chip")].find(c => c.textContent === "‹ Files").click(); true`)
+		b.wait(bar + ".hidden && !document.body.classList.contains('annot')")
+	}
+
+	b.ab("", "open", server.URL+"/app?p=p1&k="+testKey)
+	b.wait(`!!document.querySelector("ui-tree-item")`)
+	b.check("no bar and no Review in the tree without notes", bar+".hidden && "+chip+".hidden")
+	open("guide.md")
+	note("First paragraph.", "Say more")
+	b.wait(`document.querySelectorAll(".ans .nbadge").length === 1`)
+	shot("markdown")
+
+	b.eval(`document.querySelector(".ahelp").click(); true`)
+	b.wait("!!" + sheet + ` && document.querySelectorAll(".ahelp-list dt").length > 3`)
+	shot("help")
+	b.eval(`document.querySelector('.drawer-sheet[data-open] .nhead button[aria-label="Close"]').click(); true`)
+	b.wait("!" + sheet)
+
+	back()
+	b.check("the tree offers Review", "!"+chip+`.hidden && `+chip+`.textContent === "Review 1 note"`)
+	shot("tree")
+	open("main.go")
+	b.check("the note of another file marks nothing here", `document.querySelectorAll(".ans .nbadge").length === 0`)
+	note("package main", "Rename it")
+	b.eval(`(()=>{const ls=[...document.querySelectorAll(".ans [data-bk]")];const at=t=>ls.find(e=>e.textContent===t);const click=(e,o)=>e.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true,...o}));click(at("func main() {"),{shiftKey:true});click(at("// comment 0"));return true})()`)
+	b.wait(`!document.querySelector(".pickpop").hidden`)
+	shot("code")
+	b.eval(`[...document.querySelectorAll(".pickpop button")].find(e => e.textContent === "No").click(); true`)
+	b.wait(`document.querySelector(".acount").textContent === "3 notes"`)
+	back()
+	// The file changes: one note moves down two lines, the other loses its text.
+	write(t, filepath.Join(root, "main.go"), strings.Replace(strings.Replace(code.String(), "\n", "\n\n\n", 1), "// comment 0", "// changed", 1))
+	open("main.go")
+	b.check("only the note whose text is there marks its line", `document.querySelectorAll(".ans .nbadge").length === 1`)
+	back()
+	b.eval(chip + ".click(); true")
+	b.wait("!!" + sheet + ` && document.querySelectorAll(".rnote").length === 3`)
+	shot("review")
+	b.eval(`(()=>{const t=document.querySelector(".drawer-sheet[data-open] textarea");t.value="Please check";t.dispatchEvent(new Event("input",{bubbles:true}));t.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));return true})()`)
+	b.wait("!" + sheet)
+	want := "Please check\n\nNotes on the file guide.md:\n\n> First paragraph.\n\nSay more\n\n" +
+		"Notes on the file main.go:\n\nLine 4:\n\n> package main\n\nRename it\n\n> func main() {\n> }\n> // comment 0\n\nNo"
+	if len(fc.did) != 1 || fc.did[0].Op != OpNotes || fc.did[0].Text != want {
+		t.Fatalf("sent %+v, want %q", fc.did, want)
+	}
+	b.check("the sent notes are gone", chip+`.hidden`)
+
+	// The page is open for session 5, and an earlier send had no answer. The page
+	// is opened again for session 6 elsewhere: this one is refused, and still
+	// knows that the earlier send may have arrived.
+	b.eval(`localStorage.setItem("rex-tg.annotate.p1", JSON.stringify({notes:[],msg:"again",pend:{act:"0123456789abcdef0123456789abcdef",text:"again",at:Date.now()}})); true`)
+	b.ab("", "reload")
+	open("guide.md")
+	conv.Store(6)
+	b.eval(bar + `.querySelector(".btn.primary").click(); true`)
+	b.wait("!!" + sheet)
+	b.eval(`document.querySelector('.drawer-sheet[data-open] button[aria-label="Send to agent"]').click(); true`)
+	b.wait(`document.body.textContent.includes("open for another session")`)
+	b.check("the earlier send is still known", `JSON.parse(localStorage.getItem("rex-tg.annotate.p1")).pend.act === "0123456789abcdef0123456789abcdef"`)
+	if len(fc.did) != 1 {
+		t.Fatalf("a refused send ran: %+v", fc.did)
 	}
 }

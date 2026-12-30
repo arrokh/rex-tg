@@ -587,7 +587,7 @@ func (c *controlPanel) page(a miniapp.ControlAction) (miniapp.ControlResult, <-c
 		var id string
 		var err error
 		if a.Kind == miniapp.PageFiles {
-			id, err = d.filesPage(ctx, th, cwd)
+			id, err = d.filesPage(ctx, th, conv.ID, cwd)
 		} else {
 			var top string
 			var ok bool

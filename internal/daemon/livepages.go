@@ -57,8 +57,8 @@ func (d *daemon) livePageOf(np miniapp.Page, key string) (string, error) {
 	if id, ok, _ := d.st.Get(d.ctx, name); ok && id != "" {
 		if p, ok := loadPage(d.st, id); ok && p.Kind == kind {
 			p.Title = title // the topic may have a new name
-			if kind == miniapp.KindProject {
-				p.Conv = np.Conv // Project's Config tab must follow the session that opened it.
+			if kind == miniapp.KindProject || kind == miniapp.KindFiles {
+				p.Conv = np.Conv // The Config tab and notes on files follow the session that opened the page.
 			}
 			if v, err := json.Marshal(p); err == nil {
 				_ = d.st.Set(d.ctx, pageKey(id), string(v))
@@ -257,10 +257,10 @@ func (d *daemon) repoTop(ctx context.Context, cwd string) (string, bool) {
 // filesPage returns the id of the files page of the agent's folder: the
 // repository's top folder when it works in a git repository, else its
 // working folder (worker).
-func (d *daemon) filesPage(ctx context.Context, th store.Thread, cwd string) (string, error) {
+func (d *daemon) filesPage(ctx context.Context, th store.Thread, conv int64, cwd string) (string, error) {
 	root, _ := d.repoTop(ctx, cwd)
 	root = filepath.Clean(root)
-	return d.livePage(miniapp.KindFiles, th.ID, root, "📂 "+filepath.Base(root), root)
+	return d.livePageOf(miniapp.Page{Kind: miniapp.KindFiles, Thread: th.ID, Conv: conv, Title: "📂 " + filepath.Base(root), Dir: root}, root)
 }
 
 // changesPage returns the id of the changes page of a repository's top folder.
@@ -295,7 +295,7 @@ func (d *daemon) filesCommand(th store.Thread, upd int64) {
 	d.spawn(func() {
 		root, _ := d.repoTop(d.ctx, cwd)
 		root = filepath.Clean(root)
-		id, err := d.filesPage(d.ctx, th, cwd)
+		id, err := d.filesPage(d.ctx, th, conv.ID, cwd)
 		if err != nil {
 			d.log.Warn("mini app: files page", "err", err)
 			d.replyTopic(th, tag, "Could not open the file browser.")

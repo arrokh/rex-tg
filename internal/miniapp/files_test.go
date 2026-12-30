@@ -200,6 +200,29 @@ func TestBrowseDoesNotEmbedPDFContent(t *testing.T) {
 	}
 }
 
+// A note names a line only when the shown lines are the file's own.
+func TestTextFilesKeepTheirLineNumbers(t *testing.T) {
+	root := t.TempDir()
+	redact := func(s string) string { return strings.ReplaceAll(s, "one\ntwo", "[redacted]") }
+	for _, f := range []struct {
+		name, text, html string
+		lines            bool
+	}{
+		{"a.txt", "a\nb\n", `<pre class="code">a`, true},
+		{"blank.txt", "\nb\n", "<pre class=\"code\">\n\nb", true}, // HTML drops the first line break
+		{"dos.txt", "a\r\nb\r\n", `<pre class="code">a`, true},
+		{"mac.txt", "a\rb\nc", `<pre class="code">a`, false},
+		{"secret.txt", "one\ntwo\nthree\n", `<pre class="code">[redacted]`, false},
+		{"a.md", "a\n", "<p>a</p>", false},
+	} {
+		write(t, filepath.Join(root, f.name), f.text)
+		v, err := Browse(context.Background(), root, f.name, redact)
+		if err != nil || v.Lines != f.lines || !strings.Contains(v.HTML, f.html) {
+			t.Errorf("%s = %+v, %v", f.name, v, err)
+		}
+	}
+}
+
 func TestBrowseShowsFiles(t *testing.T) {
 	root, _ := newRepo(t)
 	redact := func(s string) string { return strings.ReplaceAll(s, "token", "[redacted]") }
