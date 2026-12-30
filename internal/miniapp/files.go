@@ -44,12 +44,15 @@ type Entry struct {
 
 // View is a folder's listing or a file's content.
 type View struct {
-	Path         string  `json:"path"` // relative to the root, with "/"; "" is the root
-	Dir          bool    `json:"dir"`
-	Entries      []Entry `json:"entries,omitempty"`
-	HTML         string  `json:"html,omitempty"` // a file's content, rendered and escaped
-	Note         string  `json:"note,omitempty"` // such as "Binary file, 2.1 MB."
-	externalHTML string  // redacted HTML source, only for the owner-authenticated external preview
+	Path    string  `json:"path"` // relative to the root, with "/"; "" is the root
+	Dir     bool    `json:"dir"`
+	Entries []Entry `json:"entries,omitempty"`
+	HTML    string  `json:"html,omitempty"` // a file's content, rendered and escaped
+	Note    string  `json:"note,omitempty"` // such as "Binary file, 2.1 MB."
+	// Lines tells that the shown lines have the numbers of the file's own lines,
+	// so a note can name them. Redaction can join lines; then it is false.
+	Lines        bool   `json:"lines,omitempty"`
+	externalHTML string // redacted HTML source, only for the owner-authenticated external preview
 }
 
 // ErrNoFile is a path that is not there, hidden, or outside the root.
@@ -442,6 +445,7 @@ func showFile(real, rel string, redact func(string) string, cache *viewCache) (V
 		}
 		v.Note = fmt.Sprintf("The first %s of %s.", Size(int64(len(text))), Size(size))
 	}
+	lines := strings.Count(text, "\n")
 	if redact != nil {
 		text = redact(text)
 	}
@@ -454,7 +458,13 @@ func showFile(real, rel string, redact func(string) string, cache *viewCache) (V
 		v.HTML = `<iframe class="html-viewer" sandbox="" title="` + html.EscapeString(filepath.Base(rel)) + `" srcdoc="` + html.EscapeString(doc) + `"></iframe>`
 		v.externalHTML = text
 	default:
-		v.HTML = `<pre class="code">` + html.EscapeString(text) + `</pre>`
+		// HTML drops a line break right after <pre>, and reads a lone \r as one.
+		first := ""
+		if strings.HasPrefix(text, "\n") || strings.HasPrefix(text, "\r") {
+			first = "\n"
+		}
+		v.HTML = `<pre class="code">` + first + html.EscapeString(text) + `</pre>`
+		v.Lines = strings.Count(text, "\n") == lines && strings.Count(text, "\r") == strings.Count(text, "\r\n")
 	}
 	if keep {
 		// Not when the file changed while it was read.

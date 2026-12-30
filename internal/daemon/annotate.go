@@ -257,7 +257,7 @@ func (d *daemon) Launch(ctx context.Context, view string, thread int64) miniapp.
 	defer cancel()
 	var id string
 	if view == miniapp.ViewFiles {
-		id, err = d.filesPage(gctx, th, conv.CWD)
+		id, err = d.filesPage(gctx, th, conv.ID, conv.CWD)
 	} else if view == miniapp.ViewProject {
 		root := conv.CWD
 		if top, ok := d.repoTop(gctx, root); ok {

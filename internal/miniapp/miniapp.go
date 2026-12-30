@@ -50,7 +50,7 @@ type Page struct {
 	Text        string `json:"text"`                   // Markdown (an answer) or a unified diff
 	Thread      int64  `json:"thread,omitempty"`       // the topic of a topic-bound page
 	Dir         string `json:"dir,omitempty"`          // the folder of a files, changes, project, answer, or Annotate page
-	// Conv is the agent session (conversation) bound to a Config, Project,
+	// Conv is the agent session (conversation) bound to a Config, Files, Project,
 	// Annotate, Templates, or answer page. Reads and actions stay on that session.
 	Conv int64     `json:"conv,omitempty"`
 	At   time.Time `json:"at"`
@@ -596,7 +596,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	out["can_open_external_answer"] = p.Kind == KindAnswer && s.externalAnswerAvailable(tailnetLogin(r))
 	out["can_open_external_annotate"] = p.Kind == KindAnnotate && s.externalAnnotateAvailable(tailnetLogin(r))
 
-	if s.annot != nil && s.control != nil && (p.Kind == KindAnnotate || p.Kind == KindAnswer) && p.Thread > 0 && p.Conv > 0 {
+	if s.annot != nil && s.control != nil && takesNotes(p) {
 		out["can_send_notes"] = s.canSendBoundMessage(r)
 	}
 	if p.Kind == KindTemplates {

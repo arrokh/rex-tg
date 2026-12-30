@@ -261,7 +261,17 @@ func (s *Server) annotateBookmark(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(result)
 }
 
-// annotateSend sends the notes of an Annotate or answer page to its topic's
+// takesNotes tells whether the notes of a page can go to an agent: the page
+// shows answers or files, and it knows its topic and session.
+func takesNotes(p Page) bool {
+	switch p.Kind {
+	case KindAnnotate, KindAnswer, KindFiles, KindProject:
+		return p.Thread > 0 && p.Conv > 0
+	}
+	return false
+}
+
+// annotateSend sends the notes of a page that takesNotes to its topic's
 // agent, with an action id so retries do not send twice. A signed page needs
 // fresh Telegram init data. A keyboard page needs the current key and the
 // owner's verified Tailscale login (keyCanSendBoundMessage).
@@ -279,7 +289,7 @@ func (s *Server) annotateSend(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if (p.Kind != KindAnnotate && p.Kind != KindAnswer) || p.Thread <= 0 || p.Conv <= 0 {
+	if !takesNotes(p) {
 		http.Error(w, `{"error":"This page is from an older version of rex-tg and cannot send notes. Use Copy."}`, http.StatusBadRequest)
 		return
 	}
@@ -300,11 +310,16 @@ func (s *Server) annotateSend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Act  string `json:"act"`
 		Text string `json:"text"`
+		Conv int64  `json:"conv"` // the session that the open page shows; 0 from an older page
 	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4*maxDraftBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
 		http.Error(w, `{"error":"These notes are not valid."}`, http.StatusBadRequest)
+		return
+	}
+	if body.Conv != 0 && body.Conv != p.Conv { // a files page was opened again for a newer session
+		http.Error(w, `{"error":"This page is now open for another session, so the notes were not sent. Open it again, or use Copy."}`, http.StatusConflict)
 		return
 	}
 	a := ControlAction{Op: OpNotes, Act: body.Act, Thread: p.Thread, Conv: p.Conv, Text: body.Text}
