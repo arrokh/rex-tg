@@ -782,7 +782,9 @@ func TestProgressLifecycle(t *testing.T) {
 		t.Fatalf("text = %q", got)
 	}
 
-	// Repost: new message first, then the old one is deleted.
+	// Repost: new message first, then the old one is deleted. An edit that
+	// still waits is not needed any more.
+	e.s.Progress(th.ID, sender.ProgressOp{Kind: sender.Edit, HTML: "waiting"})
 	e.s.Progress(th.ID, sender.ProgressOp{Kind: sender.Repost, HTML: "five"})
 	e.start()
 	waitFor(t, "repost", func() bool { return len(e.srv.Calls("deleteMessage")) == 1 })

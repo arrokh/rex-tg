@@ -72,17 +72,20 @@ func TestPaneSizeAfterTheTerminal(t *testing.T) {
 	term.shown.Store(false)
 	rx.size.Owned = false
 	d.giveSizeBack(pane)
-	check("a hidden page", "[111x72]", true)
+	check("a hidden page", "[111x72]", false)
 
 	// While the page is hidden, a window on the Mac changes the size and closes.
-	d.paneLeft.Store(pane.Block, d.now().Add(-time.Minute))
-	rx.size = rex.PaneSize{Cols: 100, Rows: 50, Owned: true}
+	rx.size = rex.PaneSize{Cols: 100, Rows: 50}
 	if err := term.Resize(47, 31); err != nil {
 		t.Fatal(err)
 	}
 	if own, _ := d.paneOwnSize(pane.Block); own.Cols != 100 || !term.shown.Load() {
 		t.Fatalf("a page that comes back: own size %+v", own)
 	}
+	if _, err := d.makeTall(d.ctx, pane, 130); !errors.Is(err, errPaneInUse) {
+		t.Fatalf("a pane that a page shows was made tall: %v", err)
+	}
+	d.paneLeft.Store(pane.Block, d.now().Add(-time.Minute))
 	rx.size = rex.PaneSize{Cols: 111, Rows: 72, Owned: true}
 	term.shown.Store(false)
 	d.keepPaneSize(d.ctx, pane)
@@ -130,6 +133,38 @@ func TestPaneSizeAfterTheTerminal(t *testing.T) {
 	check("a closed pane", "[]", false)
 	if rx.session != "S2" {
 		t.Errorf("asked session %q, want the one that the pane is in", rx.session)
+	}
+}
+
+// A pane that is tall for a note has its own size in the store meanwhile, and a
+// failed restore is tried again.
+func TestTallPaneGetsItsSizeBack(t *testing.T) {
+	f := newRenameFixture(t, false, false)
+	d, pane := f.d, f.pane
+	d.timing.SizeSettle = time.Millisecond
+	rx := &sizeRex{renameRex: f.rx, size: rex.PaneSize{Cols: 111, Rows: 40}}
+	d.rx = rx
+	d.tallPane = func(_ context.Context, _, _ string, rows int) (func(), error) {
+		rx.size.Rows = rows
+		return func() {}, nil // the restore fails
+	}
+	set := make(chan int, 1)
+	d.setPaneSize = func(_ context.Context, _, _ string, _, rows int) error { set <- rows; return nil }
+	back, err := d.makeTall(d.ctx, pane, 130)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own, ok := d.paneOwnSize(pane.Block); !ok || own.Rows != 40 {
+		t.Fatalf("saved size %+v, %v", own, ok)
+	}
+	back()
+	select {
+	case rows := <-set:
+		if rows != 40 {
+			t.Errorf("rows = %d, want 40", rows)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the size was not given back")
 	}
 }
 

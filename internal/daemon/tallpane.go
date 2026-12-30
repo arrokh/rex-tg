@@ -26,16 +26,20 @@ func (d *daemon) makeTall(ctx context.Context, pane store.Pane, rows int) (back 
 		unlock()
 		return nil, errPaneInUse
 	}
-	restore, err := d.tallPane(ctx, pane.Session, pane.Block, rows)
-	if err != nil {
-		unlock()
-		return nil, err
-	}
-	return func() {
-		restore()
+	// giveSizeBack checks the size afterwards. The saved size also repairs the
+	// pane when the daemon dies before that.
+	d.keepPaneSize(ctx, pane)
+	end := func() {
 		d.paneLeft.Store(pane.Block, d.now())
 		unlock()
-	}, nil
+		go d.giveSizeBack(pane)
+	}
+	restore, err := d.tallPane(ctx, pane.Session, pane.Block, rows)
+	if err != nil {
+		end()
+		return nil, err
+	}
+	return func() { restore(); end() }, nil
 }
 
 // lockPaneSize keeps apart what changes the size of a pane: a Terminal page that
@@ -122,8 +126,8 @@ func (d *daemon) justLeft(block string) bool {
 }
 
 // keepPaneSize saves the size of a pane before a page takes it. A size that is
-// there already stays while another page has the pane, or when it was never
-// given back; but a window on the Mac that shows the pane knows better. Right
+// there already stays while a page shows the pane, or when it was never given
+// back; but a window on the Mac that shows the pane knows better. Right
 // after a page let go, the owner can still be that page's old connection. The
 // caller holds lockPaneSize.
 func (d *daemon) keepPaneSize(ctx context.Context, pane store.Pane) {
@@ -167,7 +171,7 @@ func (d *daemon) restorePaneSizes() {
 // it (a worker). A window on the Mac that shows the pane sets its own size. When
 // none does, Rex would leave the pane as small as the phone.
 func (d *daemon) giveSizeBack(pane store.Pane) {
-	for sleepCtx(d.ctx, d.timing.SizeSettle) { // else the next start does it
+	for wait := d.timing.SizeSettle; sleepCtx(d.ctx, wait); wait *= 2 { // else the next start does it
 		if d.tryGiveSizeBack(pane) {
 			return
 		}
@@ -178,7 +182,7 @@ func (d *daemon) giveSizeBack(pane store.Pane) {
 func (d *daemon) tryGiveSizeBack(pane store.Pane) (done bool) {
 	block, session := pane.Block, pane.Session
 	defer d.lockPaneSize(block)()
-	open, shown := d.paneOnPage(block)
+	_, shown := d.paneOnPage(block)
 	own, ok := d.paneOwnSize(block)
 	if !ok || shown {
 		return true // nothing to give back, or a page shows the pane
@@ -199,10 +203,9 @@ func (d *daemon) tryGiveSizeBack(pane store.Pane) (done bool) {
 		d.log.Warn("terminal: give the pane its size back", "err", err)
 		return true // the size is kept for the next page or the next start
 	}
-	if !open {
-		if err := d.st.Delete(d.ctx, paneOwnPrefix+block); err != nil && d.ctx.Err() == nil {
-			d.log.Warn("terminal: forget the pane's size", "err", err)
-		}
+	// A hidden page that comes back saves the size again.
+	if err := d.st.Delete(d.ctx, paneOwnPrefix+block); err != nil && d.ctx.Err() == nil {
+		d.log.Warn("terminal: forget the pane's size", "err", err)
 	}
 	return true
 }

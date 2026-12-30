@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -71,12 +72,16 @@ func steerable(in store.Inbound) bool {
 	return !agentCommand(in)
 }
 
+// uploadPath is the whole first line of a file without a caption: the path in
+// the upload folder (uploads/<topic>/<message>-<name>).
+var uploadPath = regexp.MustCompile(`^/[^\s/]+/(?:.*/)?uploads/\d+/\d+-[^/]+$`)
+
 // agentCommand tells whether the agent takes the row as a command (/compact)
 // or a shell command (!ls). A file without a caption is only its path, which
 // starts with a slash too, but it is no command.
 func agentCommand(in store.Inbound) bool {
 	b := strings.TrimSpace(in.Body)
-	if first, _, _ := strings.Cut(b, "\n"); in.Kind == "file" && strings.Contains(first, "/uploads/") {
+	if first, _, _ := strings.Cut(b, "\n"); in.Kind == "file" && uploadPath.MatchString(first) {
 		return false
 	}
 	return strings.HasPrefix(b, "/") || strings.HasPrefix(b, "!")

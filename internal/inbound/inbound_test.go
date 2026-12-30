@@ -442,3 +442,32 @@ func TestMatchEcho(t *testing.T) {
 		})
 	}
 }
+
+// A photo without a caption that joined a running turn reaches the transcript
+// when the tool ends. Its path names one message, so a late echo still matches,
+// and only that photo.
+func TestMatchEchoOfAnImagePathAfterALongTool(t *testing.T) {
+	at := time.Date(2026, 12, 30, 4, 35, 0, 0, time.UTC)
+	const a, b = "/state/uploads/86/11566-photo.jpg", "/state/uploads/86/11568-photo.jpg"
+	items := []inbound.Delivered{
+		{UpdateID: 1, Body: a, BodyHash: inbound.Hash(a), DeliveredAt: at},
+		{UpdateID: 2, Body: b, BodyHash: inbound.Hash(b), DeliveredAt: at.Add(time.Second)},
+	}
+	for _, tc := range []struct {
+		prompt string
+		after  time.Duration
+		want   int64 // 0: none
+	}{
+		{b, 2 * time.Minute, 2},
+		{a, 2 * time.Minute, 1},
+		{b, 5 * time.Second, 2}, // not the older photo
+		{"/state/uploads/86/9-photo.jpg", 2 * time.Minute, 0},
+		{"[Image #1]", 2 * time.Minute, 0}, // the agent dropped the path
+		{b, 11 * time.Minute, 0},
+	} {
+		got, ok := inbound.MatchEcho(tc.prompt, at.Add(tc.after), items)
+		if got != tc.want || ok != (tc.want != 0) {
+			t.Errorf("%s after %v: %d, %v; want %d", tc.prompt, tc.after, got, ok, tc.want)
+		}
+	}
+}

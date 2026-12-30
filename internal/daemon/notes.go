@@ -338,6 +338,8 @@ func (d *daemon) checkNote(th store.Thread, conv store.Conversation, pane store.
 	if ok && n.Cut > 0 && (!same || !r.Closed || r.Answer == "") {
 		if same && r.Note.covers(n) {
 			n = r.Note
+		} else if !d.ownerTopic(d.ctx, th) {
+			// A topic of an earlier owner: do not touch the pane for it.
 		} else if whole, ok := d.wholeNote(th.ID, pane, n); ok {
 			n = whole
 		}

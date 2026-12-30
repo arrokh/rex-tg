@@ -46,9 +46,12 @@ func (s *Sender) Progress(threadID int64, op ProgressOp) {
 			q = q[:len(q)-1]
 		}
 	case Repost:
-		if last != nil {
+		if last != nil && last.kind != Edit {
 			s.mu.Unlock()
-			return // the message is about to change or to move anyway
+			return // the message is about to move or to end anyway
+		}
+		if last != nil {
+			q = q[:len(q)-1] // the new message has the newest text
 		}
 	case Show:
 	default:

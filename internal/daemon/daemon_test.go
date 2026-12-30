@@ -970,6 +970,22 @@ func TestPhotoWithoutCaptionJoinsTheRunningTurn(t *testing.T) {
 	}
 	e.say(thread, "look at the picture")
 	e.waitFor("the message behind it", func() bool { return len(e.pastes()) == 2 })
+
+	// pi writes the prompt when its tool ends, two minutes later. It is still
+	// the photo from Telegram, so the answer goes there.
+	path, late := e.pastes()[0], time.Now().Add(2*time.Minute).UTC().Format("2006-01-02T15:04:05.000Z")
+	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"user","content":[{"type":"text","text":%s}]}}`, p.nextID(), late, jstr(path)))
+	e.waitFor("the photo's reaction", func() bool {
+		for _, c := range e.tg.Calls("setMessageReaction") {
+			if id, _ := c.Params["message_id"].(float64); int64(id) == 9001 {
+				return true
+			}
+		}
+		return false
+	})
+	if e.hasText(thread, "In use on the Mac") {
+		t.Error("the photo counts as typed on the Mac")
+	}
 }
 
 func TestVoiceNoteOffersHexSetupAndCanDecline(t *testing.T) {

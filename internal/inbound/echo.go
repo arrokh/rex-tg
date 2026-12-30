@@ -95,9 +95,9 @@ func prefix(s string) string {
 // in the 10 minutes before at (oldest first). Otherwise it takes the first
 // item delivered in the 30 seconds before at whose body starts with the same
 // 40 characters as the prompt. Both compare the texts without image paths and
-// image markers (see Hash). A prompt that is only an image matches only
-// within those 30 seconds, because all such prompts look the same. An item
-// delivered up to deliverySkew after at counts as delivered before it. It
+// image markers (see Hash). A prompt that is only an image matches the message
+// with the same image path, or, when the agent dropped the path, one of those 30
+// seconds, because all such prompts look the same. An item delivered up to deliverySkew after at counts as delivered before it. It
 // returns the update ID.
 func MatchEcho(prompt string, at time.Time, delivered []Delivered) (int64, bool) {
 	items := make([]Delivered, len(delivered))
@@ -110,8 +110,17 @@ func MatchEcho(prompt string, at time.Time, delivered []Delivered) (int64, bool)
 	h := Hash(prompt)
 	window := hashWindow
 	if echoText(prompt) == "" {
-		// Only an image: every such prompt looks the same, so a match must be
-		// as close in time as the prefix check (a photo typed a moment ago).
+		// Only an image. Its path names one message, also when the prompt comes
+		// long after the delivery: an agent takes it in when its tool ends.
+		if path := imagePath.FindString(prompt); path != "" {
+			for _, d := range items {
+				if within(d, hashWindow) && imagePath.FindString(d.Body) == path && d.BodyHash == h {
+					return d.UpdateID, true
+				}
+			}
+		}
+		// Else every such prompt looks the same, so a match must be as close in
+		// time as the prefix check (a photo typed a moment ago).
 		window = prefixWindow
 	}
 	for _, d := range items {
