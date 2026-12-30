@@ -5480,7 +5480,7 @@
 
     function syncBar() {
       var n = notes.length;
-      count.textContent = n + (n === 1 ? " note" : " notes");
+      count.textContent = busy ? "Sending…" : n + (n === 1 ? " note" : " notes");
       review.disabled = false;
       if (countWatch) { countWatch(n); }
     }
@@ -5682,16 +5682,99 @@
       }, function () { focusInitialBlock(true); });
     }
 
-    // --- the review sheet ---
-    var reviewClose = null;
+    // --- sending the notes, from the review sheet or without it ---
+    var busy = false, reviewUI = null; // the open review sheet: { sync, close }
+    function syncSend() {
+      syncBar();
+      if (reviewUI) { reviewUI.sync(); }
+    }
+    // sendDirect sends through the server (signed init data or a key
+    // authenticated by the owner's Tailscale login). A retry keeps its act.
+    function sendDirect(text) {
+      var live = pend && Date.now() - pend.at < pendTTL ? pend : null;
+      if (pend && (!live || live.text !== text)) {
+        confirmAsk({
+          title: live ? "Send these notes too?" : "Check before sending again",
+          message: live ? "The earlier send may still reach the agent. Send these notes too?" : "The earlier send may still reach the agent. Check the topic first, then confirm if you still want to send again.",
+          ok: live ? "Send" : "Send again"
+        }, function () {
+          pend = null;
+          run(text);
+        });
+        return;
+      }
+      run(text);
+    }
+    function run(text) {
+      var live = pend && Date.now() - pend.at < pendTTL && pend.text === text ? pend : null;
+      var mine = live ? live.act : act(), tries = 0;
+      pend = { act: mine, text: text, at: live ? live.at : Date.now() };
+      // what this send holds: notes added or changed later stay when it succeeds
+      var sent = notes.slice();
+      var sentMsg = msg;
+      persist();
+      busy = true;
+      syncSend();
+      function finish(r) {
+        busy = false;
+        if (r.pending) {
+          toast(r);
+        } else {
+          pend = null;
+          if (r.ok) {
+            notes = notes.filter(function (n) { return sent.indexOf(n) < 0; });
+            if (msg === sentMsg) { msg = ""; }
+            persist();
+            refreshBadges();
+            toast(r);
+            if (reviewUI) { reviewUI.close(); }
+            if (notes.length || msg || hasOpenSheet()) { return; } // the user goes on here
+            if (tg && tg.close) { setTimeout(function () { tg.close(); }, 60); }
+            return;
+          }
+          persist();
+        }
+        if (!r.pending) { toast(r); }
+        syncSend();
+      }
+      function attempt() {
+        api("api/annotate/send?id=" + encodeURIComponent(id), { act: mine, text: text, conv: pg.conv || undefined })
+          .then(function (r) {
+            if (r.pending && tries < 4) { tries++; setTimeout(attempt, 1500); return; }
+            finish(r);
+          })
+          .catch(function (e) {
+            var m = e.message || "The notes were not sent.";
+            if (!e.status || e.status >= 500) {
+              if (tries < 4) { tries++; setTimeout(attempt, 1500); return; }
+              finish({ ok: false, pending: true, message: m + " The notes may still arrive." });
+              return;
+            }
+            finish(tries > 0 || live // a refusal says nothing about the earlier attempt
+              ? { ok: false, pending: true, message: m + " The earlier attempt may still have queued the notes; retry the same ID or check the topic." }
+              : { ok: false, message: m });
+          });
+      }
+      attempt();
+    }
+    function sendNow(text) {
+      if (busy) { return; }
+      if (sendPath() !== "direct") {
+        toast({ ok: false, message: noSendText() });
+        return;
+      }
+      if (utf8Length(text) > 16000) {
+        toast({ ok: false, message: "These notes are too long to send (16000 bytes at most). Remove a note, or use Copy." });
+        return;
+      }
+      sendDirect(text);
+    }
 
-    // With sendAtOnce, the sheet opens and sends the notes itself. It shows what
-    // is sent, asks when an earlier send is unclear, and stays open on an error.
-    function reviewSheet(sendAtOnce) {
+    // --- the review sheet ---
+    function reviewSheet() {
       stopPicking();
-      if (sendAtOnce !== true) { hap("light"); }
+      hap("light");
       sheetUI("Review", function (box, close, setShortcut) {
-        reviewClose = close;
         var listBox = el("div", "rlistn");
         function draw() {
           listBox.textContent = "";
@@ -5710,6 +5793,7 @@
             main.appendChild(t);
             main.addEventListener("click", function () {
               close(true);
+              reviewUI = null;
               noteSheet({ id: n.id, item: n.item, at: n.at, ord: n.ord, quote: n.quote, ids: n.ids, parts: n.parts, where: n.where, end: n.end }, reviewSheet);
             });
             var x = button("✕", "fx", "Delete note " + (i + 1));
@@ -5748,7 +5832,7 @@
         var hint = el("p", "shint", "");
         hint.setAttribute("role", "status");
         box.parentNode.insertBefore(hint, box); // always in sight, below the icons that it explains
-        var busy = false;
+        reviewUI = { sync: sync, close: close };
 
         function submit() {
           var text = taken();
@@ -5768,88 +5852,6 @@
         }
         mta.addEventListener("input", function () { msg = mta.value; persist(); sync(); });
 
-        // sendDirect sends through the server (signed init data or a key
-        // authenticated by the owner's Tailscale login). A retry keeps its act.
-        function sendDirect(text) {
-          var live = pend && Date.now() - pend.at < pendTTL ? pend : null;
-          if (pend && (!live || live.text !== text)) {
-            confirmAsk({
-              title: live ? "Send these notes too?" : "Check before sending again",
-              message: live ? "The earlier send may still reach the agent. Send these notes too?" : "The earlier send may still reach the agent. Check the topic first, then confirm if you still want to send again.",
-              ok: live ? "Send" : "Send again"
-            }, function () {
-              pend = null;
-              run(text);
-            });
-            return;
-          }
-          run(text);
-        }
-        function run(text) {
-          var live = pend && Date.now() - pend.at < pendTTL && pend.text === text ? pend : null;
-          var mine = live ? live.act : act(), tries = 0;
-          pend = { act: mine, text: text, at: live ? live.at : Date.now() };
-          // what this send holds: later notes stay when it succeeds
-          var ids = sorted().map(function (n) { return n.id; });
-          var sentMsg = msg;
-          persist();
-          busy = true;
-          sync();
-          function finish(r) {
-            busy = false;
-            if (r.pending) {
-              toast(r);
-            } else {
-              pend = null;
-              if (r.ok) {
-                notes = notes.filter(function (n) { return ids.indexOf(n.id) < 0; });
-                if (msg === sentMsg) { msg = ""; }
-                persist();
-                refreshBadges();
-                toast(r);
-                close();
-                if (tg && tg.close) { setTimeout(function () { tg.close(); }, 60); }
-                return;
-              }
-              persist();
-            }
-            if (!r.pending) { toast(r); }
-            sync();
-          }
-          function attempt() {
-            api("api/annotate/send?id=" + encodeURIComponent(id), { act: mine, text: text, conv: pg.conv || undefined })
-              .then(function (r) {
-                if (r.pending && tries < 4) { tries++; setTimeout(attempt, 1500); return; }
-                finish(r);
-              })
-              .catch(function (e) {
-                var m = e.message || "The notes were not sent.";
-                if (!e.status || e.status >= 500) {
-                  if (tries < 4) { tries++; setTimeout(attempt, 1500); return; }
-                  finish({ ok: false, pending: true, message: m + " The notes may still arrive." });
-                  return;
-                }
-                finish(tries > 0 || live // a refusal says nothing about the earlier attempt
-                  ? { ok: false, pending: true, message: m + " The earlier attempt may still have queued the notes; retry the same ID or check the topic." }
-                  : { ok: false, message: m });
-              });
-          }
-          attempt();
-        }
-        function sendNow(text) {
-          if (busy) { return; }
-          if (sendPath() !== "direct") {
-            toast({ ok: false, message: noSendText() });
-            busy = false;
-            sync();
-            return;
-          }
-          if (utf8Length(text) > 16000) {
-            toast({ ok: false, message: "These notes are too long to send (16000 bytes at most). Remove a note, or use Copy." });
-            return;
-          }
-          sendDirect(text);
-        }
         draw();
         sync();
         setShortcut(function (e) {
@@ -5859,20 +5861,15 @@
           if (text && key === "enter") { sendNow(text); } else if (text) { copyText(text); }
           return true;
         });
-        if (sendAtOnce === true) {
-          var now = taken();
-          if (now) { sendNow(now); }
-          return;
-        }
         setTimeout(function () { try { mta.focus(); } catch (e) { /* none */ } }, 30);
-      }, function () { reviewClose = null; focusInitialBlock(true); });
+      }, function () { reviewUI = null; focusInitialBlock(true); });
     }
     var shortcutAPI = window.rexTgShortcuts;
     if (shortcutAPI) {
       reviewKeys.textContent = shortcutAPI.formatShortcut("mod+shift+enter");
       review.setAttribute("aria-keyshortcuts", shortcutAPI.ariaKeyshortcuts("mod+shift+enter"));
     } else { review.setAttribute("aria-keyshortcuts", "Meta+Shift+Enter Control+Shift+Enter"); }
-    // Press and hold sends at once. A shorter press opens the sheet.
+    // Press and hold sends at once, without the sheet. A shorter press opens it.
     var sendHold = null, sentByHold = false, sendHoldTime = 600;
     function endSendHold() {
       if (!sendHold) { return; }
@@ -5887,7 +5884,8 @@
         endSendHold();
         sentByHold = true;
         hap("medium");
-        reviewSheet(true);
+        stopPicking();
+        sendNow(compose());
       }, sendHoldTime) };
       review.classList.add("holding");
     });
@@ -5897,8 +5895,8 @@
     ["pointerup", "pointercancel", "pointerleave"].forEach(function (n) { review.addEventListener(n, endSendHold); });
     review.addEventListener("contextmenu", function (e) { e.preventDefault(); });
     review.addEventListener("click", function () { reviewSheet(); });
-    // The sheet opens under the finger. The click at the end of the hold must
-    // press nothing: not Review again, and nothing in the sheet.
+    // The click at the end of the hold must press nothing: not Review, and
+    // nothing in a question that opened under the finger.
     window.addEventListener("click", function (e) {
       if (!sentByHold) { return; }
       sentByHold = false;

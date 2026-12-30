@@ -217,12 +217,14 @@ func (b *phone) check(what, js string) {
 	}
 }
 
-// Press and hold on Review sends the notes at once; a short press opens the
-// sheet and sends nothing.
+// Press and hold on Review sends the notes at once and never opens the sheet; a
+// short press opens the sheet and sends nothing.
 func TestAnnotateHoldToSend(t *testing.T) {
 	fc := &fakeControl{}
+	var conv atomic.Int64
+	conv.Store(5)
 	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) {
-		return Page{Kind: KindAnnotate, Title: "api", Thread: 7, Conv: 5}, id == "an1"
+		return Page{Kind: KindAnnotate, Title: "api", Thread: 7, Conv: conv.Load()}, id == "an1"
 	}, nil).WithControl(fc, t.TempDir()).
 		WithLaunch(&fakeLauncher{}, func(k string) bool { return k == testKey }).
 		WithAnnotate(&fakeAnnotations{}).WithTailnetOnly(true).
@@ -265,9 +267,15 @@ func TestAnnotateHoldToSend(t *testing.T) {
 	b.eval(`document.querySelector('.drawer-sheet[data-open] .nhead button[aria-label="Close"]').click(); true`)
 	b.wait("!" + open)
 
+	b.eval(`window.__sheets = 0; new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => { if (n.localName === "ui-drawer") { window.__sheets++; } }))).observe(document.body, { childList: true }); true`)
+	conv.Store(6) // the server refuses this page now
+	b.eval("__press(900)")
+	b.wait(`[...document.querySelectorAll(".toast")].some(e => e.textContent.includes("open for another session"))`)
+	b.check("a refused hold keeps the note", `document.querySelector(".acount").textContent === "1 note"`)
+	conv.Store(5)
 	b.eval("__press(900)")
 	b.wait(`document.querySelector(".acount").textContent === "0 notes"`)
-	b.wait("!" + open)
+	b.check("a hold must not open the sheet", "window.__sheets === 0")
 	b.eval(review + ".click(); true") // the hold's own click is used up: the next one works
 	b.wait(open)
 	b.eval(`document.querySelector('.drawer-sheet[data-open] .nhead button[aria-label="Close"]').click(); true`)
