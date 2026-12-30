@@ -67,3 +67,66 @@ func TestCutHeadIsTheSameNote(t *testing.T) {
 		t.Errorf("low %+v, full %+v", low, full)
 	}
 }
+
+// The bold text and the inline code of the terminal show in the message, each
+// point has its own line, and nothing else about the note changes.
+func TestNoteStyles(t *testing.T) {
+	const b, code, grey, off = "\x1b[1m", "\x1b[38;2;177;185;249m", "\x1b[38;5;246m", "\x1b[0m"
+	vt := noteHead + "  " + grey + "Heads up · " + off + "Files <b> need " + code + "old.go" + off + ".\r\n\r\n" +
+		"  " + b + "What it" + off + "\r\n  " + b + "means" + off + "\r\n" +
+		"  - " + b + "One" + off + " is " + b + "long and" + off + "\r\n    " + b + "bold." + off + "\r\n" +
+		"  - Run " + code + "a & b" + off + " " + code + "c" + off + "\r\n\r\n  1: Understood   0: Dismiss\r\n" + noteFoot
+	n, ok := readNote(vt)
+	plain, _ := parseSideNote(vtSequence.ReplaceAllString(vt, ""))
+	if !ok || !n.sameText(plain) || n.text() != plain.text() {
+		t.Fatalf("styles changed the note: %+v, want %+v", n, plain)
+	}
+	want := "💡 <b>Heads up</b> · Files &lt;b&gt; need <code>old.go</code>.\n\n<b>What it means</b>\n" +
+		"• <b>One</b> is <b>long and bold.</b>\n• Run <code>a &amp; b</code> <code>c</code>"
+	if got := n.html(); got != want {
+		t.Errorf("html %q\nwant %q", got, want)
+	}
+	n.Marks = nil
+	if got := n.html(); !strings.Contains(got, "\n• One is long and bold.\n• Run a &amp; b c") {
+		t.Errorf("without styles %q", got)
+	}
+}
+
+func TestNoteHTMLLimits(t *testing.T) {
+	marks := []noteMark{{At: 2, End: 12}}
+	if got := noteHTML("a bold words\nmore", 0, 8, marks); got != "a <b>bold</b>…" {
+		t.Errorf("cut inside bold: %q", got)
+	}
+	if got := noteHTML("one\ntwo\nthree", 0, 9, nil); got != "one\ntwo…" {
+		t.Errorf("cut text: %q", got)
+	}
+	// A style inside a secret must not hide it from the redaction.
+	secret := "ghp_" + strings.Repeat("a1B2", 9)
+	got := noteHTML("the token "+secret+" is old", 0, 0, []noteMark{{At: 12, End: 20}})
+	if strings.Contains(got, "a1B2") || strings.Contains(got, "<b>") {
+		t.Errorf("secret: %q", got)
+	}
+}
+
+func TestColors(t *testing.T) {
+	for params, want := range map[string]bool{
+		"38;2;177;185;249": true, "38;5;153": true, "38:2::87:105:247": true, "94": true, "1;36": true,
+		"38;2;153;153;153": false, "38;5;231": false, "38;5;246": false, "37": false, "48;2;200;0;0": false, "36;39": false, "36;0": false, "38;5": false, ">4;2": false,
+	} {
+		var s sgrStyle
+		if s.read(params); s.color != want {
+			t.Errorf("%q: color %v", params, s.color)
+		}
+	}
+}
+
+// Joined messages are typed under the first one's number, so that one keeps
+// the note that any of them replies to.
+func TestJoinedReplyToANote(t *testing.T) {
+	d := newRenameFixture(t, false, false).d
+	d.setNoteReply(12, 500)
+	d.joinNoteReplies([]int64{11, 12, 13})
+	if got := d.noteReplyOf(-11); got != 500 {
+		t.Errorf("the joined message replies to %d, want 500", got)
+	}
+}

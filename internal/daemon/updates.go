@@ -199,6 +199,7 @@ func (d *daemon) topicMessage(u telegram.Update, m *telegram.Message) {
 		// The row holds the text with its quote, as typed when it goes
 		// alone; the joiner puts the quotes of joined parts after them all.
 		quoted := agentQuote(r.Text, d.replyQuote(m, th))
+		d.keepNoteReply(u.UpdateID, m, th)
 		if !d.recorded(u, m, "text", inbound.WithReply(r.Text, quoted), th.ID, store.InboundQueued) {
 			return
 		}

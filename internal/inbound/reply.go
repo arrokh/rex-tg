@@ -47,5 +47,10 @@ func WithReply(text, quoted string) string {
 			lines[i] = "> " + l
 		}
 	}
-	return text + "\n\nIn reply to:\n" + strings.Join(lines, "\n")
+	return text + replyMark + strings.Join(lines, "\n")
 }
+
+const replyMark = "\n\nIn reply to:\n"
+
+// HasReply tells whether WithReply added a quote to text.
+func HasReply(text string) bool { return strings.Contains(text, replyMark+">") }

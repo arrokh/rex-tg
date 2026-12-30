@@ -44,6 +44,7 @@ func (d *daemon) media(u telegram.Update, m *telegram.Message, th store.Thread) 
 		if size > d.maxUpload() {
 			body = "" // oversized files need no recoverable download
 		}
+		d.keepNoteReply(update, m, th)
 		if !d.recorded(u, m, "file", body, th.ID, store.InboundDone) {
 			return
 		}
@@ -101,6 +102,7 @@ func (d *daemon) media(u telegram.Update, m *telegram.Message, th store.Thread) 
 		if cli != "" {
 			pending = voicePendingBody
 		}
+		d.keepNoteReply(u.UpdateID, m, th)
 		if !d.recorded(u, m, "voice", pending, th.ID, store.InboundDone) {
 			return
 		}

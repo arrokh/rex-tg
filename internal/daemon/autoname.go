@@ -412,8 +412,9 @@ var vtSequence = regexp.MustCompile("\x1b(?:\\[([0-9;:?<=>]*)[ -/]*([@-~])|\\][^
 // returned too.
 func undimmed(line string, dim bool) (string, bool) {
 	var b strings.Builder
+	style := sgrStyle{dim: dim}
 	keep := func(s string) {
-		if !dim {
+		if !style.dim {
 			b.WriteString(s)
 		}
 	}
@@ -421,25 +422,10 @@ func undimmed(line string, dim bool) (string, bool) {
 	for _, m := range vtSequence.FindAllStringSubmatchIndex(line, -1) {
 		keep(line[at:m[0]])
 		at = m[1]
-		if m[4] < 0 || line[m[4]:m[5]] != "m" {
-			continue
-		}
-		params := strings.Split(line[m[2]:m[3]], ";")
-		for i := 0; i < len(params); i++ {
-			switch params[i] {
-			case "", "0", "22":
-				dim = false
-			case "2":
-				dim = true
-			case "38", "48", "58": // a color: skip its values
-				if i+1 < len(params) && params[i+1] == "5" {
-					i += 2
-				} else if i+1 < len(params) && params[i+1] == "2" {
-					i += 4
-				}
-			}
+		if m[4] >= 0 && line[m[4]:m[5]] == "m" {
+			style.read(line[m[2]:m[3]])
 		}
 	}
 	keep(line[at:])
-	return b.String(), dim
+	return b.String(), style.dim
 }

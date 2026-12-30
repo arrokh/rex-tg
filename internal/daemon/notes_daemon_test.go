@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,7 +33,7 @@ func TestNoteOfClaudeCode(t *testing.T) {
 	e, thread := claudeTopic(t)
 	e.fake.SetScreenMachine("ask", map[string]string{
 		"ask": noteScreen(noteAsk, ""), "typed": noteScreen(noteAsk, "1"), "said": noteScreen(noteSaid, ""), "gone": noteScreen("", ""),
-	}, map[string]map[string]string{"ask": {"1": "said"}, "said": {"1": "gone"}})
+	}, map[string]map[string]string{"ask": {"1": "said"}, "said": {"0": "gone"}})
 	e.setStatus("working", "")
 	note := e.waitText(thread, noteAsked)
 	for _, c := range e.tg.Calls("sendMessage") {
@@ -59,8 +60,11 @@ func TestNoteOfClaudeCode(t *testing.T) {
 	if got, want := e.pastes()[0], "do refunds matter here?\n\nIn reply to:\n> Heads up · The cleanup deletes old records.\n>\n> • Refunds need them."; got != want {
 		t.Errorf("pasted %q, want %q", got, want)
 	}
-	e.pressButton(msg(), buttonData(msg(), "Understood"))
-	e.waitFor("the end", func() bool { return strings.Contains(msg().Text, "✅ Understood") && msg().Markup == nil })
+	// The agent got the reply, so the note closes on the Mac too.
+	e.waitFor("the end", func() bool { return strings.Contains(msg().Text, "✅ Chat in main session") && msg().Markup == nil })
+	if k := strings.Join(e.keys(), " "); k != "1 enter 0" {
+		t.Errorf("keys %q", k)
+	}
 	e.never("the note again", 300*time.Millisecond, func() bool { return e.countText(thread, noteAsked) > 1 })
 }
 
@@ -166,4 +170,125 @@ func TestNoteThatDoesNotFitInThePane(t *testing.T) {
 	if tall {
 		t.Error("the pane did not get its size back")
 	}
+}
+
+// A reply cannot close a cut note while the Terminal page shows the pane. The
+// note closes by itself after that, also when rex-tg was restarted meanwhile.
+func TestReplyClosesACutNoteLater(t *testing.T) {
+	const cut = "  Heads up · The cleanup deletes old records.\n↓ 2 more\n"
+	var mu sync.Mutex
+	var e *env
+	inUse, asked := true, 0
+	var opts daemon.Options
+	e, thread := claudeTopicWith(t, func(opt *daemon.Options) {
+		opt.TallPane = func(context.Context, string, string, int) (func(), error) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked++
+			if inUse {
+				return nil, daemon.ErrPaneInUse
+			}
+			e.fake.SetScreenState(strings.TrimPrefix(e.fake.ScreenState(), "low-"))
+			return func() { e.fake.SetScreenState("low-" + e.fake.ScreenState()) }, nil
+		}
+		opts = *opt
+	})
+	e.fake.SetScreenMachine("low-ask", map[string]string{
+		"low-ask": noteScreen(cut, ""), "ask": noteScreen(noteAsk, ""), "low-gone": noteScreen("", ""), "gone": noteScreen("", ""),
+	}, map[string]map[string]string{"ask": {"0": "gone"}})
+	e.setStatus("working", "")
+	note := e.waitText(thread, noteAsked)
+	msg := func() tgtest.Message { m, _ := e.message(note.ID); return m }
+	e.setStatus("idle", "")
+	e.tg.PushReply(chatID, thread, ownerID, note.ID, "deletes old records", "which ones?")
+	e.waitFor("the question", func() bool { return len(e.pastes()) == 1 })
+	if got, want := e.pastes()[0], "which ones?\n\nIn reply to:\n> deletes old records"; got != want {
+		t.Errorf("pasted %q, want %q", got, want)
+	}
+	tries := func() int { mu.Lock(); defer mu.Unlock(); return asked }
+	was := tries()
+	e.waitFor("more tries than a note that stays cut gets", func() bool { return tries() > was+5 })
+	if k := strings.Join(e.keys(), " "); k != "enter" || strings.Contains(msg().Text, "✅") {
+		t.Fatalf("keys %q, message %q", k, msg().Text)
+	}
+	e.stop()
+	mu.Lock()
+	inUse = false
+	mu.Unlock()
+	e.startWith(opts)
+	e.waitFor("the end", func() bool { return strings.Contains(msg().Text, "✅ Chat in main session") && msg().Markup == nil })
+	if k := strings.Join(e.keys(), " "); k != "enter 0" {
+		t.Errorf("keys %q", k)
+	}
+}
+
+// A reply to an old note leaves the note that is open now alone.
+func TestReplyToAnOldNote(t *testing.T) {
+	e, thread := claudeTopic(t)
+	e.setScreen(noteScreen(noteAsk, ""))
+	e.setStatus("working", "")
+	old := e.waitText(thread, noteAsked)
+	e.setScreen(noteScreen(strings.Replace(noteAsk, "The cleanup deletes old records", "The key is missing", 1), ""))
+	now := e.waitText(thread, "The key is missing")
+	e.setStatus("idle", "")
+	e.tg.PushReply(chatID, thread, ownerID, old.ID, "", "why?")
+	e.waitFor("the question", func() bool { return len(e.pastes()) == 1 })
+	e.never("a key for the new note", 400*time.Millisecond, func() bool { return strings.Join(e.keys(), " ") == "enter 0" })
+	if m, _ := e.message(now.ID); buttonData(m, "Dismiss") == "" {
+		t.Errorf("the new note lost its buttons: %+v", m)
+	}
+}
+
+// A dialog hides the note before it closes. The note opens again after it, and
+// a draft in the input only delays the end.
+func TestReplyClosesANoteThatWasHidden(t *testing.T) {
+	e, thread := claudeTopic(t)
+	e.fake.SetScreenMachine("draft", map[string]string{
+		"draft": noteScreen(noteAsk, "half a thought"), "hidden": "a dialog without an input\n", "ask": noteScreen(noteAsk, ""), "gone": noteScreen("", ""),
+	}, map[string]map[string]string{"ask": {"0": "gone"}})
+	e.setStatus("working", "")
+	note := e.waitText(thread, noteAsked)
+	msg := func() tgtest.Message { m, _ := e.message(note.ID); return m }
+	e.reply(thread, note.ID)
+	e.never("a key next to a draft", 300*time.Millisecond, func() bool { return strings.Join(e.keys(), " ") != "enter" })
+	e.fake.SetScreenState("hidden")
+	e.waitFor("the end while it is hidden", func() bool { return strings.Contains(msg().Text, "✅ Chat in main session") })
+	e.setStatus("working", "")
+	e.fake.SetScreenState("ask")
+	e.waitFor("the key", func() bool { return strings.Join(e.keys(), " ") == "enter 0" })
+	e.waitFor("the end", func() bool { return strings.Contains(msg().Text, "✅ Chat in main session") && msg().Markup == nil })
+}
+
+// A note without "Dismiss" is not closed, and the pane does not get taller again
+// and again for it.
+func TestReplyToANoteWithoutDismiss(t *testing.T) {
+	const cut = "  Heads up · The cleanup deletes old records.\n↓ 2 more\n"
+	const other = "  Heads up · The cleanup deletes old records.\n  1: Learn more   0: Close\n"
+	var e *env
+	var opened atomic.Int32
+	e, thread := claudeTopicWith(t, func(opt *daemon.Options) {
+		opt.TallPane = func(context.Context, string, string, int) (func(), error) {
+			opened.Add(1)
+			e.fake.SetScreenState("tall")
+			return func() { e.fake.SetScreenState("low") }, nil
+		}
+	})
+	e.fake.SetScreenMachine("low", map[string]string{"low": noteScreen(cut, ""), "tall": noteScreen(other, "")}, nil)
+	e.setStatus("working", "")
+	note := e.waitText(thread, noteAsked)
+	was := opened.Load()
+	e.reply(thread, note.ID)
+	e.waitFor("three tries", func() bool { return opened.Load() == was+3 })
+	e.never("a fourth try, or a key", 400*time.Millisecond, func() bool { return opened.Load() > was+3 || strings.Join(e.keys(), " ") != "enter" })
+	if m, _ := e.message(note.ID); buttonData(m, "Close") == "" {
+		t.Errorf("the note lost its buttons: %+v", m)
+	}
+}
+
+// reply answers a note and waits until the agent has it.
+func (e *env) reply(thread, note int64) {
+	e.t.Helper()
+	e.setStatus("idle", "")
+	e.tg.PushReply(chatID, thread, ownerID, note, "", "why?")
+	e.waitFor("the question", func() bool { return len(e.pastes()) == 1 && strings.Contains(strings.Join(e.keys(), " "), "enter") })
 }

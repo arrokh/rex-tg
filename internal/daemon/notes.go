@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"rex-tg/internal/agents"
 	"rex-tg/internal/format"
@@ -42,6 +44,7 @@ type sideNote struct {
 	Body    string       `json:"body,omitempty"`
 	Choices []noteChoice `json:"choices,omitempty"`
 	Cut     int          `json:"cut,omitempty"` // lines that do not fit in the pane
+	Marks   []noteMark   `json:"marks,omitempty"`
 }
 
 type noteChoice struct {
@@ -77,10 +80,16 @@ func noteInput(lines []string) int {
 // last thing above the input's rule, so the same words in an answer of the
 // agent do not count.
 func parseSideNote(screen string) (sideNote, bool) {
+	n, _, ok := parseNoteAt(screen)
+	return n, ok
+}
+
+// parseNoteAt also returns the number of the note's first line.
+func parseNoteAt(screen string) (n sideNote, head int, ok bool) {
 	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(screen, "\r", ""), " \t\n"), "\n")
 	in := noteInput(lines)
 	if in < 0 {
-		return sideNote{}, false
+		return sideNote{}, 0, false
 	}
 	end := in - 1 // the rule
 	skipBlank := func() {
@@ -94,7 +103,7 @@ func parseSideNote(screen string) (sideNote, bool) {
 		end--
 		skipBlank()
 	}
-	head := -1
+	head = -1
 	for i := end - 1; i >= 0 && end-i <= noteLines; i-- {
 		l := lines[i]
 		if noteHeadRe.MatchString(l) {
@@ -103,13 +112,12 @@ func parseSideNote(screen string) (sideNote, bool) {
 		}
 		// A note's lines are indented by two, except "↓ 14 more".
 		if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, "  ") && !noteCutRe.MatchString(l) {
-			return sideNote{}, false
+			return sideNote{}, 0, false
 		}
 	}
 	if head < 0 {
-		return sideNote{}, false
+		return sideNote{}, 0, false
 	}
-	var n sideNote
 	rest := lines[head:end]
 	if m := noteCutRe.FindStringSubmatch(rest[len(rest)-1]); m != nil {
 		n.Cut, _ = strconv.Atoi(m[1])
@@ -138,7 +146,7 @@ func parseSideNote(screen string) (sideNote, bool) {
 	}
 	n.Head = strings.Join(words, " ")
 	n.Body = joinWrapped(rest[i:])
-	return n, true
+	return n, head, true
 }
 
 // joinWrapped puts the wrapped lines of paragraphs and list points together.
@@ -178,6 +186,11 @@ func (n sideNote) covers(o sideNote) bool {
 	return n.Cut == 0 && len(n.Choices) > 0 && o.Cut > 0 && n.isSame(o) && strings.HasPrefix(flat(n.Body), flat(o.Body))
 }
 
+// sameText tells whether both say the same; a new color alone is no change.
+func (n sideNote) sameText(o sideNote) bool {
+	return n.Head == o.Head && n.Body == o.Body && n.Cut == o.Cut && slices.Equal(n.Choices, o.Choices)
+}
+
 func (n sideNote) choice(key string) string {
 	for _, c := range n.Choices {
 		if c.Key == key {
@@ -195,13 +208,20 @@ func (n sideNote) text() string {
 	return n.Head + "\n\n" + n.Body
 }
 
-const noteChatLabel = "Chat in main session"
+const (
+	noteChatLabel    = "Chat in main session"
+	noteDismissLabel = "Dismiss"
+)
+
+// noteBodyRunes is the longest text of a note in its message.
+const noteBodyRunes = 3000
 
 func (n sideNote) html() string {
 	tag, head, _ := strings.Cut(n.Head, " · ")
-	out := "💡 <b>" + format.Escape(format.Redact(tag)) + "</b> · " + format.Escape(format.Redact(head))
+	runes := utf8.RuneCountInString
+	out := "💡 <b>" + format.Escape(format.Redact(tag)) + "</b> · " + noteHTML(head, runes(n.Head)-runes(head), 0, n.Marks)
 	if n.Body != "" {
-		out += "\n\n" + format.Escape(format.Truncate(format.Redact(n.Body), 3000))
+		out += "\n\n" + noteHTML(n.Body, runes(n.text())-runes(n.Body), noteBodyRunes, n.Marks)
 	}
 	if n.Cut > 0 {
 		out += fmt.Sprintf("\n\n<i>%d more lines do not fit in the pane on the Mac, and rex-tg could not read them yet. You can reply to this message with a question.</i>", n.Cut)
@@ -235,6 +255,10 @@ type noteRecord struct {
 	Closed bool     `json:"closed,omitempty"`
 	Missed int      `json:"missed,omitempty"` // reads in a row without the note
 	Answer string   `json:"answer,omitempty"` // the choice that was pressed last
+	// Replied: the agent got a reply to the note, so rex-tg closes the note on
+	// the Mac. Tries counts the times that this did not work.
+	Replied bool `json:"replied,omitempty"`
+	Tries   int  `json:"tries,omitempty"`
 }
 
 func noteKey(thread int64) string { return fmt.Sprintf("note:%d", thread) }
@@ -309,7 +333,12 @@ func (d *daemon) tickNotes(now time.Time) {
 }
 
 func (d *daemon) noteDone(e evNoteDone) {
-	if w := d.noteWatches[e.thread]; w != nil {
+	w := d.noteWatches[e.thread]
+	switch {
+	case w == nil: // tickNotes makes it, and reads the record
+	case e.replied:
+		w.open, w.next = true, time.Time{}
+	default:
 		w.busy, w.open = false, e.open
 	}
 }
@@ -329,12 +358,17 @@ func (d *daemon) checkNote(th store.Thread, conv store.Conversation, pane store.
 	if !live {
 		return false
 	}
-	screen, err := d.rx.Capture(d.ctx, pane.Session, pane.Block)
+	screen, err := d.rx.CaptureVT(d.ctx, pane.Session, pane.Block)
 	if err != nil {
 		return open
 	}
-	n, ok := parseSideNote(screen)
+	n, ok := readNote(screen)
 	same := r.Conv == conv.ID && n.isSame(r.Note)
+	if ok && same && open && r.Replied && r.Tries < noteTries && d.ownerTopic(d.ctx, th) {
+		if d.dismissNote(th, &r) {
+			return false
+		}
+	}
 	if ok && n.Cut > 0 && (!same || !r.Closed || r.Answer == "") {
 		if same && r.Note.covers(n) {
 			n = r.Note
@@ -357,7 +391,8 @@ func (d *daemon) checkNote(th store.Thread, conv store.Conversation, pane store.
 		return false
 	case same && r.Closed:
 		// It was closed here, but it still stands on the screen.
-		if r.Answer != "" || len(n.Choices) == 0 {
+		waits := r.Replied && n.Cut > 0 && r.Tries < noteTries // for the Terminal page to close
+		if r.Answer != "" || len(n.Choices) == 0 && !waits {
 			return false
 		}
 		r.Closed = false
@@ -443,11 +478,11 @@ func (d *daemon) waitWholeNote(pane store.Pane, cut sideNote) (sideNote, bool) {
 		if !sleepCtx(d.ctx, d.timing.VimPoll) {
 			break
 		}
-		screen, err := d.rx.Capture(d.ctx, pane.Session, pane.Block)
+		screen, err := d.rx.CaptureVT(d.ctx, pane.Session, pane.Block)
 		if err != nil {
 			continue
 		}
-		if n, ok := parseSideNote(screen); ok && n.covers(cut) {
+		if n, ok := readNote(screen); ok && n.covers(cut) {
 			return n, true
 		}
 	}
@@ -457,10 +492,9 @@ func (d *daemon) waitWholeNote(pane store.Pane, cut sideNote) (sideNote, bool) {
 // updateNote edits the message when the screen shows something new.
 func (d *daemon) updateNote(th store.Thread, r noteRecord, n sideNote) {
 	if len(n.Choices) == 0 && n.Cut == 0 {
-		n.Body = r.Note.Body // "One moment…": keep the text, without buttons
+		n.Body, n.Marks = r.Note.Body, r.Note.Marks // "One moment…": keep the text, without buttons
 	}
-	was, _ := json.Marshal(r.Note)
-	if is, _ := json.Marshal(n); string(was) == string(is) || r.Msg == 0 {
+	if n.sameText(r.Note) || r.Msg == 0 {
 		return
 	}
 	r.Note, r.Closed = n, false
@@ -484,6 +518,10 @@ func (d *daemon) closeNote(th store.Thread, r noteRecord) {
 	end := "✖ Closed"
 	if r.Answer != "" {
 		end = "✅ " + format.Escape(r.Answer)
+	} else if r.Replied {
+		// Something else can only hide the note. Without an answer in the
+		// record, it opens again when it is back.
+		end = "✅ " + noteChatLabel
 	}
 	n := r.Note
 	n.Cut = 0
@@ -549,68 +587,16 @@ func (d *daemon) answerNote(th store.Thread, msg int64, key, hash string) (text 
 		// here, and leaves the input alone.
 		return noteChatHelp, true
 	}
-	f, pane, err := d.facts(d.ctx, th)
-	if err != nil {
-		return "Not sent: Rex is not reachable.", true
-	}
-	if ok, reason := inbound.Check(inbound.ActText, f); !ok {
-		return "Not sent: " + reason + ".", true
-	}
-	unlock, err := d.beginPaneInput(d.ctx, pane.Session, pane.Block)
-	if err != nil {
-		return "Not sent: " + err.Error() + ".", true
-	}
-	defer unlock()
-	vt, err := d.rx.CaptureVT(d.ctx, pane.Session, pane.Block)
-	if err != nil {
-		return "Could not read the screen.", true
-	}
-	if n, ok := parseSideNote(vtSequence.ReplaceAllString(vt, "")); ok && r.Note.covers(n) {
-		// The choices are not on the screen: show them, for the answer.
-		back, err := d.makeTall(d.ctx, pane, noteRows)
-		if errors.Is(err, errPaneInUse) {
-			return "Not sent: " + err.Error() + ".", true
+	_, text, out := d.chooseNote(th, r, func(n sideNote) (string, string) {
+		if n.choice(key) != label {
+			return "", ""
 		}
-		if err != nil {
-			d.log.Warn("note: make the pane taller", "err", err)
-			return "Not sent: the note does not fit in the pane on the Mac.", true
-		}
-		defer back()
-		if _, ok := d.waitWholeNote(pane, n); !ok {
-			return "Not sent: the note does not fit in the pane on the Mac.", true
-		}
-		if vt, err = d.rx.CaptureVT(d.ctx, pane.Session, pane.Block); err != nil {
-			return "Could not read the screen.", true
-		}
+		return key, label
+	})
+	if out != noteTaken {
+		return text, true
 	}
-	n, ok := parseSideNote(vtSequence.ReplaceAllString(vt, ""))
-	if !ok || r.Conv != pane.ConversationID || n.Head != r.Note.Head || n.choice(key) != label {
-		return noteExpired, true
-	}
-	if composerDraft(agents.Claude, vt) {
-		return "Not sent: the input on the Mac has text in it. Send or clear it first.", true
-	}
-	err = d.pressNote(th, pane, key, label)
-	if errors.Is(err, errNoteSwallowed) {
-		// The digit left no trace: vim's NORMAL mode took it. "h" uses up a
-		// count, and "i" starts INSERT; both change nothing in an empty input.
-		for _, k := range []string{"h", "i"} {
-			if err = d.noteKeyPress(th, pane, k); err != nil {
-				return "Not sent: " + err.Error() + ".", true
-			}
-		}
-		if !sleepCtx(d.ctx, 5*d.timing.VimPoll) {
-			return "Not sent: rex-tg is stopping.", true
-		}
-		err = d.pressNote(th, pane, key, label)
-	}
-	if errors.Is(err, errNoteUnread) {
-		return "Not confirmed: " + err.Error() + ".", true
-	}
-	if err != nil {
-		return "Not sent: " + err.Error() + ".", true
-	}
-	r.Answer = label
+	r.Answer, r.Replied = label, false
 	r.Note.Choices = nil      // its buttons are used
 	d.noteWhole.Delete(th.ID) // what comes next can look the same in a low pane
 	_ = d.saveNote(th.ID, r)
@@ -618,10 +604,263 @@ func (d *daemon) answerNote(th store.Thread, msg int64, key, hash string) (text 
 	return "Sent: " + label, false
 }
 
+// noteOutcome is what came of a try to answer a note.
+type noteOutcome int
+
+const (
+	noteTaken  noteOutcome = iota
+	noteWaits              // no key was pressed; it can work later
+	noteFailed             // the note did not take the key, or never fits in the pane
+	noteUnsure             // a key was pressed, and nobody knows what it did
+)
+
+// chooseNote presses the digit of a choice, when the note of r is on the screen
+// and the input is empty (a worker, under the note's lock). pick returns the key
+// and the label of the choice, or "" when the note does not have it; the key
+// comes right after it. n is the note as it was then; text says why no key was
+// taken.
+func (d *daemon) chooseNote(th store.Thread, r noteRecord, pick func(sideNote) (key, label string)) (n sideNote, text string, out noteOutcome) {
+	f, pane, err := d.facts(d.ctx, th)
+	if err != nil {
+		return n, "Not sent: Rex is not reachable.", noteWaits
+	}
+	if ok, reason := inbound.Check(inbound.ActText, f); !ok {
+		return n, "Not sent: " + reason + ".", noteWaits
+	}
+	if r.Conv != pane.ConversationID {
+		return n, noteExpired, noteWaits
+	}
+	unlock, err := d.beginPaneInput(d.ctx, pane.Session, pane.Block)
+	if err != nil {
+		return n, "Not sent: " + err.Error() + ".", noteWaits
+	}
+	defer unlock()
+	const unread = "Could not read the screen."
+	const draft = "Not sent: the input on the Mac has text in it. Send or clear it first."
+	const noFit = "Not sent: the note does not fit in the pane on the Mac."
+	vt, err := d.rx.CaptureVT(d.ctx, pane.Session, pane.Block)
+	if err != nil {
+		return n, unread, noteWaits
+	}
+	if cut, ok := readNote(vt); ok && cut.Cut > 0 && cut.isSame(r.Note) {
+		if composerDraft(agents.Claude, vt) {
+			return n, draft, noteWaits
+		}
+		// The choices are not on the screen: show them, for the answer.
+		back, err := d.makeTall(d.ctx, pane, noteRows)
+		if errors.Is(err, errPaneInUse) {
+			return n, "Not sent: " + err.Error() + ".", noteWaits
+		}
+		if err != nil {
+			d.log.Warn("note: make the pane taller", "err", err)
+			return n, noFit, noteFailed
+		}
+		defer back()
+		if _, ok := d.waitWholeNote(pane, cut); !ok {
+			return n, noFit, noteFailed
+		}
+		if vt, err = d.rx.CaptureVT(d.ctx, pane.Session, pane.Block); err != nil {
+			return n, unread, noteWaits
+		}
+	}
+	n, ok := readNote(vt)
+	if !ok || !n.isSame(r.Note) {
+		return n, noteExpired, noteWaits
+	}
+	if composerDraft(agents.Claude, vt) {
+		return n, draft, noteWaits
+	}
+	key, label := pick(n)
+	if key == "" {
+		if n.Cut == 0 && len(n.Choices) > 0 {
+			return n, noteExpired, noteFailed // the note is whole: waiting does not help
+		}
+		return n, noteExpired, noteWaits
+	}
+	err = d.pressNote(th, pane, key, label)
+	vim := errors.Is(err, errNoteSwallowed)
+	if vim {
+		// The digit left no trace: vim's NORMAL mode took it. "h" uses up a
+		// count, and "i" starts INSERT; both change nothing in an empty input.
+		for _, k := range []string{"h", "i"} {
+			if err = d.noteKeyPress(th, pane, k); err != nil {
+				break
+			}
+		}
+		if err == nil && !sleepCtx(d.ctx, 5*d.timing.VimPoll) {
+			err = errNoteStopped
+		}
+		if err == nil {
+			err = d.pressNote(th, pane, key, label)
+		}
+	}
+	switch {
+	case err == nil:
+		return n, "", noteTaken
+	case errors.Is(err, errNoteUnread):
+		return n, "Not confirmed: " + err.Error() + ".", noteUnsure
+	case errors.Is(err, errNoteKey), errors.Is(err, errNoteStopped):
+		return n, "Not sent: " + err.Error() + ".", noteUnsure
+	case vim, errors.Is(err, errNoteSwallowed), errors.Is(err, errNoteNotTaken):
+		return n, "Not sent: " + err.Error() + ".", noteFailed
+	}
+	return n, "Not sent: " + err.Error() + ".", noteWaits
+}
+
+// dismissNote closes a note on the Mac after the agent got a reply to it, as
+// "Chat in main session" does there (a worker, under the note's lock). It
+// reports whether the note is closed. A draft in the input, or an open Terminal
+// page over a cut note, only delays it: the next read tries again.
+func (d *daemon) dismissNote(th store.Thread, r *noteRecord) bool {
+	tries := r.Tries
+	n, text, out := d.chooseNote(th, *r, func(n sideNote) (string, string) {
+		for _, c := range n.Choices {
+			if c.Label == noteDismissLabel {
+				// Kept before the key: when rex-tg stops now, nobody knows
+				// what the key did, and it is not pressed again.
+				r.Tries = noteTries
+				if err := d.saveNote(th.ID, *r); err != nil {
+					return "", ""
+				}
+				return c.Key, c.Label
+			}
+		}
+		return "", ""
+	})
+	switch out {
+	case noteTaken:
+		r.Note, r.Answer = n, noteChatLabel // whole, also when it did not fit before
+		d.closeNote(th, *r)
+		d.keepNoteText(th.ID, *r)
+		return true
+	case noteWaits:
+		if r.Tries != tries {
+			r.Tries = tries
+			_ = d.saveNote(th.ID, *r)
+		}
+		return false
+	case noteUnsure:
+		r.Tries = noteTries
+	default:
+		r.Tries = tries + 1
+	}
+	if d.ctx.Err() == nil {
+		d.log.Info("note: not closed after a reply", "thread", th.ID, "tries", r.Tries, "why", text)
+		_ = d.saveNote(th.ID, *r)
+	}
+	return false
+}
+
+// A reply to a note keeps the number of the note's message until the agent got
+// the reply: note_reply:<update>. So a restart in between does not lose it.
+
+const noteReplyPrefix = "note_reply:"
+
+func noteReplyKey(update int64) string {
+	return noteReplyPrefix + strconv.FormatInt(max(update, -update), 10)
+}
+
+type noteReply struct {
+	At  int64 `json:"at"`
+	Msg int64 `json:"msg"`
+}
+
+// keepNoteReply remembers that an update replies to a note (core).
+func (d *daemon) keepNoteReply(update int64, m *telegram.Message, th store.Thread) {
+	if d.noteQuote(m, th) != "" {
+		d.setNoteReply(update, m.ReplyToMessage.MessageID)
+	}
+}
+
+func (d *daemon) setNoteReply(update, msg int64) {
+	b, err := json.Marshal(noteReply{At: d.now().Unix(), Msg: msg})
+	if err == nil {
+		err = d.st.Set(d.ctx, noteReplyKey(update), string(b))
+	}
+	if err != nil {
+		d.log.Warn("note: keep a reply", "err", err)
+	}
+}
+
+func (d *daemon) noteReplyOf(update int64) (msg int64) {
+	var p noteReply
+	if v, ok, err := d.st.Get(d.ctx, noteReplyKey(update)); err == nil && ok {
+		_ = json.Unmarshal([]byte(v), &p)
+	}
+	return p.Msg
+}
+
+// joinNoteReplies gives a joined message the newest note that its parts reply
+// to (core).
+func (d *daemon) joinNoteReplies(updates []int64) {
+	newest := int64(0)
+	for _, u := range updates {
+		newest = max(newest, d.noteReplyOf(u))
+	}
+	if newest > d.noteReplyOf(updates[0]) {
+		d.setNoteReply(updates[0], newest)
+	}
+}
+
+// resumeNoteReplies finds the replies that the agent got right before rex-tg
+// stopped, when their notes did not know it yet (at the start).
+func (d *daemon) resumeNoteReplies() {
+	keys, err := d.st.KeysWithPrefix(d.ctx, noteReplyPrefix)
+	if err != nil {
+		d.log.Warn("note: list the replies", "err", err)
+		return
+	}
+	for _, k := range keys {
+		update, err := strconv.ParseInt(strings.TrimPrefix(k, noteReplyPrefix), 10, 64)
+		if err != nil {
+			continue
+		}
+		for _, row := range []int64{update, -update} { // a row that rex-tg made has a negative number
+			if in, ok, err := d.st.InboundByID(d.ctx, row); err == nil && ok && in.State == store.InboundDelivered {
+				d.noteReplied(in.ThreadID, in)
+			}
+		}
+	}
+}
+
+// noteReplied runs after the agent got a message (core). When it was a reply to
+// the note of the topic, the note closes on the Mac too.
+func (d *daemon) noteReplied(thread int64, in store.Inbound) {
+	if !inbound.HasReply(in.Body) {
+		return
+	}
+	msg := d.noteReplyOf(in.UpdateID)
+	if msg == 0 {
+		return
+	}
+	d.spawn(func() {
+		mu := d.noteLock(thread)
+		mu.Lock()
+		r := d.noteRecord(thread)
+		var err error
+		current := r.Msg == msg && !(r.Closed && r.Answer != "")
+		if current {
+			r.Replied, r.Tries = true, 0
+			err = d.saveNote(thread, r)
+		}
+		mu.Unlock()
+		if err != nil {
+			d.log.Warn("note: save", "err", err)
+			return
+		}
+		_ = d.st.Delete(d.ctx, noteReplyKey(in.UpdateID))
+		if current {
+			d.emit(evNoteDone{thread: thread, replied: true})
+		}
+	})
+}
+
 var (
 	errNoteSwallowed = errors.New("the agent did not take the key")
 	errNoteUnread    = errors.New("the key was pressed, but the screen could not be read. Look at the pane")
 	errNoteNotTaken  = errors.New("the note did not take the answer")
+	errNoteKey       = errors.New("could not press the key")
+	errNoteStopped   = errors.New("rex-tg is stopping")
 )
 
 func (d *daemon) noteKeyPress(th store.Thread, pane store.Pane, key string) error {
@@ -630,7 +869,7 @@ func (d *daemon) noteKeyPress(th store.Thread, pane store.Pane, key string) erro
 	}
 	if err := d.rx.SendKeys(d.ctx, pane.Session, pane.Block, key); err != nil {
 		d.log.Warn("note: send key", "err", err)
-		return errors.New("could not press the key")
+		return errNoteKey
 	}
 	return nil
 }
@@ -646,7 +885,7 @@ func (d *daemon) pressNote(th store.Thread, pane store.Pane, key, label string) 
 	input, read := "", false
 	for deadline := time.Now().Add(d.timing.NoteKeyWait); time.Now().Before(deadline); {
 		if !sleepCtx(d.ctx, d.timing.VimPoll) {
-			return errors.New("rex-tg is stopping")
+			return errNoteStopped
 		}
 		screen, err := d.rx.Capture(d.ctx, pane.Session, pane.Block)
 		if err != nil {
@@ -713,7 +952,11 @@ func (d *daemon) pruneNotes(now time.Time) {
 	if err != nil {
 		return
 	}
-	for _, k := range keys {
+	replies, err := d.st.KeysWithPrefix(d.ctx, noteReplyPrefix)
+	if err != nil {
+		return
+	}
+	for _, k := range append(keys, replies...) {
 		var t noteText
 		if v, ok, err := d.st.Get(d.ctx, k); err == nil && ok && json.Unmarshal([]byte(v), &t) == nil && now.Sub(time.Unix(t.At, 0)) > noteTextAge {
 			_ = d.st.Delete(d.ctx, k)

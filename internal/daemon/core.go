@@ -133,10 +133,12 @@ type (
 	evRecreateDone struct{ threadID int64 }
 	evDestroyDone  struct{ threadID int64 }
 	evAlertDone    struct{ threadID int64 }
-	// evNoteDone ends one read of a topic's screen for a note.
+	// evNoteDone ends one read of a topic's screen for a note. With replied, no
+	// read ended: the agent got a reply to the note, and the next read closes it.
 	evNoteDone struct {
-		thread int64
-		open   bool
+		thread  int64
+		open    bool
+		replied bool
 	}
 	// evAlertStale: an alert's prompt is no longer on the screen.
 	evAlertStale struct{ threadID int64 }
@@ -452,6 +454,7 @@ func (d *daemon) run(parent context.Context) error {
 	})
 	d.closeRestoredOfflineTopics()
 	d.restorePaneSizes()
+	d.resumeNoteReplies()
 	d.spawn(func() { d.forwardSenderEvents(ctx) })
 	d.spawn(func() { d.registryWorker(ctx) })
 	d.spawn(func() { d.rexEventLoop(ctx) })
