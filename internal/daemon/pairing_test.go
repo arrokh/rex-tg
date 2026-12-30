@@ -146,7 +146,8 @@ func TestUnpairClearsOwnerAndLogins(t *testing.T) {
 		"pairing_attempts": "2", "pairing_senders": "{}",
 		"mini_logins": `["you@example.com"]`, "reply_keyboard": "9:3:-",
 		"kb_key": "old-key", "kb_gen": "3", "bot_username": "keepme",
-		"sched:5": `{"thread":1,"at":9999999999,"text":"queued by the old owner"}`,
+		"sched:5":           `{"thread":1,"at":9999999999,"text":"queued by the old owner"}`,
+		"progress_send:1:5": `{"thread":1,"floor":4,"text":"x","at":5}`,
 	}
 	for k, v := range seed {
 		if err := st.Set(ctx, k, v); err != nil {
@@ -158,7 +159,7 @@ func TestUnpairClearsOwnerAndLogins(t *testing.T) {
 		t.Fatalf("Unpair = %v, %v, want true, nil", was, err)
 	}
 	for _, k := range []string{"owner_user_id", "owner_chat_id", "pairing_code_hash",
-		"pairing_expires_at", "pairing_attempts", "pairing_senders", "mini_logins", "reply_keyboard", "sched:5"} {
+		"pairing_expires_at", "pairing_attempts", "pairing_senders", "mini_logins", "reply_keyboard", "sched:5", "progress_send:1:5"} {
 		if _, ok, _ := st.Get(ctx, k); ok {
 			t.Errorf("%s is still stored after unpair", k)
 		}

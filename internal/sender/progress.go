@@ -246,7 +246,13 @@ func (p *progRun) post(html string, keepOld int64) {
 	if keepOld == 0 {
 		p.save(row)
 	}
+	sent, noted := p.s.noteProgressSend(p.bg, p.th, html)
 	id, v, _ := p.s.sendText(p.ctx, p.th.ID, p.th.ChatID, p.th.MessageThreadID, html, true, true, nil)
+	if noted && v == vUnknown {
+		p.s.findLostProgress(sent)
+	} else if noted {
+		defer p.s.forgetProgressSend(p.bg, sent) // after the number is stored
+	}
 	switch v {
 	case vOK:
 		row.State, row.TGMessageID, row.EditedAt = store.ProgressShown, id, p.s.now()

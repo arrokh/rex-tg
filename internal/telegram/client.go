@@ -516,6 +516,24 @@ func (c *Client) EditMessageReplyMarkup(ctx context.Context, chatID, messageID i
 	return c.callJSON(ctx, "editMessageReplyMarkup", c.timeout, body, nil)
 }
 
+// ForwardMessage copies a message of a chat into a topic of the same chat,
+// silently. The answer has the text and the author of the original.
+func (c *Client) ForwardMessage(ctx context.Context, chatID, threadID, messageID int64) (Message, error) {
+	body := struct {
+		ChatID              int64 `json:"chat_id"`
+		MessageThreadID     int64 `json:"message_thread_id,omitempty"`
+		FromChatID          int64 `json:"from_chat_id"`
+		MessageID           int64 `json:"message_id"`
+		DisableNotification bool  `json:"disable_notification"`
+	}{chatID, threadID, chatID, messageID, true}
+	var m Message
+	err := c.callJSON(ctx, "forwardMessage", c.timeout, body, &m)
+	if err == nil {
+		c.note(&m)
+	}
+	return m, err
+}
+
 // DeleteMessage deletes a message.
 func (c *Client) DeleteMessage(ctx context.Context, chatID, messageID int64) error {
 	body := struct {

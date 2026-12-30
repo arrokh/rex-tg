@@ -711,6 +711,24 @@ func (s *Server) handle(method string, p map[string]any, docName string, docData
 		out := s.wire(m)
 		out.Text = text
 		return out, nil
+	case "forwardMessage":
+		src := s.find(num(p, "from_chat_id"), num(p, "message_id"))
+		if src == nil || src.Deleted {
+			return nil, bad("message to forward not found")
+		}
+		thread := num(p, "message_thread_id")
+		if s.threadGone(chat, thread) {
+			return nil, bad("message thread not found")
+		}
+		m := s.addMsg(&Message{ChatID: chat, ThreadID: thread, FromBot: true, Text: src.Text, Silent: flag(p, "disable_notification")})
+		out := s.wire(m)
+		out.Text = src.Text
+		author := &telegram.User{ID: src.FromID}
+		if src.FromBot {
+			author = &telegram.User{ID: 1, IsBot: true}
+		}
+		out.ForwardOrigin = &telegram.MessageOrigin{Type: "user", SenderUser: author}
+		return out, nil
 	case "sendRichMessage":
 		if chat == 0 {
 			return nil, bad("chat_id is empty")

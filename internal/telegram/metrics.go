@@ -32,7 +32,7 @@ func metricMethod(method string) string {
 	switch method {
 	case "answerCallbackQuery", "createForumTopic", "deleteMessage",
 		"deleteForumTopic", "editForumTopic", "editMessageReplyMarkup", "editMessageText",
-		"getFile", "getMe", "getMyCommands", "getUpdates", "sendChatAction", "sendDocument",
+		"forwardMessage", "getFile", "getMe", "getMyCommands", "getUpdates", "sendChatAction", "sendDocument",
 		"sendMessage", "sendMessageDraft", "sendPhoto", "sendRichMessage", "setMessageReaction",
 		"setMyCommands":
 		return method

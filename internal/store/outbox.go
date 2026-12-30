@@ -783,6 +783,34 @@ func (s *Store) UnseenBetween(ctx context.Context, chatID, lo, hi int64) (int64,
 	return hi - lo - 1 - seen, nil
 }
 
+// UnseenMessages returns the first message numbers strictly between lo and hi
+// that rex-tg has not seen in a chat, at most limit.
+func (s *Store) UnseenMessages(ctx context.Context, chatID, lo, hi int64, limit int) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT message_id FROM seen_message WHERE chat_id=? AND message_id>? AND message_id<? ORDER BY message_id`,
+		chatID, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("store: unseen message numbers: %w", err)
+	}
+	defer rows.Close()
+	var out []int64
+	next := lo + 1
+	until := func(end int64) {
+		for ; next < end && len(out) < limit; next++ {
+			out = append(out, next)
+		}
+	}
+	for rows.Next() && len(out) < limit {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: unseen message numbers: %w", err)
+		}
+		until(id)
+		next = id + 1
+	}
+	until(hi)
+	return out, rows.Err()
+}
+
 // UnknownParts returns every outbox part in state unknown, oldest first.
 func (s *Store) UnknownParts(ctx context.Context) ([]Part, error) {
 	return queryParts(ctx, s.db, `WHERE p.state='unknown' ORDER BY o.id, p.part`)
