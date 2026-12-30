@@ -57,8 +57,8 @@ func (d *daemon) livePageOf(np miniapp.Page, key string) (string, error) {
 	if id, ok, _ := d.st.Get(d.ctx, name); ok && id != "" {
 		if p, ok := loadPage(d.st, id); ok && p.Kind == kind {
 			p.Title = title // the topic may have a new name
-			if kind == miniapp.KindProject || kind == miniapp.KindFiles {
-				p.Conv = np.Conv // The Config tab and notes on files follow the session that opened the page.
+			if kind == miniapp.KindProject || kind == miniapp.KindFiles || kind == miniapp.KindChanges {
+				p.Conv = np.Conv // The Config tab and the notes follow the session that opened the page.
 			}
 			if v, err := json.Marshal(p); err == nil {
 				_ = d.st.Set(d.ctx, pageKey(id), string(v))
@@ -264,8 +264,8 @@ func (d *daemon) filesPage(ctx context.Context, th store.Thread, conv int64, cwd
 }
 
 // changesPage returns the id of the changes page of a repository's top folder.
-func (d *daemon) changesPage(th store.Thread, top string) (string, error) {
-	return d.livePage(miniapp.KindChanges, th.ID, top, "📝 "+filepath.Base(top), top)
+func (d *daemon) changesPage(th store.Thread, conv int64, top string) (string, error) {
+	return d.livePageOf(miniapp.Page{Kind: miniapp.KindChanges, Thread: th.ID, Conv: conv, Title: "📝 " + filepath.Base(top), Dir: top}, top)
 }
 
 // projectPage returns the combined files and changes page for a folder.
@@ -365,7 +365,7 @@ func (d *daemon) changesCommand(th store.Thread, upd int64) {
 			d.replyTopic(th, tag, text)
 			return
 		}
-		id, err := d.changesPage(th, top)
+		id, err := d.changesPage(th, conv.ID, top)
 		if err != nil {
 			d.log.Warn("mini app: changes page", "err", err)
 			d.replyTopic(th, tag, "Could not open the changes view.")

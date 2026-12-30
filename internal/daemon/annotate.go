@@ -269,7 +269,7 @@ func (d *daemon) Launch(ctx context.Context, view string, thread int64) miniapp.
 		if !ok {
 			return fail(d.tildePath(conv.CWD) + " is not in a git repository, so there are no changes to show.")
 		}
-		id, err = d.changesPage(th, top)
+		id, err = d.changesPage(th, conv.ID, top)
 	}
 	if err != nil {
 		return fail("Could not open the page.")

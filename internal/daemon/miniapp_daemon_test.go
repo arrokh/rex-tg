@@ -554,6 +554,9 @@ func TestChangesOpensTheView(t *testing.T) {
 	}
 	var u string
 	e.waitFor("the view button", func() bool { u = webAppURL(e, thread, "📝 View changes"); return u != "" })
+	if _, page := miniGet(t, e, addr, "/api/page?id="+pageID(u), ownerID); page["conv"] == nil || page["conv"] == float64(0) || page["can_send_notes"] != true {
+		t.Errorf("the page cannot send notes to its session: %v", page)
+	}
 	code, body := miniGet(t, e, addr, "/api/changes?id="+pageID(u), ownerID)
 	if code != http.StatusOK || body["base"] != "head" || body["total"] != float64(1) || body["turn_at"] == "" {
 		t.Fatalf("list: %d %v", code, body)

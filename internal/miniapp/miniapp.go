@@ -50,7 +50,7 @@ type Page struct {
 	Text        string `json:"text"`                   // Markdown (an answer) or a unified diff
 	Thread      int64  `json:"thread,omitempty"`       // the topic of a topic-bound page
 	Dir         string `json:"dir,omitempty"`          // the folder of a files, changes, project, answer, or Annotate page
-	// Conv is the agent session (conversation) bound to a Config, Files, Project,
+	// Conv is the agent session (conversation) bound to a Config, Files, Changes, Project,
 	// Annotate, Templates, or answer page. Reads and actions stay on that session.
 	Conv int64     `json:"conv,omitempty"`
 	At   time.Time `json:"at"`

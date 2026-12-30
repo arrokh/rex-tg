@@ -94,6 +94,9 @@ type FileChange struct {
 	Path string `json:"path"`
 	HTML string `json:"html,omitempty"` // rendered and escaped
 	Note string `json:"note,omitempty"`
+	// Lines tells that the line numbers are the file's own: redaction can join
+	// lines, and then it is false.
+	Lines bool `json:"lines,omitempty"`
 }
 
 // repo is what the changes view knows of a repository.
@@ -546,7 +549,9 @@ func ChangeOf(ctx context.Context, root, rel, base string, untracked bool, turn 
 		}
 		fc.Note = fmt.Sprintf("The diff is cut at %s.", Size(maxFileDiffBytes))
 	}
-	body, binary := renderFileDiff(redact(diff))
+	clean := redact(diff)
+	fc.Lines = strings.Count(clean, "\n") == strings.Count(diff, "\n")
+	body, binary := renderFileDiff(clean)
 	if body == "" && !binary {
 		// No line changed: only the mode, or an empty file came or went.
 		switch {
@@ -616,7 +621,9 @@ func (r repo) newFileChange(ctx context.Context, rel string, redact func(string)
 			}
 			fc.Note = fmt.Sprintf("The first %s of %s.", Size(int64(len(text))), Size(fi.Size()))
 		}
-		text = redact(text)
+		clean := redact(text)
+		fc.Lines = strings.Count(clean, "\n") == strings.Count(text, "\n")
+		text = clean
 	}
 	if text == "" {
 		if fc.Note == "" {
