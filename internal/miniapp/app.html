@@ -189,9 +189,13 @@
   .terminal-keys .hide, .terminal-keys .up .keys { display: none; }
   .terminal-keys .up .hide { display: inline; }
   .terminal-bar {
-    flex: none; display: flex; margin: 0 -16px; padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
+    --inset: max(env(safe-area-inset-bottom, 0px), var(--sai-bottom, 0px));
+    flex: none; display: flex; margin: 0 -16px; padding: 6px 0 calc(6px + var(--inset));
     border-top: 1px solid color-mix(in srgb, var(--hint) 18%, transparent);
   }
+  /* Telegram can report no inset on an iPhone: then the home indicator covers the keys. */
+  .terminal-bar.phone { padding-bottom: calc(6px + max(28px, var(--inset))); }
+  .terminal-bar.above-keyboard { padding-bottom: 6px; }
   .terminal-keys { flex: 1; min-width: 0; display: flex; gap: 6px; padding: 0 8px 0 12px; overflow-x: auto; scrollbar-width: none; }
   .terminal-close { margin: 0 12px 0 8px; }
   .terminal-close[hidden] { display: none; }

@@ -888,6 +888,7 @@
       if (inTelegram) { closeMiniApp(); } else if (rootBack) { rootBack(); } else { history.back(); }
     });
     close.hidden = !inTelegram && history.length < 2; // a browser does not let a page close its own tab
+    bar.classList.toggle("phone", touchOnly);
     bar.appendChild(keys);
     bar.appendChild(close);
     [box, notice, bar].forEach(function (n) { page.appendChild(n); });
@@ -1014,7 +1015,7 @@
         window.visualViewport.removeEventListener("resize", layout);
         window.visualViewport.removeEventListener("scroll", layout);
       }
-      if (tg && tg.offEvent) { tg.offEvent("viewportChanged", layout); }
+      if (tg && tg.offEvent) { layoutEvents.forEach(function (ev) { tg.offEvent(ev, layout); }); }
       scaleHooks.splice(scaleHooks.indexOf(rescale), 1);
       themes.disconnect();
       pause.remove();
@@ -1080,9 +1081,10 @@
       var v = window.visualViewport, h = v ? v.height : window.innerHeight;
       return tg && tg.viewportHeight > 0 ? Math.min(h, tg.viewportHeight) : h;
     }
+    function lowered() { return room() < tallest - 100; }
     function keyboardUp() {
       if (document.activeElement !== input) { return false; }
-      var low = room() < tallest - 100;
+      var low = lowered();
       if (low) { lowers = true; }
       return low || !touchOnly || !lowers || Date.now() - asked < 700;
     }
@@ -1225,12 +1227,14 @@
     box.addEventListener("click", retake);
 
     // The page is as high as the space above the phone's keyboard.
-    var settle = null;
+    var settle = null, layoutEvents = ["viewportChanged", "safeAreaChanged", "contentSafeAreaChanged"];
     function layout() {
       var v = window.visualViewport, h = room();
       if (window.innerWidth !== wide) { wide = window.innerWidth; tallest = 0; lowers = false; } // the phone was turned: learn both again
       tallest = Math.max(tallest, h);
       showKeyboardState();
+      // Only the height counts here, not the focus: the keys must not move under a finger.
+      bar.classList.toggle("above-keyboard", touchOnly && lowered());
       document.body.style.height = h + "px";
       document.body.style.top = (v ? v.offsetTop : 0) + "px";
       clearTimeout(settle);
@@ -1241,7 +1245,7 @@
       window.visualViewport.addEventListener("resize", layout);
       window.visualViewport.addEventListener("scroll", layout);
     }
-    if (tg && tg.onEvent) { tg.onEvent("viewportChanged", layout); }
+    if (tg && tg.onEvent) { layoutEvents.forEach(function (ev) { tg.onEvent(ev, layout); }); }
     function rescale() { term.options.fontSize = Math.round(13 * scale); layout(); }
     scaleHooks.push(rescale);
 

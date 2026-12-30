@@ -94,20 +94,34 @@ func TestTerminalTouchScroll(t *testing.T) {
 		eval(key + `.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true })); ` + key + `.click(); true`)
 	}
 	pressed := func(want string) { t.Helper(); wait(key + `.getAttribute("aria-pressed") === "` + want + `"`) }
+	// gap is the room below the keys, where a phone has its home indicator.
+	const gap = `Math.round(innerHeight - document.querySelector(".terminal-close").getBoundingClientRect().bottom)`
+	fits := `document.querySelector(".terminal-bar").getBoundingClientRect().bottom <= innerHeight + 0.5`
 	pressed("false")
+	check("without an inset the keys must stand above the home indicator", gap+" === 34 || "+gap)
+	eval(`document.documentElement.style.setProperty("--sai-bottom", "40px"); true`)
+	check("a larger inset counts", gap+" === 46 || "+gap)
+	eval(`document.documentElement.style.setProperty("--sai-bottom", "0px"); true`)
 	tap()
 	check("the first tap must focus the terminal", focused)
+	check("the keys must not move with the focus alone", gap+" === 34 || "+gap)
 	ab("", "set", "viewport", "390", "500")
 	pressed("true")
+	wait(gap + " === 6") // right above the keyboard
+	eval(`document.documentElement.style.setProperty("--sai-bottom", "40px"); true`)
+	check("no inset above the keyboard", gap+" === 6 || "+gap)
+	eval(`document.documentElement.style.setProperty("--sai-bottom", "0px"); true`)
 	tap()
 	check("the second tap must hide the keyboard", "!("+focused+")")
 	pressed("false")
 	ab("", "set", "viewport", "390", "844")
+	wait(gap + " === 34 && " + fits)
 	tap()
 	check("the third tap must show it again", focused)
 	pressed("false") // the page did not get lower: the phone hid the keyboard but kept the focus
 	tap()
 	check("a tap must ask for the keyboard again", focused)
+	check("a kept focus without the keyboard leaves the keys high", gap+" === 34 || "+gap)
 	eval("document.activeElement.blur(); true")
 	// The phone is turned while the keyboard is there: the key still hides it.
 	tap()
