@@ -537,6 +537,10 @@ func (d *daemon) answerAlertAs(alertID int64, idx int, tapped int64, outcome str
 	case toggleOption(opt):
 		// A box: the question stays, and so does the alert, with the box
 		// as the screen shows it now.
+		if err := d.ownerGuard(ctx); err != nil {
+			respond("Not sent: "+err.Error()+".", true)
+			return false
+		}
 		if err := d.rx.SendKeys(ctx, pane.Session, pane.Block, opt.Keys...); err != nil {
 			d.log.Warn("alert: send keys", "err", err)
 			respond("Could not press the keys.", true)
@@ -552,6 +556,10 @@ func (d *daemon) answerAlertAs(alertID int64, idx int, tapped int64, outcome str
 		}
 		return true
 	default:
+		if err := d.ownerGuard(ctx); err != nil {
+			respond("Not sent: "+err.Error()+".", true)
+			return false
+		}
 		if err := d.rx.SendKeys(ctx, pane.Session, pane.Block, opt.Keys...); err != nil {
 			d.log.Warn("alert: send keys", "err", err)
 			respond("Could not press the keys.", true)
@@ -724,6 +732,9 @@ func (d *daemon) pressRow(ctx context.Context, th store.Thread, pane store.Pane,
 		f.PromptOpen, f.AlertMatches = p.State == "blocked", true
 		if ok, reason := inbound.Check(inbound.ActPromptAnswer, f); !ok {
 			return errors.New(reason)
+		}
+		if err := d.ownerGuard(ctx); err != nil {
+			return err
 		}
 		if cur == target {
 			return d.rx.SendKeys(ctx, pane.Session, pane.Block, "enter")

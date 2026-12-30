@@ -163,8 +163,9 @@ func (d *daemon) readStartupMenu(ctx context.Context, st rex.Started) (startupMe
 	return m, ok, nil
 }
 
-// startupSafe is the check before each key: typing is not paused, and the
-// pane's foreground process is the agent that /new started.
+// startupSafe is the check before each key: typing is not paused, the
+// pane's foreground process is the agent that /new started, and the stored
+// owner is still the paired one (checked after the Process read).
 func (d *daemon) startupSafe(ctx context.Context, st rex.Started, rt agents.Runtime, expectedPID int) error {
 	if d.paused.Load() {
 		return errPausedBefore
@@ -176,7 +177,7 @@ func (d *daemon) startupSafe(ctx context.Context, st rex.Started, rt agents.Runt
 	if got, ok := registry.Detect(d.rules, p.Foreground); !ok || got != rt || expectedPID <= 0 || p.Foreground.PID != expectedPID {
 		return errGoneBefore
 	}
-	return nil
+	return d.ownerGuard(ctx)
 }
 
 // answerStartup picks answer target of the question id on the pane's screen:
@@ -184,7 +185,8 @@ func (d *daemon) startupSafe(ctx context.Context, st rex.Started, rt agents.Runt
 // Enter, and waits until the question is gone. It returns errStartupGone when
 // the question is not (or no longer) on the screen, errStartupStuck when a
 // key shows no effect, errPausedBefore or errGoneBefore from the check
-// before a key, and errRetryBefore when a call fails.
+// before a key (errOwnerChanged when the stored owner changed), and
+// errRetryBefore when a call fails or the owner could not be checked.
 func (d *daemon) answerStartup(ctx context.Context, st rex.Started, rt agents.Runtime, expectedPID int, id string, target int) error {
 	m, ok, err := d.readStartupMenu(ctx, st)
 	switch {

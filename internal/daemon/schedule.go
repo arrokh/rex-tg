@@ -196,6 +196,11 @@ func (d *daemon) tickSchedules(now time.Time) {
 	if d.ownerUser == 0 {
 		return
 	}
+	if ok, err := d.ownerStillPaired(d.ctx); err != nil || !ok {
+		// queueText already refuses the text after unpair; this also
+		// stops the live "Missed" and "Sending" notes.
+		return
+	}
 	d.loadSchedules()
 	for id, s := range d.sched {
 		at := time.Unix(s.At, 0)
@@ -228,18 +233,24 @@ func (d *daemon) tickSchedules(now time.Time) {
 	}
 }
 
-// sayQuiet posts a note in a topic without sound (worker).
+// sayQuiet posts a note in a topic without sound (worker). The note
+// rechecks the stored owner inside the sender closure, at dispatch: the
+// tick-start check cannot see an unpair that lands while the note waits
+// in the sender queue, and a rate-limit retry re-runs the closure.
 func (d *daemon) sayQuiet(th store.Thread, html string) {
 	chat, topic := th.ChatID, th.MessageThreadID
 	d.spawn(func() {
 		err := d.snd.Call(sender.PriorityAnswer, func(ctx context.Context, tg *telegram.Client) error {
+			if err := d.ownerGuardCheck(ctx); err != nil {
+				return err
+			}
 			m, err := tg.SendMessage(telegram.WithSource(ctx, "schedule"), telegram.SendMessageParams{
 				ChatID: chat, MessageThreadID: topic, Text: html, ParseMode: "HTML", DisableNotification: true,
 			})
 			d.noteDirect(topic, m.MessageID)
 			return err
 		})
-		if err != nil && d.ctx.Err() == nil {
+		if err != nil && d.ctx.Err() == nil && !errors.Is(err, errOwnerChanged) && !errors.Is(err, errOwnerCheck) {
 			d.log.Warn("schedules: note", "err", err)
 		}
 	})

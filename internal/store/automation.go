@@ -202,7 +202,27 @@ WHERE id=? AND owner=? AND revision=? AND state='active'`, s.now().UnixMilli(), 
 // ClaimClockRun records a launch intent and advances the cursor in one
 // transaction. No caller starts external work when claimed is false.
 func (s *Store) ClaimClockRun(ctx context.Context, owner int64, id string, revision int64, now time.Time) (run automation.Run, claimed bool, err error) {
+	return s.claimClockRun(ctx, 0, false, owner, id, revision, now)
+}
+
+// ClaimClockRunIfOwnerChat is ClaimClockRun, but only while ownerChat is
+// still the paired owner's chat, checked in the same transaction as the
+// claim (the EnqueueIfOwnerChat pattern): an unpair committing between a
+// caller's owner check and the claim leaves no claim row and does not
+// advance the cursor. claimed is false, with no error, when the owner
+// changed.
+func (s *Store) ClaimClockRunIfOwnerChat(ctx context.Context, ownerChat, owner int64, id string, revision int64, now time.Time) (run automation.Run, claimed bool, err error) {
+	return s.claimClockRun(ctx, ownerChat, true, owner, id, revision, now)
+}
+
+func (s *Store) claimClockRun(ctx context.Context, ownerChat int64, checkOwner bool, owner int64, id string, revision int64, now time.Time) (run automation.Run, claimed bool, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx) error {
+		if checkOwner {
+			paired, err := ownerChatStillPaired(ctx, tx, ownerChat)
+			if err != nil || !paired {
+				return err
+			}
+		}
 		d, err := getAutomation(ctx, tx, owner, id)
 		if err != nil || d.Revision != revision || d.State != automation.Active {
 			return err
@@ -315,10 +335,29 @@ WHERE r.id=? AND a.owner=? AND r.origin=t.current_conversation_id)`, notice.Thre
 // ready transition. A new revision gets a new baseline, but a previously
 // claimed generation does not run again. The caller validates source identity.
 func (s *Store) ObserveAutomation(ctx context.Context, owner int64, id string, revision int64, sample automation.Observation, now time.Time) (run automation.Run, claimed bool, err error) {
+	return s.observeAutomation(ctx, 0, false, owner, id, revision, sample, now)
+}
+
+// ObserveAutomationIfOwnerChat is ObserveAutomation, but only while
+// ownerChat is still the paired owner's chat, checked in the same
+// transaction as the observation and claim: after unpair it writes no
+// baseline, poll time, or claim row. claimed is false, with no error,
+// when the owner changed.
+func (s *Store) ObserveAutomationIfOwnerChat(ctx context.Context, ownerChat, owner int64, id string, revision int64, sample automation.Observation, now time.Time) (run automation.Run, claimed bool, err error) {
+	return s.observeAutomation(ctx, ownerChat, true, owner, id, revision, sample, now)
+}
+
+func (s *Store) observeAutomation(ctx context.Context, ownerChat int64, checkOwner bool, owner int64, id string, revision int64, sample automation.Observation, now time.Time) (run automation.Run, claimed bool, err error) {
 	if !sample.Valid() {
 		return run, false, errors.New("invalid automation observation")
 	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
+		if checkOwner {
+			paired, err := ownerChatStillPaired(ctx, tx, ownerChat)
+			if err != nil || !paired {
+				return err
+			}
+		}
 		d, err := getAutomation(ctx, tx, owner, id)
 		if err != nil || d.Revision != revision || d.State != automation.Active || d.Trigger.Kind != automation.Event {
 			return err
@@ -487,7 +526,24 @@ func (s *Store) DueAutomationDefinitions(ctx context.Context, owner int64, now t
 // DeferAutomationPoll backs off a source read error without changing its
 // observation baseline or claiming an occurrence.
 func (s *Store) DeferAutomationPoll(ctx context.Context, owner int64, id string, revision int64, now time.Time) error {
+	return s.deferAutomationPoll(ctx, 0, false, owner, id, revision, now)
+}
+
+// DeferAutomationPollIfOwnerChat is DeferAutomationPoll, but only while
+// ownerChat is still the paired owner's chat, checked in the same
+// transaction: after unpair the poll state is left alone.
+func (s *Store) DeferAutomationPollIfOwnerChat(ctx context.Context, ownerChat, owner int64, id string, revision int64, now time.Time) error {
+	return s.deferAutomationPoll(ctx, ownerChat, true, owner, id, revision, now)
+}
+
+func (s *Store) deferAutomationPoll(ctx context.Context, ownerChat int64, checkOwner bool, owner int64, id string, revision int64, now time.Time) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		if checkOwner {
+			paired, err := ownerChatStillPaired(ctx, tx, ownerChat)
+			if err != nil || !paired {
+				return err
+			}
+		}
 		d, err := getAutomation(ctx, tx, owner, id)
 		if err != nil || d.Revision != revision || d.State != automation.Active || d.Trigger.Kind != automation.Event {
 			return err

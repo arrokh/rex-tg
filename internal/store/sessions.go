@@ -324,8 +324,30 @@ func getThread(ctx context.Context, q querier, id int64) (Thread, error) {
 // that is still the current session of another open topic. In one transaction
 // it writes the thread row, then conversation.thread_id.
 func (s *Store) LinkTopic(ctx context.Context, chatID, messageThreadID, convID int64, name string, now time.Time) (Thread, error) {
+	return s.linkTopic(ctx, 0, false, chatID, messageThreadID, convID, name, now)
+}
+
+// LinkTopicIfOwnerChat is LinkTopic, but only while ownerChat is still the
+// paired owner's chat, checked in the same transaction as the link (the
+// EnqueueIfOwnerChat pattern): an unpair committing between a caller's
+// owner check and the link cannot leave a topic linked to the old chat.
+// ErrOwnerNotPaired means nothing was written.
+func (s *Store) LinkTopicIfOwnerChat(ctx context.Context, ownerChat, chatID, messageThreadID, convID int64, name string, now time.Time) (Thread, error) {
+	return s.linkTopic(ctx, ownerChat, true, chatID, messageThreadID, convID, name, now)
+}
+
+func (s *Store) linkTopic(ctx context.Context, ownerChat int64, checkOwner bool, chatID, messageThreadID, convID int64, name string, now time.Time) (Thread, error) {
 	var out Thread
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if checkOwner {
+			owner, err := ownerChatStillPaired(ctx, tx, ownerChat)
+			if err != nil {
+				return err
+			}
+			if !owner {
+				return ErrOwnerNotPaired
+			}
+		}
 		c, err := getConv(ctx, tx, convID)
 		if err != nil {
 			return err
@@ -364,9 +386,29 @@ func (s *Store) LinkTopic(ctx context.Context, chatID, messageThreadID, convID i
 // It creates a local link for an unknown topic, or reuses an offline/closed
 // link. It refuses live topics and conversations currently linked elsewhere.
 func (s *Store) AttachToTopic(ctx context.Context, paneID, chatID, messageThreadID, convID int64, name string, now time.Time) (Thread, error) {
+	return s.attachToTopic(ctx, 0, false, paneID, chatID, messageThreadID, convID, name, now)
+}
+
+// AttachToTopicIfOwnerChat is AttachToTopic, but only while ownerChat is
+// still the paired owner's chat, checked in the same transaction as the
+// bind. ErrOwnerNotPaired means nothing was written.
+func (s *Store) AttachToTopicIfOwnerChat(ctx context.Context, ownerChat, paneID, chatID, messageThreadID, convID int64, name string, now time.Time) (Thread, error) {
+	return s.attachToTopic(ctx, ownerChat, true, paneID, chatID, messageThreadID, convID, name, now)
+}
+
+func (s *Store) attachToTopic(ctx context.Context, ownerChat int64, checkOwner bool, paneID, chatID, messageThreadID, convID int64, name string, now time.Time) (Thread, error) {
 	var out Thread
 	var events []metrics.Event
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if checkOwner {
+			owner, err := ownerChatStillPaired(ctx, tx, ownerChat)
+			if err != nil {
+				return err
+			}
+			if !owner {
+				return ErrOwnerNotPaired
+			}
+		}
 		p, err := getPane(ctx, tx, paneID)
 		if err != nil {
 			return err

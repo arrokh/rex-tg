@@ -93,6 +93,12 @@ func (d *daemon) storedOwnerChat(ctx context.Context) int64 {
 	return chat
 }
 
+// errCorruptOwnerChat marks a stored owner_chat_id that is not a number.
+// It is not a transient read error: refetching an update cannot fix it, so
+// intake drops the update instead of wedging on it (see intakeOwner).
+// Every other caller treats it like any check failure and fails closed.
+var errCorruptOwnerChat = errors.New("stored owner_chat_id is corrupt")
+
 // storedOwnerChatErr is storedOwnerChat with the read error kept: nobody
 // paired is (0, nil), while a store error or a corrupt stored value is an
 // error, not "no owner".
@@ -106,9 +112,67 @@ func (d *daemon) storedOwnerChatErr(ctx context.Context) (int64, error) {
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("stored owner_chat_id %q: %w", v, err)
+		return 0, fmt.Errorf("%w: %q: %w", errCorruptOwnerChat, v, err)
 	}
 	return n, nil
+}
+
+// errOwnerChanged stops a live action whose pairing was revoked after the
+// daemon cached the owner. It is a sentinel: topic create and delete return
+// it from the sender closure, where a plain error would read as an unknown
+// Telegram outcome, and their callers handle it before that error path.
+var (
+	errOwnerChanged = errors.New("the paired owner changed")
+	// errOwnerCheck is a store read error at a sender closure, kept apart
+	// from errOwnerChanged so the answer can say the check failed, not
+	// that the owner changed. Both fail closed and neither is a Telegram
+	// outcome.
+	errOwnerCheck = errors.New("the paired owner could not be checked")
+)
+
+// ownerStillPaired reports whether the stored owner chat is still the chat
+// this daemon cached at pairing (d.kb.ownerChat, atomic, so workers may read
+// it). Unpair deletes the stored owner and a different account pairs with a
+// different chat, so both read as changed; the same account pairing again
+// reads as still paired. Nobody paired, or no cached owner, is false. A
+// store read error is returned separately: callers that can refetch or retry
+// must not mistake it for a revocation, and every caller fails closed.
+func (d *daemon) ownerStillPaired(ctx context.Context) (bool, error) {
+	chat, err := d.storedOwnerChatErr(ctx)
+	if err != nil {
+		return false, err
+	}
+	cached := d.kb.ownerChat.Load()
+	return cached != 0 && chat == cached, nil
+}
+
+// ownerGuard is ownerStillPaired as an error for a live key or paste: a
+// changed owner is errOwnerChanged, and a read error fails closed as
+// errRetryBefore, like the other checks before a key.
+func (d *daemon) ownerGuard(ctx context.Context) error {
+	ok, err := d.ownerStillPaired(ctx)
+	if err != nil {
+		return errRetryBefore
+	}
+	if !ok {
+		return errOwnerChanged
+	}
+	return nil
+}
+
+// ownerGuardCheck is ownerGuard with a read error kept apart as
+// errOwnerCheck, for callers that must tell "the owner changed" from
+// "the owner could not be checked" (the recreate exit inputs, whose
+// failure handling completes the operation instead of wedging it).
+func (d *daemon) ownerGuardCheck(ctx context.Context) error {
+	ok, err := d.ownerStillPaired(ctx)
+	if err != nil {
+		return errOwnerCheck
+	}
+	if !ok {
+		return errOwnerChanged
+	}
+	return nil
 }
 
 // ownerTopic reports whether th is a topic of the paired owner's chat.

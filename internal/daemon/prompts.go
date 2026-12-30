@@ -377,6 +377,10 @@ func (d *daemon) answerWithText(th store.Thread, al store.Alert, text, tag strin
 		say("This question takes only its answers: tap one.")
 		return
 	}
+	if err := d.ownerGuard(ctx); err != nil {
+		say("Not sent: " + err.Error() + ".")
+		return
+	}
 	if err := d.rx.SendKeys(ctx, pane.Session, pane.Block, field); err != nil {
 		say("Could not press the keys.")
 		return
@@ -425,6 +429,10 @@ func (d *daemon) answerWithText(th store.Thread, al store.Alert, text, tag strin
 		return
 	}
 	line := strings.Join(strings.Fields(text), " ") // a newline would answer early
+	if err := d.ownerGuard(ctx); err != nil {
+		say("Not sent: " + err.Error() + ".")
+		return
+	}
 	if err := d.rx.Paste(ctx, pane.Session, pane.Block, line); err != nil {
 		say("Could not type the answer.")
 		return
@@ -434,6 +442,10 @@ func (d *daemon) answerWithText(th store.Thread, al store.Alert, text, tag strin
 	}
 	if !onField(false) { // the field now holds the text, so the screen differs
 		say("Not sent: the question changed after your text was typed. Check it on the Mac.")
+		return
+	}
+	if err := d.ownerGuard(ctx); err != nil {
+		say("Not sent: " + err.Error() + ". Your text is in the field; check it on the Mac.")
 		return
 	}
 	if err := d.rx.SendKeys(ctx, pane.Session, pane.Block, "enter"); err != nil {

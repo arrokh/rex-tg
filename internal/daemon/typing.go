@@ -803,6 +803,13 @@ func (d *daemon) safeKey(ctx context.Context, pane store.Pane) error {
 		return err
 	}
 	paused, front, err := d.safeNow(ctx, pane)
+	if err == nil && !paused && front {
+		// After the last Rex read, as in deliveryCheck: a vim settle key
+		// is a live key, and unpair must stop the next one.
+		if err := d.ownerGuard(ctx); err != nil {
+			return err
+		}
+	}
 	switch {
 	case err != nil:
 		return errRetryBefore
@@ -822,7 +829,8 @@ func (d *daemon) safeKey(ctx context.Context, pane store.Pane) error {
 // typing: the worker can wait for the pane lock after the typing
 // transition while unpair refuses the row, and neither the paste nor Enter
 // had reached Rex then. A read error fails closed. Callers pressing keys
-// for a live command pass 0 and get the binding checks only.
+// for a live command pass 0 and get the binding checks plus the stored
+// owner recheck.
 func (d *daemon) deliveryCheck(ctx context.Context, threadID, updateID int64, pane store.Pane) error {
 	if ctx.Err() != nil {
 		return errTargetBefore
@@ -845,7 +853,11 @@ func (d *daemon) deliveryCheck(ctx context.Context, threadID, updateID int64, pa
 	if updateID != 0 {
 		return d.rowStillTyping(ctx, updateID)
 	}
-	return nil
+	// A live command has no row for unpair to refuse, so it rechecks the
+	// stored owner here, after the last Rex read and right before the key
+	// or paste this check guards. Queued rows keep their row check above:
+	// unpair ends the row itself.
+	return d.ownerGuard(ctx)
 }
 
 // bindingStillCurrent re-reads the thread and pane binding from the store
