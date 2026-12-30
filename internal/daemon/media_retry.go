@@ -93,13 +93,21 @@ func fileRetryNotice(th store.Thread, updateID, attempt int64) store.OutboxItem 
 	}
 }
 
-func (d *daemon) enqueueFileRetryNotice(th store.Thread, updateID, attempt int64) bool {
-	if _, _, err := d.st.Enqueue(d.ctx, fileRetryNotice(th, updateID, attempt)); err != nil {
+// enqueueFileRetryNoticeIfOwner queues a failed-download retry notice
+// only while th is still the paired owner's topic, checked in the
+// insert's transaction, so a download that fails after unpair queues
+// nothing behind the unpair cleanup. queued is false with a nil error
+// when the owner changed; the marker stays for startup recovery.
+func (d *daemon) enqueueFileRetryNoticeIfOwner(th store.Thread, updateID, attempt int64) (queued bool, err error) {
+	_, _, owner, err := d.st.EnqueueIfOwnerChat(d.ctx, fileRetryNotice(th, updateID, attempt), th.ChatID)
+	if err != nil {
 		d.log.Warn("enqueue file retry", "thread", th.ID, "err", err)
-		return false
+		return false, err
 	}
-	d.snd.Wake()
-	return true
+	if owner {
+		d.snd.Wake()
+	}
+	return owner, nil
 }
 
 func (d *daemon) clearFileRetry(updateID int64) {
@@ -124,12 +132,17 @@ func (d *daemon) fileDownloadFailed(th store.Thread, updateID int64, f fileRetry
 		d.replyTopic(th, fmt.Sprintf("file:%d", updateID), fileFailText)
 		return
 	}
-	if _, _, err := d.st.EnqueueWithInboundBody(d.ctx, updateID, body, fileRetryNotice(th, updateID, 0)); err != nil {
+	_, _, owner, err := d.st.EnqueueWithInboundBodyIfOwnerChat(d.ctx, updateID, body, fileRetryNotice(th, updateID, 0), th.ChatID)
+	if err != nil {
 		d.log.Warn("enqueue file retry", "thread", th.ID, "err", err)
 		d.replyTopic(th, fmt.Sprintf("file:%d", updateID), fileFailText)
 		return
 	}
-	d.snd.Wake()
+	if owner {
+		d.snd.Wake()
+	}
+	// Not the paired owner's topic any more: no notice, and the marker
+	// stays for startup recovery to clear.
 }
 
 // recoverMediaWork restores a retry button for interrupted file workers and
@@ -156,18 +169,50 @@ func (d *daemon) recoverMediaWork(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("recover file topic: %w", err)
 		}
-		if queued || th.Status == store.ThreadClosed || fileRetryExpiry(d.now(), in.CreatedAt) {
+		owner, err := d.ownerTopicErr(ctx, th)
+		if err != nil {
+			// Not knowing whose topic this is must not clear the
+			// marker: it may be the paired owner's, and clearing it
+			// loses the retry for good. Keep it for the next start
+			// and go on; an error here would stop startup.
+			d.log.Warn("recover media work: owner check failed, marker kept",
+				"thread", th.ID, "update", in.UpdateID, "err", err)
+			continue
+		}
+		if queued || th.Status == store.ThreadClosed || fileRetryExpiry(d.now(), in.CreatedAt) || !owner {
+			// A previous owner's topic gets no recovery notice. Clear
+			// the marker and go on: an error here would stop startup.
+			if !owner {
+				d.log.Info("recover media work: previous owner's topic, marker cleared",
+					"thread", th.ID, "update", in.UpdateID)
+			}
 			d.clearFileRetry(in.UpdateID)
 			continue
 		}
+		// The enqueues are conditional on the owner still being paired,
+		// in the insert's transaction: an unpair landing after the check
+		// above queues nothing behind its cleanup, and the marker is
+		// cleared here instead.
 		if in.Kind == "voice" {
-			if !d.mediaWorkNotice(th, in.UpdateID, fmt.Sprintf("voice-interrupted:%d", in.UpdateID), voiceInterruptedText) {
+			noticeQueued, err := d.mediaWorkNoticeIfOwner(th, in.UpdateID, fmt.Sprintf("voice-interrupted:%d", in.UpdateID), voiceInterruptedText)
+			if err != nil {
 				return errors.New("recover voice note: could not queue interruption notice")
+			}
+			if !noticeQueued {
+				d.log.Info("recover media work: owner changed, marker cleared",
+					"thread", th.ID, "update", in.UpdateID)
+				d.clearFileRetry(in.UpdateID)
 			}
 			continue
 		}
-		if !d.enqueueFileRetryNotice(th, in.UpdateID, 0) {
+		noticeQueued, err := d.enqueueFileRetryNoticeIfOwner(th, in.UpdateID, 0)
+		if err != nil {
 			return errors.New("recover file download: could not queue retry notice")
+		}
+		if !noticeQueued {
+			d.log.Info("recover media work: owner changed, marker cleared",
+				"thread", th.ID, "update", in.UpdateID)
+			d.clearFileRetry(in.UpdateID)
 		}
 	}
 	return nil
@@ -257,7 +302,7 @@ func (d *daemon) fileRetryDone(e evFileRetryDone) {
 			}
 			return
 		}
-		if d.enqueueFileRetryNotice(e.thread, e.updateID, e.callbackUpdateID) {
+		if queued, _ := d.enqueueFileRetryNoticeIfOwner(e.thread, e.updateID, e.callbackUpdateID); queued {
 			d.removeButtons(e.chatID, e.messageID)
 		}
 		return

@@ -615,9 +615,26 @@ func (d *daemon) react(in store.Inbound, emoji string) {
 }
 
 // replyTopic answers in a topic through the outbox. The key comes from stable
-// inputs (an update id and a tag), so a restart never repeats a reply.
+// inputs (an update id and a tag), so a restart never repeats a reply. A
+// topic that is not the paired owner's gets no reply: after unpair the old
+// daemon may still run until the restart, and its replies must not queue
+// fresh notices behind the unpair cleanup that ended the queued ones. The
+// insert itself is conditional on the owner still being paired, in the
+// same transaction, so an unpair landing between the check above and the
+// insert queues nothing either.
 func (d *daemon) replyTopic(th store.Thread, tag, html string) {
-	d.notice(th.ID, "reply:"+tag, html)
+	if !d.ownerTopic(d.ctx, th) {
+		return
+	}
+	it := store.OutboxItem{
+		ThreadID: th.ID, Key: "reply:" + tag, Kind: "notice", Silent: true,
+		Parts: []store.PartContent{{Content: html, Format: store.FormatHTML}},
+	}
+	if _, _, owner, err := d.st.EnqueueIfOwnerChat(d.ctx, it, th.ChatID); err != nil {
+		d.log.Warn("enqueue reply", "thread", th.ID, "err", err)
+	} else if owner {
+		d.snd.Wake()
+	}
 }
 
 // startTyping sets the row to typing and pastes the text and Enter in a
