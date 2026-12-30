@@ -328,7 +328,7 @@ func TestRecreateCodexResumesExactConversationInSameTopic(t *testing.T) {
 		t.Fatalf("replacement Codex pane = %+v, found=%v err=%v", pane, ok, err)
 	}
 	if e.countText(topic, "Ready to recreate") != 1 || len(e.tg.Calls("createForumTopic")) != creates ||
-		len(e.tg.Calls("closeForumTopic")) != 0 || e.countRex("window", "new") != 1 {
+		e.countRex("window", "new") != 1 {
 		t.Fatal("Codex recreate replayed transcript history, changed the original topic, or launched more than once")
 	}
 	if !slices.Equal(e.pastes(), []string{"/quit"}) || !slices.Equal(e.keys(), []string{"enter"}) {

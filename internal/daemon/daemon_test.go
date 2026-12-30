@@ -420,7 +420,7 @@ func TestNewTerminalSessionTopics(t *testing.T) {
 			var thread int64
 			e.waitFor("automatically opened topic", func() bool {
 				for _, topic := range e.tg.Topics(chatID) {
-					if !topic.Closed && !topic.Deleted {
+					if !topic.Deleted {
 						thread = topic.ThreadID
 						return true
 					}
@@ -954,6 +954,38 @@ func TestPhotoIsDownloadedAndItsPathTyped(t *testing.T) {
 		t.Errorf("file mode %v lets others read it", fi.Mode())
 	}
 	e.waitFor("Enter", func() bool { return len(e.keys()) == 1 })
+}
+
+// A photo without a caption is typed as its path only. The path starts with a
+// slash, but it is no command: it joins the running turn, and so does what
+// waits behind it.
+func TestPhotoWithoutCaptionJoinsTheRunningTurn(t *testing.T) {
+	e, p, thread := piTopicCfg(t, "pi-photo-steer", func(e *env) { e.cfg.InputSettings.WhileBusy = "steer" })
+	working(e, p, thread)
+	e.tg.AddFile("photo-big", "photos/file_1.jpg", []byte("\xff\xd8\xffnot really a jpeg"))
+	e.sendPhoto(thread, 9001, "photo-big", "")
+	e.waitFor("the path typed while the agent works", func() bool { return len(e.pastes()) == 1 })
+	if got := e.pastes()[0]; !strings.HasPrefix(got, e.cfg.UploadDir()+"/") {
+		t.Fatalf("pasted %q, want the path", got)
+	}
+	e.say(thread, "look at the picture")
+	e.waitFor("the message behind it", func() bool { return len(e.pastes()) == 2 })
+
+	// pi writes the prompt when its tool ends, two minutes later. It is still
+	// the photo from Telegram, so the answer goes there.
+	path, late := e.pastes()[0], time.Now().Add(2*time.Minute).UTC().Format("2006-01-02T15:04:05.000Z")
+	p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"user","content":[{"type":"text","text":%s}]}}`, p.nextID(), late, jstr(path)))
+	e.waitFor("the photo's reaction", func() bool {
+		for _, c := range e.tg.Calls("setMessageReaction") {
+			if id, _ := c.Params["message_id"].(float64); int64(id) == 9001 {
+				return true
+			}
+		}
+		return false
+	})
+	if e.hasText(thread, "In use on the Mac") {
+		t.Error("the photo counts as typed on the Mac")
+	}
 }
 
 func TestVoiceNoteOffersHexSetupAndCanDecline(t *testing.T) {
@@ -1537,7 +1569,7 @@ func TestSteeredCommentaryIsPostedBesideProgress(t *testing.T) {
 	e, p, thread := piTopicCfg(t, "pi-steered-answer", func(e *env) { e.cfg.InputSettings.WhileBusy = "steer" })
 	p.User("start work")
 	p.ToolCall("c1", "sleep 5")
-	initialProgress := e.waitText(thread, "⏳ Working…")
+	e.waitText(thread, "⏳ Working…")
 
 	postSteeredAnswer := func(questionText, answerText, callID string) tgtest.Message {
 		t.Helper()
@@ -1566,43 +1598,54 @@ func TestSteeredCommentaryIsPostedBesideProgress(t *testing.T) {
 			}
 			return false
 		})
-		if m, ok := e.message(initialProgress.ID); !ok || m.Deleted || m.Text != "⏳ Working…" {
-			t.Fatalf("static progress changed after the answer: %+v", m)
-		}
+		e.waitFor("the working message below the answer", func() bool {
+			ms := e.botMessages(thread)
+			return ms[len(ms)-1].Text == "⏳ Working…" && e.countText(thread, "⏳ Working…") == 1
+		})
 		return answer
 	}
 
 	postSteeredAnswer("quick question one", "The separate answer one", "c2")
-	if m, ok := e.message(initialProgress.ID); !ok || m.Deleted || m.Text != "⏳ Working…" {
-		t.Fatalf("progress message should remain static: %+v", m)
-	}
 	postSteeredAnswer("quick question two", "The separate answer two", "c3")
 }
 
-// A progress message is static: alerts, state changes, and messages do not
-// edit or repost it. Only the final summary replaces it.
-func TestProgressRemainsStaticAfterAlertsAndMessages(t *testing.T) {
-	e, p, thread := piTopicCfg(t, "pi-static-progress", func(e *env) { e.cfg.InputSettings.WhileBusy = "steer" })
+// The working message stays the last message of the topic: it moves below a
+// newer message, and there is always one of it. An open prompt stays last,
+// because its buttons wait for the user.
+func TestWorkingMessageStaysLast(t *testing.T) {
+	e, p, thread := piTopicCfg(t, "pi-progress-last", func(e *env) { e.cfg.InputSettings.WhileBusy = "steer" })
 	p.User("busy work")
 	p.ToolCall("c1", "sleep 5")
-	progress := e.waitText(thread, "⏳ Working…")
+	e.waitText(thread, "⏳ Working…")
+	last := func() string {
+		var text string
+		for _, m := range e.tg.Messages(chatID) {
+			if m.ThreadID == thread && !m.Deleted {
+				text = m.Text
+			}
+		}
+		return text
+	}
+
+	e.say(thread, "one more thing")
+	e.waitFor("the working message below the user's message", func() bool { return last() == "⏳ Working…" })
 
 	e.setScreen(permScreen)
 	e.setStatus("blocked", "permission")
 	e.waitText(thread, "Permission needed")
-	if m, ok := e.message(progress.ID); !ok || m.Deleted || m.Text != "⏳ Working…" {
-		t.Fatalf("alert changed static progress: %+v", m)
-	}
+	e.never("the working message below an open prompt", 400*time.Millisecond, func() bool { return last() == "⏳ Working…" })
 	e.setScreen("")
 	e.setStatus("working", "")
-	id := e.say(thread, "one more thing")
-	e.waitFor("the message typed while the agent works", func() bool { return len(e.pastes()) == 1 })
-	if m, ok := e.message(progress.ID); !ok || m.Deleted || m.Text != "⏳ Working…" {
-		t.Fatalf("message %d changed static progress: %+v", id, m)
-	}
+	e.waitFor("the working message below the answered prompt", func() bool { return last() == "⏳ Working…" })
+
+	sends := len(e.tg.Calls("sendMessage"))
+	e.never("a move without a newer message", 400*time.Millisecond, func() bool { return len(e.tg.Calls("sendMessage")) > sends })
 	if n := e.countText(thread, "⏳ Working…"); n != 1 {
 		t.Fatalf("found %d working messages, want one", n)
 	}
+	p.Final("all done")
+	e.waitText(thread, "all done")
+	e.waitFor("the end of the working message", func() bool { return e.countText(thread, "⏳ Working…") == 0 })
 }
 
 // No hook says that a prompt was answered (Claude Code and Codex report
@@ -2172,17 +2215,9 @@ func TestAgentLeavesAndReturnsInNewTopic(t *testing.T) {
 	e, p, oldThread := piTopic(t, "pi-leave")
 	e.setProcess("zsh", "-zsh", 777)
 	e.waitText(oldThread, "pi stopped: it exited, and the pane is still open.")
-	e.waitFor("the stopped topic to close in Telegram and rex-tg", func() bool {
+	e.waitFor("the stopped topic to close", func() bool {
 		th, ok, _ := e.peek().ThreadByTopic(context.Background(), chatID, oldThread)
-		if !ok || th.Status != store.ThreadClosed {
-			return false
-		}
-		for _, tp := range e.tg.Topics(chatID) {
-			if tp.ThreadID == oldThread {
-				return tp.Closed
-			}
-		}
-		return false
+		return ok && th.Status == store.ThreadClosed
 	})
 	if len(e.pastes()) != 0 {
 		t.Errorf("typed into a shell: %v", e.pastes())
@@ -2222,9 +2257,6 @@ func TestDeletedTopicClosesThread(t *testing.T) {
 	// nothing is typed either.
 	e.say(thread, "hello")
 	e.never("typing into a pane for a closed topic", 800*time.Millisecond, func() bool { return len(e.pastes()) > 0 })
-	if got := len(e.tg.Calls("closeForumTopic")); got != 0 {
-		t.Errorf("Telegram-deleted topic got %d close calls", got)
-	}
 }
 
 func TestConflictStopsTheDaemon(t *testing.T) {
@@ -2879,17 +2911,9 @@ func TestPaneClosedClosesTopicAndKeepsHistory(t *testing.T) {
 	e, _, thread := piTopic(t, "pi-closed")
 	e.fake.On([]string{"block", "ls"}, `{"blocks":[]}`, 0)
 	e.waitText(thread, "pi stopped: its Rex pane was closed.")
-	e.waitFor("the Telegram topic and rex-tg link to close", func() bool {
+	e.waitFor("the topic to close", func() bool {
 		th, ok, _ := e.peek().ThreadByTopic(context.Background(), chatID, thread)
-		if !ok || th.Status != store.ThreadClosed {
-			return false
-		}
-		for _, tp := range e.tg.Topics(chatID) {
-			if tp.ThreadID == thread {
-				return tp.Closed
-			}
-		}
-		return false
+		return ok && th.Status == store.ThreadClosed
 	})
 	if !e.hasText(thread, "ready") {
 		t.Fatal("closing the topic removed its Telegram history")
@@ -2934,17 +2958,9 @@ func TestStartupClosesOfflineTopicAfterRestart(t *testing.T) {
 		}
 	})
 	e.start()
-	e.waitFor("the interrupted Telegram close and local detach", func() bool {
+	e.waitFor("the interrupted close", func() bool {
 		th, ok, _ := e.peek().ThreadByTopic(context.Background(), chatID, thread)
-		if !ok || th.Status != store.ThreadClosed {
-			return false
-		}
-		for _, tp := range e.tg.Topics(chatID) {
-			if tp.ThreadID == thread {
-				return tp.Closed
-			}
-		}
-		return false
+		return ok && th.Status == store.ThreadClosed
 	})
 	if !e.hasText(thread, "ready") {
 		t.Error("restart cleanup removed Telegram history")
@@ -2973,96 +2989,38 @@ func TestStartupClosesOfflineTopicAfterRestart(t *testing.T) {
 	e.waitText(newThread, "ready")
 }
 
-func TestCloseTopicFailureStillDetachesLocally(t *testing.T) {
+// A daemon stop between the local close and the end of its cleanup leaves the
+// marker. The next start closes the topic again.
+func TestPendingTopicCloseFinishesAfterRestart(t *testing.T) {
 	e := newEnvSerial(t)
 	e.seedOwner()
-	p := e.newPi("pi-close-fails")
+	p := e.newPi("pi-close-pending")
 	p.User("start")
 	p.Final("ready")
 	e.start()
 	e.hookPi(p, "startup")
 	thread := e.openTopic()
 	e.waitText(thread, "ready")
-	e.tg.FailNext("closeForumTopic", 1, 502, "bad gateway", 0)
-	e.fake.On([]string{"block", "ls"}, `{"blocks":[]}`, 0)
-	e.waitText(thread, "pi stopped: its Rex pane was closed.")
-	e.waitFor("the local topic link to close", func() bool {
-		th, ok, _ := e.peek().ThreadByTopic(context.Background(), chatID, thread)
-		return ok && th.Status == store.ThreadClosed
-	})
-	if got := len(e.tg.Calls("closeForumTopic")); got != 1 {
-		t.Errorf("closeForumTopic calls = %d, want one attempt", got)
-	}
-	for _, tp := range e.tg.Topics(chatID) {
-		if tp.ThreadID == thread && tp.Closed {
-			t.Error("fake Telegram topic closed despite the failed API call")
-		}
-	}
-	closedThread, ok, err := e.peek().ThreadByTopic(context.Background(), chatID, thread)
-	if err != nil || !ok {
-		t.Fatalf("closed thread: %+v, ok %v, err %v", closedThread, ok, err)
-	}
-	if _, exists, err := e.peek().Get(context.Background(), fmt.Sprintf("topic_close_pending:%d", closedThread.ID)); err != nil || !exists {
-		t.Fatalf("failed close should remain pending: exists %v, err %v", exists, err)
-	}
 	e.stop()
+	var id int64
 	e.withStore(func(st *store.Store) {
-		// Simulate a registry resume that persisted live before its core event.
-		if err := st.SetThreadStatus(context.Background(), closedThread.ID, store.ThreadLive); err != nil {
+		th, ok, err := st.ThreadByTopic(context.Background(), chatID, thread)
+		if err != nil || !ok {
+			t.Fatalf("topic: %+v, ok %v, err %v", th, ok, err)
+		}
+		id = th.ID
+		// The thread is still live: a resume raced with the close.
+		if err := st.Set(context.Background(), fmt.Sprintf("topic_close_pending:%d", id), "1"); err != nil {
 			t.Fatal(err)
 		}
 	})
 	e.start()
-	e.waitFor("restart retry to close Telegram and clear its marker", func() bool {
-		for _, tp := range e.tg.Topics(chatID) {
-			if tp.ThreadID != thread || !tp.Closed {
-				continue
-			}
-			if _, exists, err := e.peek().Get(context.Background(), fmt.Sprintf("topic_close_pending:%d", closedThread.ID)); err == nil && !exists {
-				return true
-			}
-		}
-		return false
+	st := e.peek()
+	e.waitFor("the restart to close the topic and clear its marker", func() bool {
+		th, ok, _ := st.ThreadByTopic(context.Background(), chatID, thread)
+		_, pending, err := st.Get(context.Background(), fmt.Sprintf("topic_close_pending:%d", id))
+		return ok && th.Status == store.ThreadClosed && err == nil && !pending
 	})
-	if got := len(e.tg.Calls("closeForumTopic")); got != 2 {
-		t.Errorf("closeForumTopic calls = %d after retry, want two", got)
-	}
-}
-
-func TestCloseTopicBadRequestIsNotRetried(t *testing.T) {
-	e := newEnvSerial(t)
-	e.seedOwner()
-	p := e.newPi("pi-close-unsupported")
-	p.User("start")
-	p.Final("ready")
-	e.start()
-	e.hookPi(p, "startup")
-	thread := e.openTopic()
-	e.waitText(thread, "ready")
-	e.tg.FailNext("closeForumTopic", 1, 400, "Bad Request: the chat is not a supergroup forum", 0)
-	e.fake.On([]string{"block", "ls"}, `{"blocks":[]}`, 0)
-	e.waitText(thread, "pi stopped: its Rex pane was closed.")
-	e.waitFor("the rejected remote close to settle locally", func() bool {
-		th, ok, _ := e.peek().ThreadByTopic(context.Background(), chatID, thread)
-		if !ok || th.Status != store.ThreadClosed {
-			return false
-		}
-		_, pending, err := e.peek().Get(context.Background(), fmt.Sprintf("topic_close_pending:%d", th.ID))
-		return err == nil && !pending
-	})
-	if got := len(e.tg.Calls("closeForumTopic")); got != 1 {
-		t.Fatalf("closeForumTopic calls = %d, want one", got)
-	}
-	for _, tp := range e.tg.Topics(chatID) {
-		if tp.ThreadID == thread && tp.Closed {
-			t.Fatal("Telegram topic closed despite the rejected API call")
-		}
-	}
-	e.stop()
-	e.start()
-	if got := len(e.tg.Calls("closeForumTopic")); got != 1 {
-		t.Errorf("closeForumTopic calls after restart = %d, want one", got)
-	}
 }
 
 func TestPairingExpiryUsesTheInjectedClock(t *testing.T) {

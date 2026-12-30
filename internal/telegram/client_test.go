@@ -259,11 +259,8 @@ func TestForumTopics(t *testing.T) {
 	if err := c.EditForumTopic(ctx, chat, a.MessageThreadID, "renamed"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.CloseForumTopic(ctx, chat, a.MessageThreadID); err != nil {
-		t.Fatal(err)
-	}
 	topics := s.Topics(chat)
-	if topics[0].Name != "renamed" || !topics[0].Closed || topics[1].Closed {
+	if topics[0].Name != "renamed" {
 		t.Fatalf("topics = %+v", topics)
 	}
 	s.DeleteTopic(chat, b.MessageThreadID)
@@ -274,7 +271,6 @@ func TestForumTopics(t *testing.T) {
 		}(),
 		"action": c.SendChatAction(ctx, chat, b.MessageThreadID, "typing"),
 		"edit":   c.EditForumTopic(ctx, chat, b.MessageThreadID, "z"),
-		"close":  c.CloseForumTopic(ctx, chat, b.MessageThreadID),
 	} {
 		if telegram.Classify(err) != telegram.ClassThreadNotFound {
 			t.Errorf("%s after DeleteTopic: %v", name, err)

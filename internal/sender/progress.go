@@ -45,7 +45,15 @@ func (s *Sender) Progress(threadID int64, op ProgressOp) {
 		if last != nil && last.kind == Edit {
 			q = q[:len(q)-1]
 		}
-	case Show, Repost:
+	case Repost:
+		if last != nil && last.kind != Edit {
+			s.mu.Unlock()
+			return // the message is about to move or to end anyway
+		}
+		if last != nil {
+			q = q[:len(q)-1] // the new message has the newest text
+		}
+	case Show:
 	default:
 		s.mu.Unlock()
 		return
@@ -123,6 +131,9 @@ func (s *Sender) runProgress(ctx context.Context, tid int64, op *progOp) {
 	case Edit:
 		pr.edit()
 	case Repost:
+		if s.finishQueued(tid) {
+			return // the turn ended: its summary goes into the old message
+		}
 		pr.repost()
 	case Finish:
 		pr.finish()
@@ -235,7 +246,13 @@ func (p *progRun) post(html string, keepOld int64) {
 	if keepOld == 0 {
 		p.save(row)
 	}
+	sent, noted := p.s.noteProgressSend(p.bg, p.th, html)
 	id, v, _ := p.s.sendText(p.ctx, p.th.ID, p.th.ChatID, p.th.MessageThreadID, html, true, true, nil)
+	if noted && v == vUnknown {
+		p.s.findLostProgress(sent)
+	} else if noted {
+		defer p.s.forgetProgressSend(p.bg, sent) // after the number is stored
+	}
 	switch v {
 	case vOK:
 		row.State, row.TGMessageID, row.EditedAt = store.ProgressShown, id, p.s.now()
@@ -244,7 +261,10 @@ func (p *progRun) post(html string, keepOld int64) {
 			p.s.deleteMessage(p.th, keepOld)
 		}
 	case vUnknown:
-		row.State, row.TGMessageID = store.ProgressUnknown, keepOld
+		if keepOld != 0 {
+			return // the old message is still there, and it gets the summary
+		}
+		row.State = store.ProgressUnknown
 		p.save(row)
 	case vRetry:
 		if keepOld == 0 {

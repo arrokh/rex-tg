@@ -33,7 +33,8 @@ import (
 // A digit in the empty input is the answer. It is not in the transcript, and
 // the agent does not wait for it, so rex-tg reads the screen. When a note is
 // too tall for the pane, "↓ 14 more" stands in the place of the choices, and a
-// digit is then plain text in the input: no choices on the screen, no keys.
+// digit is then plain text in the input: no choices on the screen, no keys. So
+// rex-tg makes the pane taller for a moment, to read the note and to answer it.
 
 // sideNote is a note as it stands on the screen.
 type sideNote struct {
@@ -57,7 +58,10 @@ var (
 )
 
 // noteLines is how tall a note can be.
-const noteLines = 60
+const noteLines = 100
+
+// noteRows is the height of a pane that shows a whole note.
+const noteRows = 130
 
 // noteInput finds the input line of Claude Code, right below its rule, or -1.
 func noteInput(lines []string) int {
@@ -168,6 +172,12 @@ func (n sideNote) isSame(o sideNote) bool {
 	return n.Head == o.Head || n.Cut > 0 && strings.HasPrefix(o.Head, n.Head) || o.Cut > 0 && strings.HasPrefix(n.Head, o.Head)
 }
 
+// covers tells whether o is n as a lower pane shows it: the same text, cut.
+func (n sideNote) covers(o sideNote) bool {
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	return n.Cut == 0 && len(n.Choices) > 0 && o.Cut > 0 && n.isSame(o) && strings.HasPrefix(flat(n.Body), flat(o.Body))
+}
+
 func (n sideNote) choice(key string) string {
 	for _, c := range n.Choices {
 		if c.Key == key {
@@ -194,7 +204,7 @@ func (n sideNote) html() string {
 		out += "\n\n" + format.Escape(format.Truncate(format.Redact(n.Body), 3000))
 	}
 	if n.Cut > 0 {
-		out += fmt.Sprintf("\n\n<i>%d more lines do not fit in the pane on the Mac. Make the pane taller to see them and the choices. You can also reply to this message with a question.</i>", n.Cut)
+		out += fmt.Sprintf("\n\n<i>%d more lines do not fit in the pane on the Mac, and rex-tg could not read them yet. You can reply to this message with a question.</i>", n.Cut)
 	}
 	return out
 }
@@ -325,6 +335,15 @@ func (d *daemon) checkNote(th store.Thread, conv store.Conversation, pane store.
 	}
 	n, ok := parseSideNote(screen)
 	same := r.Conv == conv.ID && n.isSame(r.Note)
+	if ok && n.Cut > 0 && (!same || !r.Closed || r.Answer == "") {
+		if same && r.Note.covers(n) {
+			n = r.Note
+		} else if !d.ownerTopic(d.ctx, th) {
+			// A topic of an earlier owner: do not touch the pane for it.
+		} else if whole, ok := d.wholeNote(th.ID, pane, n); ok {
+			n = whole
+		}
+	}
 	switch {
 	case !ok && open:
 		// The screen is redrawn often: one read without the note is not its end.
@@ -374,6 +393,65 @@ func (d *daemon) checkNote(th store.Thread, conv store.Conversation, pane store.
 	_ = d.saveNote(th.ID, r)
 	d.keepNoteText(th.ID, r)
 	return true
+}
+
+// noteTry counts the reads of one cut note in a taller pane.
+type noteTry struct {
+	text  string
+	n     int
+	after time.Time
+}
+
+const (
+	noteTries    = 3
+	noteTryAfter = 20 * time.Second
+)
+
+// wholeNote reads a cut note in a taller pane. A note that stays cut is tried a
+// few times only, because the user can see the pane change on the Mac.
+func (d *daemon) wholeNote(thread int64, pane store.Pane, cut sideNote) (sideNote, bool) {
+	v, _ := d.noteWhole.LoadOrStore(thread, &noteTry{})
+	try := v.(*noteTry) // only used under the note's lock
+	if try.text != cut.text() {
+		*try = noteTry{text: cut.text()}
+	}
+	if try.n >= noteTries || d.now().Before(try.after) {
+		return sideNote{}, false
+	}
+	unlock, err := d.beginPaneInput(d.ctx, pane.Session, pane.Block) // nothing is typed meanwhile
+	if err != nil {
+		return sideNote{}, false
+	}
+	defer unlock()
+	back, err := d.makeTall(d.ctx, pane, noteRows)
+	if errors.Is(err, errPaneInUse) {
+		return sideNote{}, false
+	}
+	try.n, try.after = try.n+1, d.now().Add(noteTryAfter)
+	if err != nil {
+		d.log.Warn("note: make the pane taller", "err", err)
+		return sideNote{}, false
+	}
+	defer back()
+	return d.waitWholeNote(pane, cut)
+}
+
+// waitWholeNote reads the screen of a pane that just got taller, until Claude
+// Code has drawn the note again with its choices.
+func (d *daemon) waitWholeNote(pane store.Pane, cut sideNote) (sideNote, bool) {
+	for deadline := time.Now().Add(d.timing.NoteKeyWait); time.Now().Before(deadline); {
+		if !sleepCtx(d.ctx, d.timing.VimPoll) {
+			break
+		}
+		screen, err := d.rx.Capture(d.ctx, pane.Session, pane.Block)
+		if err != nil {
+			continue
+		}
+		if n, ok := parseSideNote(screen); ok && n.covers(cut) {
+			return n, true
+		}
+	}
+	return sideNote{}, false
 }
 
 // updateNote edits the message when the screen shows something new.
@@ -487,6 +565,24 @@ func (d *daemon) answerNote(th store.Thread, msg int64, key, hash string) (text 
 	if err != nil {
 		return "Could not read the screen.", true
 	}
+	if n, ok := parseSideNote(vtSequence.ReplaceAllString(vt, "")); ok && r.Note.covers(n) {
+		// The choices are not on the screen: show them, for the answer.
+		back, err := d.makeTall(d.ctx, pane, noteRows)
+		if errors.Is(err, errPaneInUse) {
+			return "Not sent: " + err.Error() + ".", true
+		}
+		if err != nil {
+			d.log.Warn("note: make the pane taller", "err", err)
+			return "Not sent: the note does not fit in the pane on the Mac.", true
+		}
+		defer back()
+		if _, ok := d.waitWholeNote(pane, n); !ok {
+			return "Not sent: the note does not fit in the pane on the Mac.", true
+		}
+		if vt, err = d.rx.CaptureVT(d.ctx, pane.Session, pane.Block); err != nil {
+			return "Could not read the screen.", true
+		}
+	}
 	n, ok := parseSideNote(vtSequence.ReplaceAllString(vt, ""))
 	if !ok || r.Conv != pane.ConversationID || n.Head != r.Note.Head || n.choice(key) != label {
 		return noteExpired, true
@@ -515,7 +611,8 @@ func (d *daemon) answerNote(th store.Thread, msg int64, key, hash string) (text 
 		return "Not sent: " + err.Error() + ".", true
 	}
 	r.Answer = label
-	r.Note.Choices = nil // its buttons are used
+	r.Note.Choices = nil      // its buttons are used
+	d.noteWhole.Delete(th.ID) // what comes next can look the same in a low pane
 	_ = d.saveNote(th.ID, r)
 	_ = d.editNote(th, r.Msg, r.Note.html()+"\n\n✅ "+format.Escape(label), nil)
 	return "Sent: " + label, false

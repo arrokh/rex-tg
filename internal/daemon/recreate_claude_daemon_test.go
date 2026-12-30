@@ -256,7 +256,7 @@ func testRecreateClaudeResumesExactConversation(t *testing.T, mode string) {
 		t.Fatalf("replacement pane = %+v, found=%v err=%v", pane, ok, err)
 	}
 	if e.countText(topic, "Ready to recreate") != 1 || len(e.tg.Calls("createForumTopic")) != creates ||
-		len(e.tg.Calls("closeForumTopic")) != 0 || e.countRex("window", "new") != 1 {
+		e.countRex("window", "new") != 1 {
 		t.Fatal("recreate did not preserve the original topic or launched more than once")
 	}
 }

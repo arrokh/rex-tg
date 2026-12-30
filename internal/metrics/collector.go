@@ -248,6 +248,7 @@ const interval = 5 * time.Minute
 // a watermark and avoids a full interval of cold start.
 type accumulator struct {
 	start          int64
+	last           int64 // when the newest observation was made
 	counts         Counts
 	outage         int64
 	drops          int64
@@ -267,6 +268,7 @@ func (c *Collector) consumeObservation(a *accumulator, o observation) {
 		c.dropped.Add(1)
 		return
 	}
+	a.last = max(a.last, o.at)
 	previousOutage := a.outage
 	a.counts.observe(o.event, o.at, &a.outage)
 	if previousOutage == 0 && a.outage != 0 {
@@ -401,9 +403,12 @@ func (c *Collector) run(open func() (Sink, error)) {
 			for range len(c.events) {
 				consume(<-c.events)
 			}
-			now := time.Now().UnixMilli()
-			advance(now)
-			c.flush(db, &a, now)
+			// The end of a batch is not part of it, and the last observations are
+			// often made in this very millisecond, by the requests that the stop
+			// ends. One outside its batch would make the store refuse all of it.
+			end := max(time.Now().UnixMilli(), a.last) + 1
+			advance(end)
+			c.flush(db, &a, end)
 			return
 		}
 	}

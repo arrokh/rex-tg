@@ -875,12 +875,22 @@
     }
     var topic = pageAbout, enc = new TextEncoder();
     function setStatus(text) { setSubtitle(topic ? text + " · " + topic : text); }
-    var box = el("div", "terminal-box"), notice = el("div", "terminal-note"), keys = el("div", "terminal-keys");
+    var box = el("div", "terminal-box"), notice = el("div", "terminal-note"), keys = el("div", "terminal-keys"), bar = el("div", "terminal-bar");
     notice.hidden = true;
     notice.setAttribute("role", "status");
     keys.setAttribute("role", "group");
     keys.setAttribute("aria-label", "Terminal keys");
-    [box, notice, keys].forEach(function (n) { page.appendChild(n); });
+    // Outside the keys: it does not scroll away, and a lock does not turn it off.
+    var close = optionButton("", "Close the Terminal");
+    close.className = "terminal-close";
+    close.innerHTML = iconStart + '<path d="M6 6l12 12M18 6L6 18"/></svg>';
+    close.addEventListener("click", function () {
+      if (inTelegram) { closeMiniApp(); } else if (rootBack) { rootBack(); } else { history.back(); }
+    });
+    close.hidden = !inTelegram && history.length < 2; // a browser does not let a page close its own tab
+    bar.appendChild(keys);
+    bar.appendChild(close);
+    [box, notice, bar].forEach(function (n) { page.appendChild(n); });
 
     var ws = null, open = false, paused = false, ctrl = false, lock = "", pending = 0, wait = 700, timer = null, sent = "", shown = "";
     var seeded = false, failed = 0, dead = false;
@@ -944,6 +954,7 @@
         d = String.fromCharCode(d.toUpperCase().charCodeAt(0) & 31);
         setCtrl(false);
       }
+      if (!report) { stopCoast(); }
       if (lock) { return; }
       if (d === "\x1a") { say("Ctrl+Z is off here: it would stop the agent."); return; }
       if (!open || ws.readyState !== 1) {
@@ -997,6 +1008,7 @@
       dead = true;
       clearTimeout(timer);
       clearTimeout(settle);
+      stopScroll();
       window.removeEventListener("resize", layout);
       if (window.visualViewport) {
         window.visualViewport.removeEventListener("resize", layout);
@@ -1029,6 +1041,7 @@
         if (viewKind) { shownSoon(); }
         wait = 700;
         seeded = true;
+        stopCoast();
         term.reset();
         setStatus("● Live");
       } else if (m.type === "lock") {
@@ -1059,8 +1072,47 @@
     }
     function arrow(c) { return function () { type((term.modes.applicationCursorKeysMode ? "\x1bO" : "\x1b[") + c); }; }
     function press(d) { return function () { type(d); }; }
-    key("", "Show or hide the keyboard", function () { if (document.activeElement === input) { input.blur(); } else { term.focus(); } })
-      .innerHTML = iconStart + '<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12.5h.01M18 12.5h.01M9 15.5h6"/></svg>';
+    // On a phone, the text field can keep the focus while its keyboard is
+    // hidden. So the height of the page tells whether the keyboard is there.
+    // Until the page once got lower for the keyboard, only the focus tells.
+    var tallest = 0, wide = 0, asked = 0, lowers = false, wasUp = null;
+    function room() {
+      var v = window.visualViewport, h = v ? v.height : window.innerHeight;
+      return tg && tg.viewportHeight > 0 ? Math.min(h, tg.viewportHeight) : h;
+    }
+    function keyboardUp() {
+      if (document.activeElement !== input) { return false; }
+      var low = room() < tallest - 100;
+      if (low) { lowers = true; }
+      return low || !touchOnly || !lowers || Date.now() - asked < 700;
+    }
+    function showKeyboardState() {
+      var up = keyboardUp();
+      keyboardKey.setAttribute("aria-pressed", String(up));
+      keyboardKey.classList.toggle("up", up);
+    }
+    var keyboardKey = key("", "Keyboard", function () {
+      var up = wasUp === null ? keyboardUp() : wasUp; // a screen reader sends no pointerdown
+      wasUp = null;
+      if (up) {
+        asked = 0;
+        input.blur();
+      } else {
+        asked = Date.now();
+        if (document.activeElement === input) { input.blur(); } // iOS shows the keyboard for a new focus only
+        term.focus();
+      }
+      showKeyboardState();
+      setTimeout(showKeyboardState, 750);
+    });
+    // The state when the finger lands: later, the tap itself can have changed it.
+    keyboardKey.addEventListener("pointerdown", function () { wasUp = keyboardUp(); });
+    keyboardKey.addEventListener("pointercancel", function () { wasUp = null; }); // the finger scrolls the keys
+    keyboardKey.innerHTML = iconStart + '<g class="keys"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12.5h.01M18 12.5h.01M9 15.5h6"/></g>' +
+      '<g class="hide"><rect x="2" y="2.5" width="20" height="12.5" rx="3"/><path d="M6 6.5h.01M10 6.5h.01M14 6.5h.01M18 6.5h.01M8.5 11h7M9 18.5l3 3 3-3"/></g></svg>';
+    keyboardKey.setAttribute("aria-pressed", "false");
+    input.addEventListener("focus", function () { asked = Date.now(); showKeyboardState(); setTimeout(showKeyboardState, 750); });
+    input.addEventListener("blur", showKeyboardState);
     key("Esc", "Escape", press("\x1b"));
     key("↵", "Enter", press("\r"));
     key("↑", "Up", arrow("A"));
@@ -1073,32 +1125,112 @@
     ctrlKey.setAttribute("aria-pressed", "false");
     key("^C", "Control C", press("\x03"));
 
-    // A finger scrolls the history. In a program that takes the mouse it turns
-    // the wheel instead: such a program scrolls by itself. In another
-    // full-screen program it does nothing, because the terminal would make Up
-    // and Down keys of the wheel, and they can change an answer.
-    var touchY = null;
-    function programScrolls() { return term.buffer.active.type === "alternate" || term.modes.mouseTrackingMode !== "none"; }
-    box.addEventListener("touchstart", function (e) { touchY = e.touches.length === 1 ? e.touches[0].clientY : null; }, { capture: true, passive: true });
-    box.addEventListener("touchmove", function (e) {
-      if (touchY === null || !programScrolls()) { return; }
-      e.preventDefault();
-      e.stopPropagation();
-      if (term.modes.mouseTrackingMode === "none") { return; }
-      var t = e.touches[0], step = term._core._renderService.dimensions.css.cell.height, target = box.querySelector(".xterm-screen");
-      while (Math.abs(touchY - t.clientY) >= step) {
-        var down = touchY > t.clientY;
-        touchY += down ? -step : step;
-        target.dispatchEvent(new WheelEvent("wheel", { deltaY: down ? step : -step, clientX: t.clientX, clientY: t.clientY, bubbles: true, cancelable: true }));
+    // A finger scrolls the history, and a flick goes on for a while. In a program
+    // that takes the mouse it turns the wheel instead: such a program scrolls by
+    // itself. In another full-screen program it does nothing, because the
+    // terminal would make Up and Down keys of the wheel, and they can change an
+    // answer. The page owns the gesture, so xterm's touch scrolling stays off.
+    var drag = null, coast = 0;
+    function scrollMode() {
+      var mouse = term.modes.mouseTrackingMode; // x10 reports no wheel: xterm would send Up and Down
+      if (mouse !== "none" && mouse !== "x10") { return "wheel"; }
+      return term.buffer.active.type === "alternate" ? "none" : "history";
+    }
+    // scroll moves by the whole lines in px and returns the rest.
+    function scroll(mode, px, touch) {
+      var step = term._core._renderService.dimensions.css.cell.height, lines = Math.trunc(px / step);
+      if (!lines) { return px; }
+      if (mode === "history") { term.scrollLines(lines); }
+      if (mode === "wheel") {
+        var target = box.querySelector(".xterm-screen");
+        for (var i = 0; i < Math.abs(lines); i++) {
+          target.dispatchEvent(new WheelEvent("wheel", { deltaY: lines > 0 ? step : -step, clientX: touch.clientX, clientY: touch.clientY, bubbles: true, cancelable: true }));
+        }
       }
-    }, { capture: true, passive: false });
+      return px - lines * step;
+    }
+    function stopCoast() {
+      cancelAnimationFrame(coast);
+      coast = 0;
+    }
+    // speed is in pixels per millisecond; positive goes to newer lines.
+    function startCoast(speed, rest) {
+      var last = performance.now();
+      coast = requestAnimationFrame(function frame(now) {
+        var at = term.buffer.active, dt = Math.min(50, Math.max(0, now - last));
+        coast = 0;
+        if (scrollMode() !== "history" || (speed < 0 ? at.viewportY <= 0 : at.viewportY >= at.baseY)) { return; }
+        last = now;
+        rest = scroll("history", rest + speed * dt);
+        speed *= Math.pow(0.998, dt); // the slowing of an iOS list
+        if (Math.abs(speed) >= 0.02) { coast = requestAnimationFrame(frame); }
+      });
+    }
+    // iOS sends the rest of a touch to the element where it began, also after
+    // xterm removed that element from the page. So the listeners go on it.
+    function endDrag() {
+      if (!drag) { return; }
+      drag.target.removeEventListener("touchmove", dragMove);
+      drag.target.removeEventListener("touchend", dragEnd);
+      drag.target.removeEventListener("touchcancel", endDrag);
+      drag = null;
+    }
+    function stopScroll() {
+      endDrag();
+      stopCoast();
+    }
+    function dragMove(e) {
+      e.stopPropagation();
+      var t = e.touches[0], y = t.clientY;
+      if (!drag.moved && Math.abs(y - drag.start) < 8) { return; } // still a tap
+      drag.moved = true;
+      e.preventDefault();
+      if (e.touches.length !== 1 || scrollMode() !== drag.mode) { drag.mode = ""; }
+      if (!drag.mode) { return; }
+      drag.rest = scroll(drag.mode, drag.rest + drag.last - y, t);
+      drag.last = y;
+      drag.trail.push({ time: e.timeStamp, y: y });
+      while (drag.trail.length > 2 && e.timeStamp - drag.trail[0].time > 100) { drag.trail.shift(); }
+    }
+    function dragEnd(e) {
+      var d = drag;
+      endDrag();
+      // No click after a drag, or after the touch that stopped a flick: it would open the keyboard.
+      if ((d.moved || d.held) && e.cancelable) { e.preventDefault(); }
+      if (!d.moved || d.mode !== "history" || scrollMode() !== "history" || e.touches.length) { return; }
+      if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) { return; }
+      var from = d.trail[0], to = d.trail[d.trail.length - 1];
+      if (e.timeStamp - to.time > 100 || to.time <= from.time) { return; } // the finger rested
+      var speed = Math.max(-5, Math.min(5, (from.y - to.y) / (to.time - from.time)));
+      if (Math.abs(speed) >= 0.2) { startCoast(speed, d.rest); }
+    }
+    box.addEventListener("touchstart", function (e) {
+      var held = coast !== 0;
+      stopCoast();
+      e.stopPropagation();
+      if (e.touches.length !== 1) {
+        if (drag) { drag.mode = ""; }
+        return;
+      }
+      endDrag();
+      var y = e.touches[0].clientY;
+      drag = { target: e.target, mode: scrollMode(), start: y, last: y, rest: 0, moved: false, held: held, trail: [{ time: e.timeStamp, y: y }] };
+      drag.target.addEventListener("touchmove", dragMove, { passive: false });
+      drag.target.addEventListener("touchend", dragEnd, { passive: false });
+      drag.target.addEventListener("touchcancel", endDrag);
+    }, { capture: true, passive: true });
+    box.addEventListener("touchmove", function (e) { // a finger without a drag must not reach xterm
+      if (!drag || e.target !== drag.target) { e.stopPropagation(); }
+    }, { capture: true, passive: true });
     box.addEventListener("click", retake);
 
     // The page is as high as the space above the phone's keyboard.
     var settle = null;
     function layout() {
-      var v = window.visualViewport, h = v ? v.height : window.innerHeight;
-      if (tg && tg.viewportHeight > 0) { h = Math.min(h, tg.viewportHeight); }
+      var v = window.visualViewport, h = room();
+      if (window.innerWidth !== wide) { wide = window.innerWidth; tallest = 0; lowers = false; } // the phone was turned: learn both again
+      tallest = Math.max(tallest, h);
+      showKeyboardState();
       document.body.style.height = h + "px";
       document.body.style.top = (v ? v.offsetTop : 0) + "px";
       clearTimeout(settle);
@@ -1117,6 +1249,7 @@
     document.addEventListener("visibilitychange", function () {
       if (dead) { return; }
       if (document.hidden) {
+        stopScroll();
         if (open) { ws.send('{"type":"release"}'); }
       } else if (open) { sendSize(true); }
       else { connect(); }
@@ -5488,9 +5621,11 @@
     // --- the review sheet ---
     var reviewClose = null;
 
-    function reviewSheet() {
+    // With sendAtOnce, the sheet opens and sends the notes itself. It shows what
+    // is sent, asks when an earlier send is unclear, and stays open on an error.
+    function reviewSheet(sendAtOnce) {
       stopPicking();
-      hap("light");
+      if (sendAtOnce !== true) { hap("light"); }
       sheetUI("Review", function (box, close, setShortcut) {
         reviewClose = close;
         var listBox = el("div", "rlistn");
@@ -5658,6 +5793,11 @@
           if (text && key === "enter") { sendNow(text); } else if (text) { copyText(text); }
           return true;
         });
+        if (sendAtOnce === true) {
+          var now = taken();
+          if (now) { sendNow(now); }
+          return;
+        }
         setTimeout(function () { try { mta.focus(); } catch (e) { /* none */ } }, 30);
       }, function () { reviewClose = null; focusInitialBlock(true); });
     }
@@ -5666,7 +5806,43 @@
       reviewKeys.textContent = shortcutAPI.formatShortcut("mod+shift+enter");
       review.setAttribute("aria-keyshortcuts", shortcutAPI.ariaKeyshortcuts("mod+shift+enter"));
     } else { review.setAttribute("aria-keyshortcuts", "Meta+Shift+Enter Control+Shift+Enter"); }
-    review.addEventListener("click", reviewSheet);
+    // Press and hold sends at once. A shorter press opens the sheet.
+    var sendHold = null, sentByHold = false, sendHoldTime = 600;
+    function endSendHold() {
+      if (!sendHold) { return; }
+      clearTimeout(sendHold.timer);
+      sendHold = null;
+      review.classList.remove("holding");
+    }
+    review.addEventListener("pointerdown", function (e) {
+      endSendHold();
+      if (externalAnnotateMode || e.button !== 0 || !e.isPrimary || !(sorted().length || msg.trim())) { return; }
+      sendHold = { x: e.clientX, y: e.clientY, timer: setTimeout(function () {
+        endSendHold();
+        sentByHold = true;
+        hap("medium");
+        reviewSheet(true);
+      }, sendHoldTime) };
+      review.classList.add("holding");
+    });
+    review.addEventListener("pointermove", function (e) {
+      if (sendHold && (Math.abs(e.clientX - sendHold.x) > 12 || Math.abs(e.clientY - sendHold.y) > 12)) { endSendHold(); }
+    });
+    ["pointerup", "pointercancel", "pointerleave"].forEach(function (n) { review.addEventListener(n, endSendHold); });
+    review.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+    review.addEventListener("click", function () { reviewSheet(); });
+    // The sheet opens under the finger. The click at the end of the hold must
+    // press nothing: not Review again, and nothing in the sheet.
+    window.addEventListener("click", function (e) {
+      if (!sentByHold) { return; }
+      sentByHold = false;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, true);
+    ["pointerdown", "keydown"].forEach(function (n) { window.addEventListener(n, function () { sentByHold = false; }, true); });
+    // iOS can end a long press without a click.
+    ["pointerup", "pointercancel"].forEach(function (n) { window.addEventListener(n, function () { setTimeout(function () { sentByHold = false; }, 400); }, true); });
+    review.setAttribute("aria-description", externalAnnotateMode ? "" : "Press and hold to send the notes at once.");
     function openReviewShortcut() { if (!picked) { review.click(); } }
     if (shortcutAPI && shortcutAPI.registerShortcut) {
       var stopReviewShortcut = shortcutAPI.registerShortcut("mod+shift+enter", openReviewShortcut, {

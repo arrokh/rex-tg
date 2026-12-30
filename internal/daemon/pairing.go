@@ -77,6 +77,12 @@ func Unpair(ctx context.Context, st *store.Store) (bool, error) {
 	}
 	deleteKeys := append([]string{"owner_user_id", "owner_chat_id", miniLoginsKey, keyboardKey}, pairingKeys...)
 	deleteKeys = append(deleteKeys, schedKeys...)
+	// A search for a lost message must not go on in the old owner's chat.
+	lostKeys, err := st.KeysWithPrefix(ctx, sender.LostProgressPrefix)
+	if err != nil {
+		return false, fmt.Errorf("daemon: list lost messages: %w", err)
+	}
+	deleteKeys = append(deleteKeys, lostKeys...)
 	if err := st.UpdateKVAndRefuseLiveInput(ctx, map[string]string{
 		kbKeyKV: newKey(),
 		kbGenKV: strconv.Itoa(nextGen),

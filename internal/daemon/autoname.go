@@ -78,7 +78,7 @@ func (d *daemon) renameSession(pl renamePlan, orig int64) string {
 		return "The agent's session keeps its name, because its input may hold unsent text."
 	}
 	d.queueSessionCommand(pl.th.ID, pl.conv.ID, orig, text)
-	return "The agent's session gets the name as soon as it is idle."
+	return "Only the agent's own session still has the old name. It gets the new one as soon as it is idle."
 }
 
 // queueSessionCommand queues a command for exactly this session. It goes the

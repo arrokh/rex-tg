@@ -164,6 +164,30 @@ type StatusRecord struct {
 	stamp string // updated_at as ProgramStatus read it, for inputIfStatus
 }
 
+// WorkerPrompt tells whether a worker of the agent, such as a subagent, waits
+// for the user's permission. Its prompt is on the agent's own screen, and typed
+// text would answer it. A record with an ID is about a worker; its other states
+// say nothing about the agent, which can still work when a worker ends.
+func (r StatusRecord) WorkerPrompt() bool {
+	return r.ID != "" && r.State == "blocked" && r.Kind == "permission"
+}
+
+// AgentStatus returns the newest record of the agent itself, or a worker's
+// open permission prompt, which counts for the agent as long as it is there.
+func AgentStatus(records []StatusRecord) (StatusRecord, bool) {
+	var newest StatusRecord
+	found := false
+	for _, r := range records {
+		if r.WorkerPrompt() {
+			return r, true
+		}
+		if r.ID == "" && (!found || r.UpdatedAt.After(newest.UpdatedAt)) {
+			newest, found = r, true
+		}
+	}
+	return newest, found
+}
+
 // Error is returned when the rex CLI fails.
 type Error struct {
 	Command string // for example "block call process"
@@ -461,6 +485,28 @@ func (c *Client) Capture(ctx context.Context, session, block string) (string, er
 		return "", err
 	}
 	return string(out), nil
+}
+
+// PaneSize is the size of a terminal block.
+type PaneSize struct {
+	Cols, Rows int
+	Owned      bool // a client, such as a window on the Mac, sets the size
+}
+
+// PaneSize returns the size of a terminal block.
+func (c *Client) PaneSize(ctx context.Context, session, block string) (PaneSize, error) {
+	var r struct {
+		Columns int     `json:"columns"`
+		Rows    int     `json:"rows"`
+		Owner   *string `json:"owner"`
+	}
+	if err := c.runJSON(ctx, "block call size", &r, "block", "call", "-s", session, "-b", block, "size"); err != nil {
+		return PaneSize{}, err
+	}
+	if r.Columns <= 0 || r.Rows <= 0 {
+		return PaneSize{}, &Error{Command: "block call size", Err: errors.New("the answer has no size")}
+	}
+	return PaneSize{Cols: r.Columns, Rows: r.Rows, Owned: r.Owner != nil && *r.Owner != ""}, nil
 }
 
 // CaptureVT returns the text of a block like Capture, with the terminal's

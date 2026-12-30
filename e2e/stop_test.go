@@ -38,6 +38,7 @@ type stopEnv struct {
 	exitFile string
 	goFile   string
 	project  string
+	dbPath   string
 }
 
 func newStopEnv(t *testing.T, think time.Duration) *stopEnv {
@@ -77,7 +78,8 @@ func newStopEnv(t *testing.T, think time.Duration) *stopEnv {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(cfg.DBPath())
+	e.dbPath = cfg.DBPath()
+	st, err := store.Open(e.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,13 +172,14 @@ func (e *stopEnv) waitBot(sub string) *tgtest.Message {
 
 func (e *stopEnv) waitClosed(thread int64) {
 	e.t.Helper()
-	eventually(e.t, 20*time.Second, fmt.Sprintf("Telegram topic %d to close", thread), func() bool {
-		for _, tp := range e.tg.Topics(chatID) {
-			if tp.ThreadID == thread {
-				return tp.Closed
-			}
+	eventually(e.t, 20*time.Second, fmt.Sprintf("topic %d to close", thread), func() bool {
+		st, err := store.OpenReadOnly(e.dbPath)
+		if err != nil {
+			return false
 		}
-		return false
+		defer func() { _ = st.Close() }()
+		th, ok, err := st.ThreadByTopic(context.Background(), chatID, thread)
+		return err == nil && ok && th.Status == store.ThreadClosed
 	})
 }
 
@@ -216,7 +219,7 @@ func (e *stopEnv) openAgentAgain(oldThread int64) int64 {
 	e.openReadyAgent()
 	eventually(e.t, 20*time.Second, "a replacement topic", func() bool {
 		for _, tp := range e.tg.Topics(chatID) {
-			if tp.ThreadID != oldThread && !tp.Closed && !tp.Deleted {
+			if tp.ThreadID != oldThread && !tp.Deleted {
 				e.thread = tp.ThreadID
 				return true
 			}

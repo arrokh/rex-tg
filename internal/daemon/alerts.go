@@ -240,6 +240,7 @@ func (d *daemon) createAlert(th store.Thread, kind, follow string) {
 				ReplyMarkup: alertMarkupFor(id, c.opts, conv.Runtime, c.kind),
 			})
 			msg = m
+			d.noteDirect(th.MessageThreadID, m.MessageID)
 			return err
 		})
 	}

@@ -627,6 +627,12 @@ func (t *Tracker) Tick(now time.Time) []Action {
 	return out
 }
 
+// Progress returns the text of the running turn's progress message, and whether
+// that message is meant to be shown now.
+func (t *Tracker) Progress() (html string, shown bool) {
+	return t.progressHTML(), t.ph == phActive && t.shown && !t.quiet && t.progressMode()
+}
+
 // ProgressGone tells the tracker that the progress message was deleted outside
 // rex-tg. The next Tick of a running turn shows a new one; a finished turn is
 // not finished again.

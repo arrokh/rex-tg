@@ -19,6 +19,13 @@ func TestSteerable(t *testing.T) {
 	}{
 		{"text", "also check the docs", true},
 		{"file", "[file] /tmp/x.png\nlook at this", true},
+		{"file", "/Users/me/.local/state/rex-tg/uploads/86/11566-photo.jpg", true}, // no caption
+		{"file", "/Users/me/.local/state/rex-tg/uploads/86/1-a.jpg\n\nIn reply to:\n> x", true},
+		{"file", "/compact\n/Users/me/.local/state/rex-tg/uploads/86/1-a.jpg", false},
+		{"file", "/Users/me/Application Support/rex-tg/uploads/86/1-a.pdf", true},
+		{"file", "!ls ~/site/uploads/\n/Users/me/.local/state/rex-tg/uploads/86/1-a.jpg", false},
+		{"file", "/review /site/uploads/x\n/Users/me/.local/state/rex-tg/uploads/86/1-a.jpg", false},
+		{"text", "/Users/me/uploads/x", false},
 		{"voice", "do not open a PR yet", true},
 		{"text", "/compact", false},
 		{"text", "  /model opus", false},

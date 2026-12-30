@@ -81,15 +81,6 @@ func (d *daemon) clearTopicClosePending(threadID int64) {
 	}
 }
 
-func topicCloseSettled(err error) bool {
-	switch telegram.Classify(err) {
-	case telegram.ClassNone, telegram.ClassThreadNotFound, telegram.ClassNotModified, telegram.ClassBadRequest:
-		return true
-	default:
-		return false
-	}
-}
-
 // threadOf returns the open topic whose current session is conv.
 func (d *daemon) threadOf(conv int64) (store.Thread, bool) {
 	th, ok, err := d.st.ThreadByConversation(d.ctx, conv)
@@ -615,8 +606,8 @@ func (d *daemon) closeRestoredOfflineTopics() {
 }
 
 // maybeCloseStoppedTopic waits for the stopped turn and any in-flight paste to
-// finish before closing Telegram. Their final progress and safety notices stay
-// ahead of the close call.
+// finish before closing the topic. Their final progress and safety notices stay
+// ahead of the close.
 func (d *daemon) maybeCloseStoppedTopic(threadID int64) {
 	if !d.topicTerminating(threadID) || d.delivering[threadID] != nil {
 		return
@@ -631,34 +622,25 @@ func (d *daemon) maybeCloseStoppedTopic(threadID int64) {
 	d.closeStoppedTopic(th)
 }
 
-// closeStoppedTopic closes Telegram only after higher-priority outbox messages
-// (including the stop notice) have had a chance to send. The local thread is
-// closed when the call finishes, even if Telegram's outcome is unknown.
+// closeStoppedTopic closes the local thread after the higher-priority outbox
+// messages (including the stop notice) have had a chance to send. The topic
+// stays open in Telegram: a bot cannot close a topic of a private chat.
 func (d *daemon) closeStoppedTopic(th store.Thread) {
 	v, ok := d.terminatingTopics.Load(th.ID)
 	if !ok || !v.(*topicTermination).closeStarted.CompareAndSwap(false, true) {
 		return
 	}
 	d.spawn(func() {
-		err := d.closeTopicInTelegram(th)
-		settled := topicCloseSettled(err)
-		if !settled && d.ctx.Err() == nil {
-			d.log.Warn("close stopped topic; retrying on next start", "thread", th.ID, "err", err)
-		} else if err != nil && telegram.Classify(err) == telegram.ClassBadRequest && d.ctx.Err() == nil {
-			d.log.Warn("Telegram rejected topic close; will not retry", "thread", th.ID, "err", err)
+		err := d.snd.Settle(sender.PriorityEdit)
+		if err != nil && d.ctx.Err() == nil {
+			d.log.Warn("close stopped topic; finishing on next start", "thread", th.ID, "err", err)
 		}
-		d.emit(evTopicClosed{threadID: th.ID, closeSettled: settled})
+		d.emit(evTopicClosed{threadID: th.ID, closeSettled: err == nil})
 	})
 }
 
-func (d *daemon) closeTopicInTelegram(th store.Thread) error {
-	return d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
-		return tg.CloseForumTopic(ctx, th.ChatID, th.MessageThreadID)
-	})
-}
-
-// finishStoppedTopic detaches the ended session after Telegram's close
-// attempt. A retryable failure stays marked so the next start can retry it.
+// finishStoppedTopic detaches the ended session. When the last messages had no
+// turn to send, the topic stays marked, so that the next start closes it again.
 func (d *daemon) finishStoppedTopic(threadID int64, closeSettled bool) {
 	d.closeThread(threadID)
 	if closeSettled {
@@ -1053,17 +1035,6 @@ func linkMarkup(label, url string) *telegram.InlineKeyboardMarkup {
 	return &telegram.InlineKeyboardMarkup{InlineKeyboard: [][]telegram.InlineKeyboardButton{{{Text: "↗ " + label, URL: url}}}}
 }
 
-// closeForumTopic closes a Telegram topic that could not be linked or initialized.
-func (d *daemon) closeForumTopic(chatID, threadID int64) {
-	d.spawn(func() {
-		if err := d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
-			return tg.CloseForumTopic(ctx, chatID, threadID)
-		}); err != nil && d.ctx.Err() == nil {
-			d.log.Warn("close unfinished topic", "thread", threadID, "err", err)
-		}
-	})
-}
-
 // onTopicCreated links the new topic and posts the intro card and backfill.
 // It acknowledges setup only after the intro is durably in the outbox, so the
 // sender cannot publish the source-chat link before the topic is initialized.
@@ -1076,13 +1047,11 @@ func (d *daemon) onTopicCreated(e evTopicCreated) {
 	conv, err := d.st.Conversation(ctx, e.convID)
 	if err != nil {
 		d.log.Warn("link topic: conversation", "err", err)
-		d.closeForumTopic(e.chatID, e.threadID)
 		return
 	}
 	th, err := d.st.LinkTopic(ctx, e.chatID, e.threadID, conv.ID, e.name, d.now())
 	if err != nil {
 		d.log.Warn("link topic", "err", err)
-		d.closeForumTopic(e.chatID, e.threadID)
 		return
 	}
 	// A new topic starts in the configured display mode.
@@ -1098,9 +1067,8 @@ func (d *daemon) onTopicCreated(e evTopicCreated) {
 		Parts: []store.PartContent{{Content: d.introCard(th, conv, e.title), Format: store.FormatHTML}},
 	}) {
 		// A linked topic without an intro could receive transcript output before
-		// the user can open it. Close it and let /agents create a fresh one.
+		// the user can open it. Detach it and let /agents create a fresh one.
 		d.closeThread(th.ID)
-		d.closeForumTopic(e.chatID, e.threadID)
 		return
 	}
 	ready = true

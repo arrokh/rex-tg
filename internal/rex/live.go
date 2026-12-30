@@ -252,6 +252,49 @@ func (l *Live) Write(ctx context.Context, data string) error {
 // Events is the pane's output. It is closed when the connection ends.
 func (l *Live) Events() <-chan LiveEvent { return l.events }
 
+// SetPaneSize gives a pane a size and lets go of it.
+func SetPaneSize(ctx context.Context, endpoint, session, block string, cols, rows int) error {
+	l, err := DialLive(ctx, endpoint, session, block, cols, rows)
+	if err == nil {
+		l.Close()
+	}
+	return err
+}
+
+// GrowPane makes a pane of cols × was at least rows high. back gives it its size
+// back and must be called.
+func GrowPane(ctx context.Context, endpoint, session, block string, cols, was, rows int) (back func() error, err error) {
+	if was >= rows {
+		return func() error { return nil }, nil
+	}
+	// Rex keeps the last size when no window shows the pane, so the old size is
+	// set before the pane is given back. A new connection does it when this one
+	// failed: dialing sets the size.
+	rest := context.WithoutCancel(ctx)
+	again := func() error {
+		ctx, cancel := context.WithTimeout(rest, liveCallTime)
+		defer cancel()
+		return SetPaneSize(ctx, endpoint, session, block, cols, was)
+	}
+	l, err := DialLive(ctx, endpoint, session, block, cols, rows)
+	if err != nil {
+		return nil, errors.Join(err, again()) // the pane may be tall already
+	}
+	go func() {
+		for range l.events { // the output is not used
+		}
+	}()
+	return func() error {
+		defer l.Close()
+		ctx, cancel := context.WithTimeout(rest, liveCallTime)
+		defer cancel()
+		if err := l.Resize(ctx, cols, was); err != nil {
+			return again()
+		}
+		return nil
+	}, nil
+}
+
 // Close ends the connection. Rex gives the pane back by itself.
 func (l *Live) Close() {
 	l.mu.Lock()

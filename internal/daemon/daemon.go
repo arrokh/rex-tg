@@ -59,6 +59,9 @@ type Options struct {
 	// folders of user programs. Tests set it, so the programs of the
 	// machine that runs them do not count.
 	HasProgram func(name string) bool
+	// TallPane makes a pane rows high and returns a function that gives it its
+	// size back. Nil asks Rex. Tests change the scripted screen instead.
+	TallPane func(ctx context.Context, session, block string, rows int) (back func(), err error)
 	// SelfPath is the binary that launchd starts (a stable path, see
 	// install.StablePath). When it is replaced, Run returns ErrUpdated as
 	// soon as no message is being typed. Empty turns this off.
@@ -173,6 +176,11 @@ func Run(ctx context.Context, opt Options) error {
 	defer tg.OnHold(nil)
 	if d.miniAppServerOn() && opt.Token != "" {
 		d.miniSecret = miniapp.Secret(opt.Token) // the key that checks Telegram's signature, not the token
+	}
+	d.setPaneSize = d.setPaneSizeInRex
+	d.tallPane = opt.TallPane
+	if d.tallPane == nil {
+		d.tallPane = d.tallPaneInRex
 	}
 	if opt.HasProgram != nil {
 		d.hasProgram = opt.HasProgram

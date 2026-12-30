@@ -105,9 +105,6 @@ func TestRecreatePiResumesExactConversationInSameTopic(t *testing.T) {
 	if got := len(e.tg.Calls("createForumTopic")); got != beforeCreates {
 		t.Fatalf("recreation made %d Telegram topics; count changed from %d", got-beforeCreates, beforeCreates)
 	}
-	if got := len(e.tg.Calls("closeForumTopic")); got != 0 {
-		t.Fatalf("expected graceful exit closed %d Telegram topics", got)
-	}
 	if got := e.countText(topic, "ready"); got != 1 {
 		t.Fatalf("old topic history has %d copies of the existing answer, want one", got)
 	}
@@ -174,10 +171,10 @@ func TestRecreateRecoveryKeepsExpectedOfflineTopic(t *testing.T) {
 				e.setProcessAt(rexSess, "unexpected", "node", "pi", 6162)
 				spoolExactPiRecreateHook(e, "unexpected", conv)
 			}
-			closes := len(e.tg.Calls("closeForumTopic"))
 			e.start()
 			e.never("startup closing the topic for a durable exact recreate", time.Second, func() bool {
-				return len(e.tg.Calls("closeForumTopic")) > closes
+				got, err := e.peek().Thread(context.Background(), th.ID)
+				return err == nil && got.Status == store.ThreadClosed
 			})
 			if phase == "launch_issued" {
 				e.waitFor("startup processing the hook without knowing the replacement block", func() bool {
@@ -367,7 +364,6 @@ func TestRecreateRecoveryWriteFailureStopsStartupWithoutReplay(t *testing.T) {
 	sqliteExec(t, e.cfg.DBPath(), fmt.Sprintf(`CREATE TRIGGER fail_recreate_observed BEFORE UPDATE ON kv
 		WHEN NEW.key='recreate_operation:%d' BEGIN SELECT RAISE(ABORT, 'forced recreate recovery write failure'); END`, th.ID))
 
-	closes := len(e.tg.Calls("closeForumTopic"))
 	e.start()
 	e.mu.Lock()
 	done, cancel := e.done, e.cancel
@@ -385,8 +381,8 @@ func TestRecreateRecoveryWriteFailureStopsStartupWithoutReplay(t *testing.T) {
 	if runErr == nil || !strings.Contains(runErr.Error(), "persist observed exit") {
 		t.Fatalf("daemon startup error = %v, want failed exit_observed persistence", runErr)
 	}
-	if got := len(e.tg.Calls("closeForumTopic")); got != closes {
-		t.Fatalf("startup closed the original topic after recovery write failure: closes=%d want %d", got, closes)
+	if got, err := e.peek().Thread(context.Background(), th.ID); err != nil || got.Status == store.ThreadClosed {
+		t.Fatalf("startup closed the original topic after recovery write failure: %+v, err=%v", got, err)
 	}
 	if got := e.keys(); len(got) != 0 {
 		t.Fatalf("recovery replayed keys after persistence failure: %v", got)

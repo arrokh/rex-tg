@@ -132,7 +132,7 @@
     var methodLabels = {
       answerCallbackQuery: "Answer callback", closeForumTopic: "Close forum topic", createForumTopic: "Create forum topic",
       deleteMessage: "Delete message", deleteForumTopic: "Delete forum topic", editForumTopic: "Edit forum topic",
-      editMessageReplyMarkup: "Edit message buttons", editMessageText: "Edit message", getFile: "Get file",
+      editMessageReplyMarkup: "Edit message buttons", editMessageText: "Edit message", forwardMessage: "Forward message", getFile: "Get file",
       getMe: "Get bot details", getMyCommands: "Get commands", getUpdates: "Get updates", sendChatAction: "Send chat action",
       sendDocument: "Send document", sendMessage: "Send message", sendMessageDraft: "Send draft", sendPhoto: "Send photo",
       sendRichMessage: "Send rich message", setMessageReaction: "Set reaction", setMyCommands: "Set commands", download: "Download", other: "Other Telegram method"

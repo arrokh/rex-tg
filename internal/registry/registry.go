@@ -37,11 +37,15 @@ type RexAPI interface {
 // Signal is a state signal from a transcript tailer. State is working, idle,
 // done, blocked, or error. Kind is the blocked kind (permission, question,
 // auth), or "prompt" with State working for a prompt line: a prompt always
-// means working, even after a stale done.
+// means working, even after a stale done. Kind PromptGone with State working
+// says that the screen of a blocked pane shows no prompt any more.
 type Signal struct {
 	State, Kind string
 	At          time.Time
 }
+
+// PromptGone is the Kind of a Signal for a prompt that left the screen.
+const PromptGone = "prompt-gone"
 
 // AgentView is one row of /agents.
 type AgentView struct {
@@ -141,6 +145,29 @@ type paneMem struct {
 	stateAt     time.Time
 	lastWorking time.Time
 	lastIdle    time.Time
+
+	// A worker's permission prompt blocks the pane whatever the agent itself
+	// reports meanwhile. behind is what the agent last reported.
+	asks     map[string]workerAsk // by status record ID
+	behind   string
+	behindAt time.Time
+	own      string // the state in the agent's own status record
+	before   string // the state before the pane was blocked
+}
+
+type workerAsk struct {
+	at   time.Time
+	over bool // the screen shows no prompt any more, but the record is still there
+}
+
+// asking tells whether a worker's permission prompt is open.
+func (m *paneMem) asking() bool {
+	for _, a := range m.asks {
+		if !a.over {
+			return true
+		}
+	}
+	return false
 }
 
 // Registry is the pane and session registry. It is safe for concurrent use;

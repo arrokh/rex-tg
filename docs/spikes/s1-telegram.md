@@ -106,8 +106,11 @@ The 20-edits-a-minute budget was rex-tg's own choice (`sender.Options.EditsPerMi
 - rex-tg is signed ad hoc by the Go linker (`codesign -dv`: `Signature=adhoc`, `Identifier=a.out`). macOS probably treats each upgrade as a new program, so it may ask again after an upgrade. Not checked yet.
 - Change made: the folder explorer and the file browser answer within 8 seconds. A read that waits goes on in the background, and the page says that macOS may be asking on the Mac (design section 8.9a, control panel; test `TestFolderThatWaitsForMacOS`). The page names the folder that opens, and Try again opens that folder, not the one before.
 
+## Closing a topic (2026-12-29)
+
+- `closeForumTopic` does not work in the private chat. Telegram answered every one of 19 calls in a week with `400 Bad Request: the chat is not a supergroup forum`. rex-tg does not call it any more.
+
 ## Still to check
 
-- `closeForumTopic` in the private chat. rex-tg uses it only when linking a new topic fails, so normal use does not reach it.
 - The expandable quote of the summary line with tool rows (the turns seen so far used no tools).
 - The command menu as the phone shows it after the chat-scoped menu replaced the old one (Telegram may cache the old menu until the chat is reopened).

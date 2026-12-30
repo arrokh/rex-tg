@@ -177,27 +177,34 @@
   body.terminal .top { margin-bottom: 0; }
   .terminal-box { flex: 1; min-height: 0; margin: 0 -16px; padding: 6px 8px; overflow-x: auto; overflow-y: hidden; touch-action: none; overscroll-behavior: contain; }
   .terminal-box .xterm { height: 100%; }
-  .terminal-box .xterm-viewport { background: transparent !important; scrollbar-width: none; }
+  .terminal-box .xterm-viewport { background: transparent !important; scrollbar-width: none; touch-action: none; }
+  /* A touch then starts on an element that a redraw does not replace. */
+  .terminal-box .xterm-rows { pointer-events: none; }
   .terminal-box textarea { font-size: 16px !important; } /* iOS zooms the page for smaller text */
   .terminal-note {
     flex: none; margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 16%, var(--bg)); color: var(--fg);
     font: 14px/1.35 -apple-system, system-ui, sans-serif;
   }
   .terminal-note[hidden] { display: none; }
-  .terminal-keys {
-    flex: none; display: flex; gap: 6px; margin: 0 -16px; padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); overflow-x: auto; scrollbar-width: none;
+  .terminal-keys .hide, .terminal-keys .up .keys { display: none; }
+  .terminal-keys .up .hide { display: inline; }
+  .terminal-bar {
+    flex: none; display: flex; margin: 0 -16px; padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
     border-top: 1px solid color-mix(in srgb, var(--hint) 18%, transparent);
   }
+  .terminal-keys { flex: 1; min-width: 0; display: flex; gap: 6px; padding: 0 8px 0 12px; overflow-x: auto; scrollbar-width: none; }
+  .terminal-close { margin: 0 12px 0 8px; }
+  .terminal-close[hidden] { display: none; }
   .terminal-keys::-webkit-scrollbar { display: none; }
-  .terminal-keys button {
+  .terminal-keys button, .terminal-close {
     flex: none; min-width: 44px; height: 44px; padding: 0 11px; border: none; border-radius: 10px; background: var(--code); color: var(--fg);
     font: 600 15px/1 -apple-system, system-ui, sans-serif; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
   }
-  .terminal-keys button svg { display: block; width: 22px; height: 22px; }
+  .terminal-keys button svg, .terminal-close svg { display: block; width: 22px; height: 22px; }
   .terminal-keys button[aria-pressed="true"] { background: var(--btn); color: var(--btn-fg); }
-  .terminal-keys button:active { opacity: 0.55; }
+  .terminal-keys button:active, .terminal-close:active { opacity: 0.55; }
   .terminal-keys button:disabled { opacity: 0.4; }
-  .terminal-keys button:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+  .terminal-keys button:focus-visible, .terminal-close:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
   .jump {
     position: absolute; right: 26px; bottom: 26px; z-index: 2; width: 40px; height: 40px; border-radius: 20px;
     border: none; background: var(--link); color: #fff; font: 600 20px/1 -apple-system, system-ui, sans-serif;
@@ -884,7 +891,10 @@
     border-top: 1px solid color-mix(in srgb, var(--hint) 22%, transparent);
   }
   .abar[hidden] { display: none; }
-  .abar .btn { min-height: 46px; min-width: 120px; font-size: 16px; }
+  .abar .btn { min-height: 46px; min-width: 120px; font-size: 16px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+  /* the time that Review is held, until it sends */
+  .abar .btn.holding { background-image: linear-gradient(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.28)); background-repeat: no-repeat; animation: send-hold 0.6s linear both; }
+  @keyframes send-hold { from { background-size: 0 100%; } to { background-size: 100% 100%; } }
   .abar [hidden] { display: none; }
   .abar .review-keys { display: none; margin-left: 8px; padding-left: 8px; border-left: 1px solid color-mix(in srgb, var(--btn-fg) 45%, transparent); font: 500 0.75rem/1 -apple-system, system-ui, sans-serif; opacity: 1; }
   @media (hover: hover) and (pointer: fine) { .abar .review-keys { display: inline; } }

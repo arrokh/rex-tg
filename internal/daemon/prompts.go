@@ -646,5 +646,5 @@ func (d *daemon) onPromptRead(e evPromptRead) {
 		}
 		return
 	}
-	d.signal(e.conv, registry.Signal{State: "working", At: e.at})
+	d.signal(e.conv, registry.Signal{State: "working", Kind: registry.PromptGone, At: e.at})
 }

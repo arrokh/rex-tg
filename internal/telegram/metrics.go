@@ -30,9 +30,9 @@ func (c *Client) emitMetric(event metrics.Event) {
 
 func metricMethod(method string) string {
 	switch method {
-	case "answerCallbackQuery", "closeForumTopic", "createForumTopic", "deleteMessage",
+	case "answerCallbackQuery", "createForumTopic", "deleteMessage",
 		"deleteForumTopic", "editForumTopic", "editMessageReplyMarkup", "editMessageText",
-		"getFile", "getMe", "getMyCommands", "getUpdates", "sendChatAction", "sendDocument",
+		"forwardMessage", "getFile", "getMe", "getMyCommands", "getUpdates", "sendChatAction", "sendDocument",
 		"sendMessage", "sendMessageDraft", "sendPhoto", "sendRichMessage", "setMessageReaction",
 		"setMyCommands":
 		return method

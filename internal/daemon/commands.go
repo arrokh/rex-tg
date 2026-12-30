@@ -541,7 +541,8 @@ func (d *daemon) sendScreenImage(th store.Thread, lines []string) bool {
 	caption += " · " + d.now().Format("15:04:05")
 	markup := d.liveScreenButton(th) // nil without the Mini App
 	err = d.snd.Call(sender.PriorityAnswer, func(ctx context.Context, tg *telegram.Client) error {
-		_, err := tg.SendPhotoMarkup(ctx, th.ChatID, th.MessageThreadID, "screen.png", data, caption, true, markup)
+		m, err := tg.SendPhotoMarkup(ctx, th.ChatID, th.MessageThreadID, "screen.png", data, caption, true, markup)
+		d.noteDirect(th.MessageThreadID, m.MessageID)
 		return err
 	})
 	if err == nil {

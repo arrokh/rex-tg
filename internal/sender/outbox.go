@@ -307,6 +307,9 @@ func (s *Sender) Recover(ctx context.Context) error {
 			}
 		}
 	}
+	if err := s.recoverLostProgress(ctx); err != nil {
+		return err
+	}
 	reactions, err := s.st.PendingReactions(ctx, s.now().Add(-store.PendingReactionRetention))
 	if err != nil {
 		return fmt.Errorf("sender: recover reactions: %w", err)

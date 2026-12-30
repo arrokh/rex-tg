@@ -35,6 +35,20 @@ type Message struct {
 	// a reply keyboard button opened can send it.
 	WebAppData  *WebAppData           `json:"web_app_data,omitempty"`
 	ReplyMarkup *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
+	// ForwardOrigin is the author of a forwarded message.
+	ForwardOrigin *MessageOrigin `json:"forward_origin,omitempty"`
+}
+
+// MessageOrigin tells who wrote a forwarded message.
+type MessageOrigin struct {
+	Type       string `json:"type"`
+	SenderUser *User  `json:"sender_user,omitempty"`
+}
+
+// FromBot tells whether a bot wrote the message. In the owner's private chat,
+// that is rex-tg itself.
+func (o *MessageOrigin) FromBot() bool {
+	return o != nil && o.Type == "user" && o.SenderUser != nil && o.SenderUser.IsBot
 }
 
 // WebAppData is the data that a Mini App sent to the bot.

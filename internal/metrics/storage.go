@@ -793,7 +793,7 @@ func allowedMethod(method string) bool {
 	case "other", "download", "downloadFile", "getMe", "getUpdates", "sendMessage", "sendRichMessage", "sendDocument", "sendPhoto",
 		"editMessageText", "sendMessageDraft", "editMessageReplyMarkup", "deleteMessage", "setMessageReaction",
 		"sendChatAction", "createForumTopic", "editForumTopic", "closeForumTopic", "deleteForumTopic",
-		"answerCallbackQuery", "setMyCommands", "getMyCommands", "getFile":
+		"answerCallbackQuery", "setMyCommands", "getMyCommands", "getFile", "forwardMessage":
 		return true
 	default:
 		return false

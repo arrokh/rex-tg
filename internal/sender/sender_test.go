@@ -782,7 +782,9 @@ func TestProgressLifecycle(t *testing.T) {
 		t.Fatalf("text = %q", got)
 	}
 
-	// Repost: new message first, then the old one is deleted.
+	// Repost: new message first, then the old one is deleted. An edit that
+	// still waits is not needed any more.
+	e.s.Progress(th.ID, sender.ProgressOp{Kind: sender.Edit, HTML: "waiting"})
 	e.s.Progress(th.ID, sender.ProgressOp{Kind: sender.Repost, HTML: "five"})
 	e.start()
 	waitFor(t, "repost", func() bool { return len(e.srv.Calls("deleteMessage")) == 1 })
@@ -1007,9 +1009,7 @@ func TestRecoverDiscardsLegacyEyeReaction(t *testing.T) {
 }
 
 func TestReactionRetriesUnknownOutcome(t *testing.T) {
-	logs := &synchronizedBuffer{}
-	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	e := newEnv(t, sender.Options{Logger: logger})
+	e := newEnv(t, sender.Options{})
 	messageID := e.srv.PushMessage(chat, 0, 7, "private-like synthetic text").Message.MessageID
 	e.srv.LoseAnswerNext("setMessageReaction", 1)
 	e.s.React(chat, messageID, "👍")
@@ -1029,22 +1029,9 @@ func TestReactionRetriesUnknownOutcome(t *testing.T) {
 		pending, err := e.st.PendingReactions(ctx, t0.Add(-store.PendingReactionRetention))
 		return err == nil && len(pending) == 0
 	})
-	trace := logs.String()
-	if strings.Count(trace, "[REACTION-TRACE-20261212] attempt") != 2 ||
-		strings.Count(trace, "[REACTION-TRACE-20261212] result") != 2 ||
-		!strings.Contains(trace, "class=unknown_outcome") ||
-		!strings.Contains(trace, "class=none") ||
-		!strings.Contains(trace, "attempt=1") ||
-		!strings.Contains(trace, "attempt=2") {
-		t.Fatalf("reaction trace missing attempt results: %s", trace)
-	}
-	if strings.Contains(trace, "chat=") || strings.Contains(trace, "message=") ||
-		strings.Contains(trace, "private-like synthetic text") {
-		t.Fatalf("reaction trace contains identifying data: %s", trace)
-	}
 }
 
-func TestReactionTraceRecordsSanitizedAPIError(t *testing.T) {
+func TestRejectedReactionLogsOnlyItsClass(t *testing.T) {
 	logs := &synchronizedBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	e := newEnv(t, sender.Options{Logger: logger})
@@ -1056,15 +1043,66 @@ func TestReactionTraceRecordsSanitizedAPIError(t *testing.T) {
 		pending, err := e.st.PendingReactions(ctx, t0.Add(-store.PendingReactionRetention))
 		return err == nil && len(pending) == 0
 	})
-
-	trace := logs.String()
-	if !strings.Contains(trace, "[REACTION-TRACE-20261212] result") ||
-		!strings.Contains(trace, "class=bad_request") ||
-		!strings.Contains(trace, "api_code=400") {
-		t.Fatalf("reaction trace missing Telegram error class/code: %s", trace)
+	log := logs.String()
+	if !strings.Contains(log, "reaction failed") || !strings.Contains(log, "class=bad_request") {
+		t.Fatalf("log misses the failure class: %s", log)
 	}
-	if strings.Contains(trace, "Bad Request: reaction rejected") || strings.Contains(trace, "private-like synthetic text") {
-		t.Fatalf("reaction trace contains raw response/message text: %s", trace)
+	if strings.Contains(log, "Bad Request: reaction rejected") || strings.Contains(log, "private-like synthetic text") {
+		t.Fatalf("log contains raw response or message text: %s", log)
+	}
+}
+
+// While Telegram holds the chat, queued messages wait, so Settle waits too:
+// the topic must not close before its last messages are sent.
+func TestSettleWaitsForTheHold(t *testing.T) {
+	e := newEnv(t, sender.Options{})
+	client := e.srv.Client(telegram.WithClock(e.clk.Now))
+	// Saving the hold takes a moment, so the topic waits a little longer than
+	// the hold itself.
+	client.OnHold(func(telegram.Hold) { _ = e.clk.Sleep(ctx, 5*time.Millisecond) })
+	e.s = sender.New(e.st, client, sender.Options{Now: e.clk.Now, Sleep: e.clk.Sleep})
+	id := e.enqueue(e.topic(1), "a", store.FormatPlain, "last words")
+	e.srv.FailNext("sendMessage", 1, 429, "Too Many Requests: retry after 3600", 3600)
+	done := make(chan string, 1)
+	go func() {
+		err := e.s.Settle(sender.PriorityEdit)
+		row, _ := e.st.OutboxRow(ctx, id)
+		done <- fmt.Sprint(row.State, " ", err)
+	}()
+	time.Sleep(20 * time.Millisecond) // Settle is queued before the hold
+	start := e.clk.Now()
+	e.start()
+	if got := <-done; got != store.OutboxSent+" <nil>" {
+		t.Errorf("message and result when Settle returns = %q, want it sent", got)
+	}
+	if waited := e.clk.Now().Sub(start); waited < time.Hour {
+		t.Errorf("waited %v, want the hour of the hold", waited)
+	}
+}
+
+// Settle keeps its place in the queue and makes no request.
+func TestSettleWaitsForEarlierWork(t *testing.T) {
+	e := newEnv(t, sender.Options{})
+	var mu sync.Mutex
+	var order []string
+	note := func(s string) { mu.Lock(); order = append(order, s); mu.Unlock() }
+	done := make(chan error, 2)
+	go func() {
+		done <- e.s.Call(sender.PriorityEdit, func(context.Context, *telegram.Client) error { note("call"); return nil })
+	}()
+	time.Sleep(20 * time.Millisecond) // the call is queued first
+	go func() { err := e.s.Settle(sender.PriorityEdit); note("settle"); done <- err }()
+	time.Sleep(20 * time.Millisecond)
+	e.start()
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != 2 || order[0] != "call" {
+		t.Fatalf("order = %v", order)
 	}
 }
 

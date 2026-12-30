@@ -148,6 +148,7 @@ type (
 // which use an in-memory pane.
 type rexClient interface {
 	Whoami(ctx context.Context) (rex.Whoami, error)
+	PaneSize(ctx context.Context, session, block string) (rex.PaneSize, error)
 	Events(ctx context.Context) (<-chan rex.Event, <-chan error)
 	Process(ctx context.Context, session, block string) (rex.Process, error)
 	Title(ctx context.Context, session, block string) (string, error)
@@ -207,17 +208,25 @@ type daemon struct {
 	voiceSetupMu    sync.Mutex
 	voiceSetupReady atomic.Bool
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	events chan any
-	regq   *jobQueue
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	events   chan any
+	regq     *jobQueue
+	tallPane func(ctx context.Context, session, block string, rows int) (func(), error) // Options.TallPane
+	// setPaneSize gives a pane that no window shows a size (setPaneSizeInRex).
+	setPaneSize func(ctx context.Context, session, block string, cols, rows int) error
 	// editTopicFn replaces the Telegram call that sets a topic's name (tests).
 	editTopicFn func(th store.Thread, name string) error
 
 	paused     atomic.Bool
 	answering  sync.Map      // alert ids whose answer is being sent
 	noteLocks  sync.Map      // thread id -> *sync.Mutex, see noteLock
+	noteWhole  sync.Map      // thread id -> *noteTry, see wholeNote
+	terminals  sync.Map      // open *paneTerminal, see makeTall
+	paneLeft   sync.Map      // Rex block -> when a Terminal page let go of it, see keepPaneSize
+	paneSizes  sync.Map      // Rex block -> *sync.Mutex, see lockPaneSize
+	lastDirect sync.Map      // Telegram topic -> its newest message ID, see noteDirect
 	alertEdits sync.Map      // alert id -> *sync.Mutex, see alertLock
 	polled     *atomic.Int64 // when a getUpdates call last finished, unix ns
 	// promptChecks are the sessions whose transcript went on while their
@@ -266,19 +275,20 @@ type daemon struct {
 	waitNoticed          map[int64]bool
 	waitTexts            map[int64]string // the text of each posted waiting notice
 	waitMoving           map[int64]bool
-	waitMoveTried        map[int64]int64         // last notice ID we tried to move
-	waitSendables        map[int64]int           // eligible FIFO prefix shown on each waiting notice
-	macNotes             map[int64]*macNote      // the Mac hold's notice, by thread
-	drafts               map[int64]*draft        // the draft of a running turn, by thread
-	deadlines            map[int64]alertDeadline // the time limit of an open alert, by alert
-	follows              map[int64]alertFollow   // a look for the next question, by thread
-	alertWanted          map[int64]string        // an alert asked for while one was being made, by thread
-	liveText             map[int64]liveText      // what pi's extension last wrote, by thread
-	draftsOff            bool                    // Telegram refused drafts: none until the next start
-	draftRefused         int                     // drafts refused in a row
-	draftWorked          bool                    // a draft went through since the start (logged once)
-	self                 *selfWatch              // the daemon's own binary, for the restart after an update
-	board                *board                  // the live /agents message
+	waitMoveTried        map[int64]int64          // last notice ID we tried to move
+	progressPlaces       map[int64]*progressPlace // by thread, see keepProgressLast
+	waitSendables        map[int64]int            // eligible FIFO prefix shown on each waiting notice
+	macNotes             map[int64]*macNote       // the Mac hold's notice, by thread
+	drafts               map[int64]*draft         // the draft of a running turn, by thread
+	deadlines            map[int64]alertDeadline  // the time limit of an open alert, by alert
+	follows              map[int64]alertFollow    // a look for the next question, by thread
+	alertWanted          map[int64]string         // an alert asked for while one was being made, by thread
+	liveText             map[int64]liveText       // what pi's extension last wrote, by thread
+	draftsOff            bool                     // Telegram refused drafts: none until the next start
+	draftRefused         int                      // drafts refused in a row
+	draftWorked          bool                     // a draft went through since the start (logged once)
+	self                 *selfWatch               // the daemon's own binary, for the restart after an update
+	board                *board                   // the live /agents message
 	boardStats           boardStats
 	boardLoaded          bool                // board was read from the store
 	reminders            map[int64]*reminder // reminders of open alerts, by alert
@@ -350,6 +360,7 @@ func newDaemon(cfg config.Config, home string, log *slog.Logger, now func() time
 		waitSendables:   map[int64]int{},
 		waitMoving:      map[int64]bool{},
 		waitMoveTried:   map[int64]int64{},
+		progressPlaces:  map[int64]*progressPlace{},
 		macNotes:        map[int64]*macNote{},
 		drafts:          map[int64]*draft{},
 		deadlines:       map[int64]alertDeadline{},
@@ -440,6 +451,7 @@ func (d *daemon) run(parent context.Context) error {
 		}
 	})
 	d.closeRestoredOfflineTopics()
+	d.restorePaneSizes()
 	d.spawn(func() { d.forwardSenderEvents(ctx) })
 	d.spawn(func() { d.registryWorker(ctx) })
 	d.spawn(func() { d.rexEventLoop(ctx) })
@@ -628,6 +640,7 @@ func (d *daemon) tick() {
 		}
 		d.perform(th, tr.Tick(now))
 		d.saveSnapshot(tid, tr)
+		d.keepProgressLast(th, tr, now)
 		d.streamDraft(th, tr, now)
 		d.maybeCloseStoppedTopic(tid)
 	}
@@ -860,6 +873,9 @@ func (d *daemon) sendMsgKeys(chatID, threadID int64, html string, markup *telegr
 		msg = m
 		return err
 	})
+	if err == nil && threadID != 0 {
+		d.noteDirect(threadID, msg.MessageID)
+	}
 	if err != nil && d.ctx.Err() == nil {
 		d.log.Warn("send message", "result", telegram.Classify(err).String())
 	}

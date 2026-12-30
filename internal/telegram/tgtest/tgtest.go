@@ -55,7 +55,6 @@ type Topic struct {
 	ChatID   int64
 	ThreadID int64
 	Name     string
-	Closed   bool
 	Deleted  bool
 }
 
@@ -712,6 +711,24 @@ func (s *Server) handle(method string, p map[string]any, docName string, docData
 		out := s.wire(m)
 		out.Text = text
 		return out, nil
+	case "forwardMessage":
+		src := s.find(num(p, "from_chat_id"), num(p, "message_id"))
+		if src == nil || src.Deleted {
+			return nil, bad("message to forward not found")
+		}
+		thread := num(p, "message_thread_id")
+		if s.threadGone(chat, thread) {
+			return nil, bad("message thread not found")
+		}
+		m := s.addMsg(&Message{ChatID: chat, ThreadID: thread, FromBot: true, Text: src.Text, Silent: flag(p, "disable_notification")})
+		out := s.wire(m)
+		out.Text = src.Text
+		author := &telegram.User{ID: src.FromID}
+		if src.FromBot {
+			author = &telegram.User{ID: 1, IsBot: true}
+		}
+		out.ForwardOrigin = &telegram.MessageOrigin{Type: "user", SenderUser: author}
+		return out, nil
 	case "sendRichMessage":
 		if chat == 0 {
 			return nil, bad("chat_id is empty")
@@ -842,17 +859,12 @@ func (s *Server) handle(method string, p map[string]any, docName string, docData
 			From: &telegram.User{ID: 1, IsBot: true, FirstName: "TestBot", Username: "test_bot"}, Date: time.Now().Unix(),
 		}})
 		return telegram.ForumTopic{MessageThreadID: id, Name: name}, nil
-	case "editForumTopic", "closeForumTopic":
+	case "editForumTopic":
 		t := s.topic(chat, num(p, "message_thread_id"))
 		if t == nil || t.Deleted {
 			return nil, bad("message thread not found")
 		}
-		if method == "closeForumTopic" {
-			if t.Closed {
-				return nil, bad("TOPIC_NOT_MODIFIED")
-			}
-			t.Closed = true
-		} else if n := str(p, "name"); n != "" {
+		if n := str(p, "name"); n != "" {
 			if n == t.Name {
 				return nil, bad("TOPIC_NOT_MODIFIED")
 			}

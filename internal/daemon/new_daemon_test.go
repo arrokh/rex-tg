@@ -297,14 +297,6 @@ func TestTopicSetupFailureClosesTheUninitializedTopic(t *testing.T) {
 		th, ok, err := st.ThreadByTopic(context.Background(), chatID, thread)
 		return err == nil && ok && th.Status == store.ThreadClosed
 	})
-	e.waitFor("the Telegram topic to be closed", func() bool {
-		for _, topic := range e.tg.Topics(chatID) {
-			if topic.ThreadID == thread {
-				return topic.Closed
-			}
-		}
-		return false
-	})
 	e.never("an Opened link or an intro in the failed topic", 250*time.Millisecond, func() bool {
 		return e.hasText(0, "Opened") || len(e.botMessages(thread)) > 0
 	})

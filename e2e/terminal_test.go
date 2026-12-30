@@ -173,8 +173,6 @@ func TestTerminal(t *testing.T) {
 		return p
 	}
 
-	p := open()
-	p.waitOutput("dummy pi ready")
 	rx := rex.New(rexBin, rex.WithServer("unix://"+sock))
 	paneSize := func() string {
 		ss, err := rx.Sessions(context.Background())
@@ -186,6 +184,9 @@ func TestTerminal(t *testing.T) {
 		_ = json.Unmarshal(out, &z)
 		return fmt.Sprintf("%dx%d", z.Columns, z.Rows)
 	}
+	before := paneSize()
+	p := open()
+	p.waitOutput("dummy pi ready")
 	eventually(t, 10*time.Second, "the pane at the page's size", func() bool { return paneSize() == "47x31" })
 	p.say(map[string]any{"type": "size", "cols": 60, "rows": 20})
 	eventually(t, 10*time.Second, "the pane at the new size", func() bool { return paneSize() == "60x20" })
@@ -227,4 +228,13 @@ func TestTerminal(t *testing.T) {
 	if got := p.typeKeys("ls\r"); got != "refused" {
 		t.Errorf("keys after the agent stopped: %s", got)
 	}
+
+	// No window shows the pane, so nothing but rex-tg gives it its size back:
+	// when the page hides, and when it closes.
+	p.say(map[string]any{"type": "release"})
+	eventually(t, 10*time.Second, "the pane's own size while the page is hidden", func() bool { return paneSize() == before })
+	p.say(map[string]any{"type": "size", "cols": 60, "rows": 20})
+	eventually(t, 10*time.Second, "the page's size again", func() bool { return paneSize() == "60x20" })
+	p.ws.CloseNow()
+	eventually(t, 10*time.Second, "the pane's own size after the page closed", func() bool { return paneSize() == before })
 }
