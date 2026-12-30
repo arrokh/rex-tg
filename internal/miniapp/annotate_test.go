@@ -426,6 +426,10 @@ func TestAnnotateSend(t *testing.T) {
 		"w7": {Kind: KindAnswer, Title: "v0.4.0", Text: "x", Thread: 7}, // made before pages knew their session
 		"w0": {Kind: KindAnswer, Title: "Old", Text: "x"},
 		"c1": {Kind: KindControl, Title: "rex-tg"},
+		"f1": {Kind: KindFiles, Title: "📂 repo", Thread: 7, Conv: 5, Dir: "/repo"},
+		"p1": {Kind: KindProject, Title: "📁 repo", Thread: 7, Conv: 5, Dir: "/repo"},
+		"f7": {Kind: KindFiles, Title: "📂 repo", Thread: 7, Dir: "/repo"}, // made before pages knew their session
+		"g1": {Kind: KindChanges, Title: "📝 repo", Thread: 7, Conv: 5, Dir: "/repo"},
 	}
 	fc := &fakeControl{}
 	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) { p, ok := pages[id]; return p, ok }, nil).
@@ -460,6 +464,8 @@ func TestAnnotateSend(t *testing.T) {
 		{"/api/annotate/send?id=w0", signed, body, http.StatusBadRequest},                                                                     // no topic
 		{"/api/annotate/send?id=w7", signed, body, http.StatusBadRequest},                                                                     // no session
 		{"/api/annotate/send?id=c1", signed, body, http.StatusBadRequest},                                                                     // not an answer
+		{"/api/annotate/send?id=f7", signed, body, http.StatusBadRequest},                                                                     // files without a session
+		{"/api/annotate/send?id=g1", signed, body, http.StatusBadRequest},                                                                     // changes take no notes
 		{"/api/annotate/send?id=w1", old, body, http.StatusForbidden},                                                                         // signed too long ago
 		{"/api/annotate/send?id=w1", map[string]string{"X-Rex-Key": testKey, "Content-Type": "application/json"}, body, http.StatusForbidden}, // the key
 		{"/api/annotate/send?id=w1", signed, `{"act":"0123456789abcdef0123456789abcdef","text":"  "}`, http.StatusBadRequest},
@@ -473,6 +479,31 @@ func TestAnnotateSend(t *testing.T) {
 	}
 	if len(fc.did) != 1 {
 		t.Errorf("actions ran: %+v", fc.did)
+	}
+	// Notes on files go to the session of the page, too.
+	for i, id := range []string{"f1", "p1"} {
+		if code, p := c.do("GET", "/api/page?id="+id, signed, ""); code != http.StatusOK || p["can_send_notes"] != true {
+			t.Errorf("%s: %d %v", id, code, p)
+		}
+		if code, res := c.do("POST", "/api/annotate/send?id="+id, signed, body); code != http.StatusOK || res["ok"] != true || len(fc.did) != i+2 {
+			t.Fatalf("send from %s: %d %v", id, code, res)
+		}
+		if a := fc.did[i+1]; a.Op != OpNotes || a.Thread != 7 || a.Conv != 5 {
+			t.Errorf("action of %s: %+v", id, a)
+		}
+	}
+	// An older open page shows another session than the page has now.
+	for conv, want := range map[string]int{"4": http.StatusConflict, "5": http.StatusOK} {
+		b := `{"act":"0123456789abcdef0123456789abcdef","text":"x","conv":` + conv + `}`
+		if code, res := c.do("POST", "/api/annotate/send?id=f1", signed, b); code != want {
+			t.Errorf("send for session %s: %d %v", conv, code, res)
+		}
+	}
+	if len(fc.did) != 4 {
+		t.Errorf("actions ran: %+v", fc.did)
+	}
+	if _, p := c.do("GET", "/api/page?id=f7", signed, ""); p["can_send_notes"] != nil {
+		t.Errorf("a files page without a session: %v", p)
 	}
 }
 

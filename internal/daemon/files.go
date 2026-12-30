@@ -70,7 +70,7 @@ func (d *daemon) fileOfferItem(th store.Thread, a turn.Post) (store.OutboxItem, 
 			if err != nil || !filepath.IsLocal(rel) {
 				continue // outside the Files browser root; attachment only
 			}
-			id, err := d.savePageOf(miniapp.Page{Kind: miniapp.KindFiles, Title: "📂 " + filepath.Base(conv.CWD), Thread: th.ID, Dir: conv.CWD, InitialFile: filepath.ToSlash(rel)})
+			id, err := d.savePageOf(miniapp.Page{Kind: miniapp.KindFiles, Title: "📂 " + filepath.Base(conv.CWD), Thread: th.ID, Conv: conv.ID, Dir: conv.CWD, InitialFile: filepath.ToSlash(rel)})
 			if err == nil {
 				o.Previews[i] = id
 			}

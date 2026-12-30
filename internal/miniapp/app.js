@@ -1739,14 +1739,21 @@
 
   // --- the file explorer ---
 
-  function fileBrowser(rootTitle, mount, initialFile) {
-    var v = views(mount);
+  function fileBrowser(pg, mount) {
+    var v = views(mount), rootTitle = pg.title || kindTitle[pg.kind], initialFile = pg.initial_file;
+    var fileNotes = annotatePage(pg, false, null, true), noteChip = chip("");
     var open = {}, rootRequest = 0, rootReloading = false;
     var directories = Object.create(null), files = Object.create(null), treeLoads = Object.create(null);
     var bar = el("div", "bar");
     var name = el("span", "status", rootTitle.replace(/^(?:📂|📁)\s*/, ""));
     var chips = el("div", "chips");
     var collapse = chip("Collapse all"), reload = chip("Reload");
+    noteChip.addEventListener("click", function () { fileNotes.review(); });
+    fileNotes.watch(function (n) {
+      noteChip.hidden = !n;
+      noteChip.textContent = "Review " + n + (n === 1 ? " note" : " notes");
+    });
+    chips.appendChild(noteChip);
     chips.appendChild(collapse);
     chips.appendChild(reload);
     bar.appendChild(name);
@@ -1915,11 +1922,15 @@
         });
     }
 
+    function showTree() {
+      fileNotes.hide();
+      v.showList();
+    }
     function showFile(path) {
-      v.showItem(v.showList, path);
+      v.showItem(showTree, path);
       var head = el("div", "itembar");
       var back = chip("‹ Files");
-      back.addEventListener("click", v.showList);
+      back.addEventListener("click", showTree);
       head.appendChild(back);
       head.appendChild(el("code", "path", path));
       v.item.appendChild(head);
@@ -1935,9 +1946,12 @@
             var content = el("div", "content");
             content.innerHTML = data.html;
             scrollTables(content);
-            renderMermaid(content);
             wireFileMentions(content, path);
             body.appendChild(content);
+            if (content.querySelector(":scope > .markdown, :scope > pre.code") && !v.item.hidden && v.item.contains(body)) {
+              fileNotes.show(content, path, data.lines);
+            }
+            renderMermaid(content);
           }
         })
         .catch(function (error) {
@@ -2542,7 +2556,7 @@
         pane.hidden = which !== active;
         mounted[which] = pane;
         panels[which].appendChild(pane);
-        if (which === "files") { fileBrowser(pg.title || "Project", pane); }
+        if (which === "files") { fileBrowser(pg, pane); }
         else if (which === "changes") { changesView(pane); }
         else { configPage(pane); }
       }
@@ -5246,7 +5260,7 @@
   function sheetUI(label, build, onClose) {
     var shell = uiDrawerShell(label, "sheet drawer-sheet");
     var drawer = shell.drawer, box = shell.scroll;
-    var shortcut = null, closed = false, closing = false, quietClose = false;
+    var shortcut = null, closed = false, closing = false, quietClose = false, backBefore = backAction;
     function onKey(e) {
       if (!shortcut || e.defaultPrevented || e.isComposing || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) { return; }
       // Portaled dialogs must not invoke the sheet's send shortcuts.
@@ -5259,7 +5273,7 @@
       closed = true;
       if (drawer.parentNode) { drawer.parentNode.removeChild(drawer); }
       document.removeEventListener("keydown", onKey);
-      setBack(null);
+      setBack(backBefore);
       if (!quietClose && onClose) { onClose(); }
     }
     function close(quiet) {
@@ -5281,11 +5295,12 @@
   // annotatePage shows the Annotate page (the answers of a topic, loaded
   // here); with whole set, it makes the one answer already in page
   // annotatable (the "Whole answer" page), except in read-only external mode.
-  // pg is the page's own data.
-  function annotatePage(pg, whole, initial) {
+  // With files set, the notes are on the files of a file browser, which shows
+  // and hides them through the returned object. pg is the page's own data.
+  function annotatePage(pg, whole, initial, files) {
     document.body.classList.remove("fill");
-    document.body.classList.add("annot");
-    if (!whole) {
+    if (!files) { document.body.classList.add("annot"); }
+    if (!whole && !files) {
       page.className = "annot-page";
       if (!initial) { page.textContent = ""; }
     }
@@ -5313,8 +5328,9 @@
       var keep = notes.length || msg || pend;
       save(storeKey, keep ? JSON.stringify({ notes: notes, msg: msg, pend: pend || undefined }) : null);
     }
+    // The item of a note is its answer's number, or its file's path.
     function order(a, b) {
-      return (a.item - b.item) || (a.ord - b.ord) || ((a.ts || 0) - (b.ts || 0));
+      return (files ? (a.item < b.item ? -1 : a.item > b.item ? 1 : 0) : a.item - b.item) || (a.ord - b.ord) || ((a.ts || 0) - (b.ts || 0));
     }
     function sorted() { return notes.slice().sort(order); }
     function find(nid) {
@@ -5355,8 +5371,9 @@
       sorted().forEach(function (n) {
         if (cur !== n.item) {
           cur = n.item;
-          parts.push(n.at ? "Notes on your answer from " + n.at + ":" : "Notes on your answer:");
+          parts.push(files ? "Notes on the file " + n.item + ":" : n.at ? "Notes on your answer from " + n.at + ":" : "Notes on your answer:");
         }
+        if (n.where) { parts.push(n.where + ":"); }
         parts.push(cutLines(n).split("\n").map(function (l) { return "> " + l; }).join("\n"));
         parts.push(n.note.trim());
       });
@@ -5367,13 +5384,13 @@
     var list = initial ? initial.list : el("div", "alist");
     var foot = el("div", "afoot");
     var sentinel = el("div", "asent");
-    if (!whole) {
+    if (!whole && !files) {
       if (!initial) { page.appendChild(list); }
       page.appendChild(foot);
       page.appendChild(sentinel);
     }
 
-    if (!whole && pg.can_open_external_annotate) {
+    if (!whole && !files && pg.can_open_external_annotate) {
       menuItem(openIcon, "Open in browser", function () {
         var url = new URL("/app?p=" + encodeURIComponent(id) + "&from=external-annotate", window.location.href).href;
         if (tg && typeof tg.openLink === "function") {
@@ -5387,6 +5404,7 @@
     bar.setAttribute("role", "region");
     bar.setAttribute("aria-label", "Annotate controls");
     bar.hidden = externalAnswerMode;
+    if (files) { bar.hidden = true; } // until a file is open
     var count = el("span", "acount", "");
     count.setAttribute("aria-live", "polite");
     var navHint = el("span", "anavhint", "J / K move · Enter/Space note");
@@ -5394,7 +5412,12 @@
     var reviewKeys = el("kbd", "review-keys", "⇧⌘↵");
     reviewKeys.setAttribute("aria-hidden", "true");
     review.appendChild(reviewKeys);
+    var help = button("", "ahelp", "How to annotate");
+    help.innerHTML = iconStart + '<circle cx="12" cy="12" r="9"/><path d="M9.4 9.4a2.7 2.7 0 1 1 3.9 2.4c-.8.4-1.3 1-1.3 1.9M12 16.7v.1"/></svg>'; // constant icon
+    help.title = "How to annotate";
+    help.addEventListener("click", helpSheet);
     bar.appendChild(count);
+    bar.appendChild(help);
     bar.appendChild(navHint);
     bar.appendChild(review);
     document.body.appendChild(bar);
@@ -5429,7 +5452,9 @@
     document.body.appendChild(pop);
 
     var blocks = {};   // by note id: the elements of the loaded answers
+    var countWatch = null; // files: told how many notes there are
     var initialFocusPending = true, initialFocusAfterSheet = null;
+    if (files) { initialFocusPending = false; }
     // A Mini App may open with body focused. Focus the first answer after it is rendered.
     // After a sheet closes, defer only while its opener remains focused.
     function focusInitialBlock(afterSheet) {
@@ -5457,6 +5482,7 @@
       var n = notes.length;
       count.textContent = n + (n === 1 ? " note" : " notes");
       review.disabled = false;
+      if (countWatch) { countWatch(n); }
     }
 
     // A table row cannot hold a badge: its first cell does.
@@ -5521,11 +5547,33 @@
       return { actions: actions, icon: function (path, label, cls, run) { return icon(actions, path, label, cls, run); } };
     }
 
+    // enterRuns makes Enter press the sheet's button. With a hardware keyboard,
+    // Shift+Enter starts a new line. A phone turns Shift on by itself after a
+    // sentence, so it does not count there.
+    function enterRuns(field, hint, run) {
+      var native = controlElement(field), newLine = false;
+      native.setAttribute("enterkeyhint", hint);
+      native.addEventListener("keydown", function (e) {
+        newLine = e.key === "Enter" && e.shiftKey && !touchOnly;
+        if (e.key !== "Enter" || newLine || e.isComposing || e.keyCode === 229) { return; }
+        e.preventDefault();
+        if (!e.repeat) { run(); } // the Enter that opened the sheet can still be down
+      });
+      // Some Android keyboards do not name the key: they only add the line.
+      native.addEventListener("beforeinput", function (e) {
+        if (newLine || e.isComposing || (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph")) { return; }
+        e.preventDefault();
+        run();
+      });
+    }
+
     function noteSheet(o, again, done) {
       var existing = find(o.id);
       function noteWith(text) {
         var n = { id: o.id, item: o.item, at: o.at, ord: o.ord, quote: o.quote, note: text, ts: existing ? existing.ts : Date.now() };
         if (o.ids) { n.ids = o.ids; n.parts = o.parts; }
+        if (o.where) { n.where = o.where; }
+        if (o.end !== undefined) { n.end = o.end; }
         return n;
       }
       var scrollRoot = document.scrollingElement || document.documentElement;
@@ -5587,22 +5635,7 @@
         function ok() { sv.disabled = !ta.value.trim(); }
         ok();
         ta.addEventListener("input", ok);
-        // Enter saves. With a hardware keyboard, Shift+Enter starts a new line.
-        // A phone turns Shift on by itself after a sentence, so it does not count there.
-        var native = controlElement(ta), newLine = false;
-        native.setAttribute("enterkeyhint", "done");
-        native.addEventListener("keydown", function (e) {
-          newLine = e.key === "Enter" && e.shiftKey && !touchOnly;
-          if (e.key !== "Enter" || newLine || e.isComposing || e.keyCode === 229) { return; }
-          e.preventDefault();
-          if (!e.repeat) { save(); } // the Enter that opened the note can still be down
-        });
-        // Some Android keyboards do not name the key: they only add the line.
-        native.addEventListener("beforeinput", function (e) {
-          if (newLine || e.isComposing || (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph")) { return; }
-          e.preventDefault();
-          save();
-        });
+        enterRuns(ta, "done", save);
         setShortcut(function (e) {
           if (e.key !== "Enter") { return false; }
           save();
@@ -5622,6 +5655,33 @@
       setTimeout(function () { try { if (document.activeElement !== controlElement(field)) { field.focus(); } } catch (e) { /* none */ } }, 30);
     }
 
+    // --- the help sheet ---
+    function helpSheet() {
+      stopPicking();
+      hap("light");
+      sheetUI("How to annotate", function (box, close) {
+        sheetHead(box, close, "Close");
+        var rows = [
+          ["Add a note", (touchOnly ? "Tap" : "Click") + " a paragraph, a list item, a table row, or a line of code."],
+          ["Pick several lines", touchOnly ? "Press and hold a line, then drag. Or lift your finger and tap the last line." : "Shift+click the first line, then click the last one."],
+          ["Answer fast", "Pick lines, then choose Yes or No in the menu next to them."],
+          ["Change or delete a note", (touchOnly ? "Tap" : "Click") + " a numbered line, or open Review."]
+        ];
+        if (!touchOnly) { rows.splice(1, 0, ["Note on a few words", "Select the text, then click Note on selection."]); }
+        rows.push(externalAnnotateMode
+          ? ["Copy your notes", "Open Review and copy them. Sending works in Telegram."]
+          : ["Send your notes", "Open Review, then tap the paper plane or press Return. Or press and hold Review to send at once."]);
+        if (!touchOnly) { rows.push(["Keyboard", "J and K move, Enter opens a note, Shift+Enter picks lines, Esc cancels."]); }
+        var list = el("dl", "ahelp-list");
+        rows.forEach(function (r) {
+          list.appendChild(el("dt", "", r[0]));
+          list.appendChild(el("dd", "", r[1]));
+        });
+        box.appendChild(list);
+        if (files) { box.appendChild(el("p", "shint", "Notes do not change the file. The agent reads them and can edit it.")); }
+      }, function () { focusInitialBlock(true); });
+    }
+
     // --- the review sheet ---
     var reviewClose = null;
 
@@ -5636,7 +5696,7 @@
         function draw() {
           listBox.textContent = "";
           var all = sorted();
-          if (!all.length) { listBox.appendChild(el("p", "shint", "No notes yet. Tap a paragraph in an answer to add one.")); }
+          if (!all.length) { listBox.appendChild(el("p", "shint", "No notes yet. Tap a paragraph in " + (files ? "a file" : "an answer") + " to add one.")); }
           all.forEach(function (n, i) {
             var row = el("div", "rnote " + noteKind(n));
             var main = el("button", "rmainn");
@@ -5646,11 +5706,11 @@
             var t = el("span", "rtext");
             t.appendChild(el("span", "rquote", n.quote));
             t.appendChild(el("span", "rbody", n.note));
-            t.appendChild(el("span", "rat", n.at));
+            t.appendChild(el("span", "rat", files ? n.item + (n.where ? " · " + n.where : "") : n.at));
             main.appendChild(t);
             main.addEventListener("click", function () {
               close(true);
-              noteSheet({ id: n.id, item: n.item, at: n.at, ord: n.ord, quote: n.quote, ids: n.ids, parts: n.parts }, reviewSheet);
+              noteSheet({ id: n.id, item: n.item, at: n.at, ord: n.ord, quote: n.quote, ids: n.ids, parts: n.parts, where: n.where, end: n.end }, reviewSheet);
             });
             var x = button("✕", "fx", "Delete note " + (i + 1));
             x.addEventListener("click", function () {
@@ -5681,10 +5741,8 @@
           if (text) { copyText(text); }
         });
         if (!externalAnnotateMode) {
-          sd = head.icon('<path d="M20.5 3.5 10.5 13.5M20.5 3.5l-6 17-4-7-7-4z"/>', "Send to agent", "nsave", function () {
-            var text = taken();
-            if (text) { sendNow(text); }
-          });
+          sd = head.icon('<path d="M20.5 3.5 10.5 13.5M20.5 3.5l-6 17-4-7-7-4z"/>', "Send to agent", "nsave", submit);
+          enterRuns(mta, "send", submit);
           sd.setAttribute("data-agent-confirm", "Sends these notes to the exact linked conversation.");
         }
         var hint = el("p", "shint", "");
@@ -5692,6 +5750,10 @@
         box.parentNode.insertBefore(hint, box); // always in sight, below the icons that it explains
         var busy = false;
 
+        function submit() {
+          var text = taken();
+          if (text) { sendNow(text); }
+        }
         // taken keeps the message and returns the whole text to send or copy.
         function taken() {
           msg = mta.value;
@@ -5755,7 +5817,7 @@
             sync();
           }
           function attempt() {
-            api("api/annotate/send?id=" + encodeURIComponent(id), { act: mine, text: text })
+            api("api/annotate/send?id=" + encodeURIComponent(id), { act: mine, text: text, conv: pg.conv || undefined })
               .then(function (r) {
                 if (r.pending && tries < 4) { tries++; setTimeout(attempt, 1500); return; }
                 finish(r);
@@ -5767,7 +5829,7 @@
                   finish({ ok: false, pending: true, message: m + " The notes may still arrive." });
                   return;
                 }
-                finish(tries > 0
+                finish(tries > 0 || live // a refusal says nothing about the earlier attempt
                   ? { ok: false, pending: true, message: m + " The earlier attempt may still have queued the notes; retry the same ID or check the topic." }
                   : { ok: false, message: m });
               });
@@ -5850,12 +5912,12 @@
     function openReviewShortcut() { if (!picked) { review.click(); } }
     if (shortcutAPI && shortcutAPI.registerShortcut) {
       var stopReviewShortcut = shortcutAPI.registerShortcut("mod+shift+enter", openReviewShortcut, {
-        allowInInput: false, description: "Review notes", when: function () { return !externalAnswerMode && !hasOpenSheet(); }
+        allowInInput: false, description: "Review notes", when: function () { return !bar.hidden && !hasOpenSheet(); }
       });
       window.addEventListener("pagehide", stopReviewShortcut, { once: true });
     } else {
       document.addEventListener("keydown", function (ev) {
-        if (externalAnswerMode || ev.defaultPrevented || ev.isComposing || ev.key !== "Enter" || !ev.shiftKey || !(ev.metaKey || ev.ctrlKey) || ev.altKey) { return; }
+        if (bar.hidden || ev.defaultPrevented || ev.isComposing || ev.key !== "Enter" || !ev.shiftKey || !(ev.metaKey || ev.ctrlKey) || ev.altKey) { return; }
         if (hasOpenSheet()) { return; }
         var target = ev.target;
         if (target.closest && target.closest("input,textarea,select,[contenteditable]:not([contenteditable='false'])")) { return; }
@@ -5871,8 +5933,9 @@
       return "";
     }
     function noSendText() {
+      if (files && !(pg.thread && pg.conv)) { return "This page does not know its session. Open the file from a newer message or from Project, or use Copy."; }
       if (pg && pg.kind === "answer" && !pg.thread) { return "This answer is from before Annotate; use Copy."; }
-      if (keyMode && pg && pg.thread) { return "Sending notes needs your verified Tailscale login. Turn on Tailscale and reopen Annotate, or use Copy."; }
+      if (keyMode && pg && pg.thread) { return "Sending notes needs your verified Tailscale login. Turn on Tailscale and reopen this page, or use Copy."; }
       if (!keyMode && initData && pg && pg.thread) { return "This page cannot send notes now. Close it and reopen it from Telegram, or use Copy."; }
       return "Send to agent works when Annotate is opened from its button under the message box. Use Copy instead.";
     }
@@ -5940,8 +6003,9 @@
         if (code.children.length) { continue; } // text with markup: the whole block stays one
         var lines = code.textContent.replace(/\n$/, "").split("\n");
         code.textContent = "";
-        lines.forEach(function (l) {
+        lines.forEach(function (l, at) {
           var sp = el("span", "cl", l);
+          if (it.lines) { sp._line = at + 1; }
           code.appendChild(sp);
         });
       }
@@ -5961,7 +6025,7 @@
         e.setAttribute("data-bk", nid);
         e.setAttribute("tabindex", "0");
         e.setAttribute("aria-keyshortcuts", "j k Enter Space");
-        e._bk = { id: nid, item: it.id, at: it.at, ord: ord, quote: q };
+        e._bk = { id: nid, item: it.id, at: it.at, ord: ord, quote: q, line: e._line };
         e._bkRegistry = blocks;
         (blocks[nid] = blocks[nid] || []).push(e);
         detachOldNotes(nid, q);
@@ -5971,13 +6035,35 @@
 
     // An older version can have numbered the lines of an answer differently. A
     // saved note whose quote is not this line's text stays in Review, but
-    // marks no line.
+    // marks no line. Its new id leaves the old one to a new note there.
     function detachOldNotes(nid, quote) {
       notes.forEach(function (n) {
-        if (n.id === nid && n.quote !== quote) { n.id = nid + ":old"; }
+        if (n.id === nid && n.quote !== quote) { n.id = nid + ":old" + (n.ts || ""); }
         var at = n.ids && n.parts ? n.ids.indexOf(nid) : -1;
-        if (at >= 0 && n.parts[at] !== quote) { n.ids = []; }
+        if (at >= 0 && n.parts[at] !== quote) { n.ids = []; n.id += ":old" + (n.ts || ""); }
       });
+    }
+
+    // whereIs names the lines of a text file from block a up to block b.
+    function whereIs(a, b) {
+      if (!a || !a.line || !b || !b.line) { return ""; }
+      return a.line === b.line ? "Line " + a.line : "Lines " + a.line + "–" + b.line;
+    }
+    // A file can change while its notes wait: name their lines again.
+    function renumber(path) {
+      function at(bid) { return blocks[bid] && blocks[bid][0]._bk; }
+      notes.forEach(function (n) {
+        if (n.item !== path) { return; }
+        if (n.ord % 1) { // a selection: its first and last line
+          var ls = n.quote.split("\n"), a = at(path + ":" + Math.floor(n.ord)), b = at(path + ":" + n.end);
+          var same = a && b && a.quote.indexOf(ls[0].trim()) >= 0 && b.quote.indexOf(ls[ls.length - 1].trim()) >= 0;
+          n.where = same ? whereIs(a, b) : "";
+          return;
+        }
+        var ids = n.ids || [n.id];
+        n.where = ids.length && ids.every(at) ? whereIs(at(ids[0]), at(ids[ids.length - 1])) : "";
+      });
+      persist();
     }
 
     function blockOf(node, body) {
@@ -6027,7 +6113,7 @@
         var many = notes.filter(function (n) { return n.ids && n.ids.indexOf(b.id) >= 0; })[0];
         if (many) { noteSheet(many); return; }
       }
-      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote, line: e });
+      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote, where: whereIs(b, b), line: e });
     }
 
     // --- one note on several lines of an answer ---
@@ -6079,7 +6165,7 @@
     function pickTo(e) {
       var i = picked.lines.indexOf(e);
       if (i < 0) {
-        toast({ ok: false, message: "Pick lines of the same answer." });
+        toast({ ok: false, message: "Pick lines of the same " + (files ? "file." : "answer.") });
         return;
       }
       if (i < picked.from) { picked.from = i; } else { picked.to = i; }
@@ -6089,11 +6175,12 @@
     }
     function pickedNote() {
       var bs = pickedLines().map(function (e) { return e._bk; }), b = bs[0];
-      if (bs.length === 1) { return { id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote }; }
+      if (bs.length === 1) { return { id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote, where: whereIs(b, b) }; }
       return {
         id: b.item + ":m" + bs.map(function (x) { return x.ord; }).join("-"), item: b.item, at: b.at, ord: b.ord,
         quote: bs.map(function (x) { return x.quote; }).join("\n"),
-        ids: bs.map(function (x) { return x.id; }), parts: bs.map(function (x) { return x.quote; })
+        ids: bs.map(function (x) { return x.id; }), parts: bs.map(function (x) { return x.quote; }),
+        where: whereIs(b, bs[bs.length - 1])
       };
     }
     function notePicked() {
@@ -6311,7 +6398,7 @@
     }
 
     var firstItems = "";
-    if (!whole && !initial) {
+    if (!whole && !initial && !files) {
       // The kept answers give way to the Mac's, when these are different.
       onFresh = function () {
         var path = "api/annotate?id=" + encodeURIComponent(id);
@@ -6369,6 +6456,23 @@
     }
 
     // --- a note on a selection ---
+    // selectedBlocks returns the first and the last block with selected text: a
+    // selection can end before the first character of the next line.
+    function selectedBlocks(range, body) {
+      var first = blockOf(range.startContainer, body), last = blockOf(range.endContainer, body);
+      if (!first || !last || first === last) { return [first, last]; }
+      var all = Array.prototype.slice.call(body.querySelectorAll("[data-bk]")), i = all.indexOf(first), j = all.indexOf(last);
+      function empty(e) {
+        var r = document.createRange();
+        r.selectNodeContents(e);
+        if (e === first) { r.setStart(range.startContainer, range.startOffset); }
+        if (e === last) { r.setEnd(range.endContainer, range.endOffset); }
+        return !r.toString().trim();
+      }
+      while (i < j && empty(all[i])) { i++; }
+      while (j > i && empty(all[j])) { j--; }
+      return [all[i], all[j]];
+    }
     var sel = null, hideTimer = null;
     function hidePill() { pill.hidden = true; sel = null; }
     if (!externalAnswerMode && !touchOnly) {
@@ -6382,8 +6486,9 @@
           var f = s.focusNode && (s.focusNode.nodeType === 1 ? s.focusNode : s.focusNode.parentNode);
           var ba = a && a.closest ? a.closest(".ans") : null, bf = f && f.closest ? f.closest(".ans") : null;
           if (!text || !ba || ba !== bf || !ba._item) { hidePill(); return; }
-          var blk = blockOf(s.getRangeAt(0).startContainer, ba);
+          var ends = selectedBlocks(s.getRangeAt(0), ba), blk = ends[0], last = ends[1];
           sel = { item: ba._item.id, at: ba._item.at, ord: (blk ? blk._bk.ord : 0) + 0.5, quote: text };
+          if (files && blk && last) { sel.where = whereIs(blk._bk, last._bk); sel.end = last._bk.ord; }
           pill.hidden = false;
         }, 200);
       });
@@ -6393,10 +6498,35 @@
         var o = sel;
         hidePill();
         try { window.getSelection().removeAllRanges(); } catch (e) { /* none */ }
-        noteSheet({ id: o.item + ":s" + Date.now(), item: o.item, at: o.at, ord: o.ord, quote: o.quote });
+        noteSheet({ id: o.item + ":s" + Date.now(), item: o.item, at: o.at, ord: o.ord, quote: o.quote, where: o.where, end: o.end });
       });
     }
 
+    if (files) {
+      return {
+        review: function () { reviewSheet(); },
+        watch: function (f) { countWatch = f; syncBar(); },
+        show: function (body, path, lines) {
+          var it = { id: path, at: "", lines: lines };
+          blocks = {};
+          body.classList.add("ans");
+          markBlocks(body, it);
+          renumber(path);
+          wire(body, it);
+          document.body.classList.add("annot");
+          bar.hidden = false;
+          refreshBadges();
+        },
+        hide: function () {
+          stopPicking();
+          endHold();
+          hidePill();
+          blocks = {};
+          document.body.classList.remove("annot");
+          bar.hidden = true;
+        }
+      };
+    }
     if (whole) {
       var one = { id: 1, at: (pg && pg.at) || "" };
       page.className = "ans";
@@ -7226,7 +7356,7 @@
     }
     setBack(null);
     if (p.kind === "screen") { liveScreen(); return; }
-    if (p.kind === "files") { fileBrowser(p.title || "Files", null, p.initial_file); return; }
+    if (p.kind === "files") { fileBrowser(p, null); return; }
     if (p.kind === "changes") { changesView(); return; }
     if (p.kind === "project") { projectView(p); return; }
     if (p.kind === "config") { configPage(); return; }

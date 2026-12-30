@@ -895,7 +895,7 @@
     border-top: 1px solid color-mix(in srgb, var(--hint) 22%, transparent);
   }
   .abar[hidden] { display: none; }
-  .abar .btn { min-height: 46px; min-width: 120px; font-size: 16px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+  .abar .btn { flex: none; white-space: nowrap; min-height: 46px; min-width: 120px; font-size: 16px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
   /* the time that Review is held, until it sends */
   .abar .btn.holding { background-image: linear-gradient(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.28)); background-repeat: no-repeat; animation: send-hold 0.6s linear both; }
   @keyframes send-hold { from { background-size: 0 100%; } to { background-size: 100% 100%; } }
@@ -903,6 +903,14 @@
   .abar .review-keys { display: none; margin-left: 8px; padding-left: 8px; border-left: 1px solid color-mix(in srgb, var(--btn-fg) 45%, transparent); font: 500 0.75rem/1 -apple-system, system-ui, sans-serif; opacity: 1; }
   @media (hover: hover) and (pointer: fine) { .abar .review-keys { display: inline; } }
   .acount { flex: none; white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .ahelp {
+    flex: none; width: 44px; height: 44px; margin: 0 -6px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--link); cursor: pointer;
+    display: flex; align-items: center; justify-content: center; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  }
+  .ahelp svg { width: 24px; height: 24px; }
+  .ahelp-list { margin: 4px 0 12px; }
+  .ahelp-list dt { font-weight: 600; }
+  .ahelp-list dd { margin: 2px 0 12px; color: var(--hint); font-size: 0.9375rem; line-height: 1.4; }
   .anavhint { flex: 1 1 auto; min-width: 0; color: var(--hint); text-align: center; font: 500 0.6875rem/1.2 -apple-system, system-ui, sans-serif; }
   @media (max-width: 360px) { .abar { gap: 8px; } .anavhint { font-size: 0.625rem; } }
   .selpill {

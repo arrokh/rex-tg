@@ -209,7 +209,7 @@ func TestFileOfferIncludesMiniAppPreviewAndAttachmentFallback(t *testing.T) {
 	}
 	raw, ok, err := e.peek().Get(context.Background(), "page:"+pageID)
 	var pg miniapp.Page
-	if err != nil || !ok || json.Unmarshal([]byte(raw), &pg) != nil || pg.Dir != repo || pg.InitialFile != filepath.ToSlash(rel) {
+	if err != nil || !ok || json.Unmarshal([]byte(raw), &pg) != nil || pg.Dir != repo || pg.InitialFile != filepath.ToSlash(rel) || pg.Conv <= 0 {
 		t.Fatalf("preview is not bound to the project and file: %+v (found %v, err %v)", pg, ok, err)
 	}
 }
