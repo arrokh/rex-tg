@@ -262,10 +262,10 @@ func (s *Server) annotateBookmark(w http.ResponseWriter, r *http.Request) {
 }
 
 // takesNotes tells whether the notes of a page can go to an agent: the page
-// shows answers or files, and it knows its topic and session.
+// shows answers, files, or changes, and it knows its topic and session.
 func takesNotes(p Page) bool {
 	switch p.Kind {
-	case KindAnnotate, KindAnswer, KindFiles, KindProject:
+	case KindAnnotate, KindAnswer, KindFiles, KindChanges, KindProject:
 		return p.Thread > 0 && p.Conv > 0
 	}
 	return false

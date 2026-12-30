@@ -2399,6 +2399,13 @@ func TestRestartKeepsProgressMessage(t *testing.T) {
 		}
 		return false
 	})
+	// Without its number in the store, the message counts as lost after the
+	// restart, and rex-tg deletes it.
+	st, id := e.peek(), storeThreadID(t, e)
+	e.waitFor("the stored progress message", func() bool {
+		row, ok, err := st.Progress(context.Background(), id)
+		return err == nil && ok && row.State == store.ProgressShown && row.TGMessageID == progress
+	})
 	e.stop()
 	e.start()
 	e.waitFor("the second start", func() bool { return len(e.tg.Calls("getMe")) >= 2 })

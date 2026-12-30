@@ -594,7 +594,7 @@ func (c *controlPanel) page(a miniapp.ControlAction) (miniapp.ControlResult, <-c
 			if top, ok = d.repoTop(ctx, cwd); !ok {
 				return controlFail(d.tildePath(cwd) + " is not in a git repository, so there are no changes to show.")
 			}
-			id, err = d.changesPage(th, top)
+			id, err = d.changesPage(th, conv.ID, top)
 		}
 		if err != nil {
 			return controlFail("Could not open the page.")

@@ -851,6 +851,11 @@
   .ans [data-bk].noted-yes { --annot-color: var(--annot-yes); }
   .ans [data-bk].noted-no { --annot-color: var(--annot-no); }
   .ans tr[data-bk].noted > * { background: color-mix(in srgb, var(--annot-color) 20%, transparent); }
+  /* a diff: the line numbers cover the row's own color */
+  .ans .fdiff .dl[data-bk] { border-radius: 0; }
+  .ans .fdiff .dl.noted .g { background: linear-gradient(color-mix(in srgb, var(--annot-color) 20%, transparent), color-mix(in srgb, var(--annot-color) 20%, transparent)), var(--bg); box-shadow: inset 3px 0 0 var(--annot-color); }
+  .ans .fdiff .dl.picked .g { background: linear-gradient(color-mix(in srgb, var(--btn) 26%, transparent), color-mix(in srgb, var(--btn) 26%, transparent)), var(--bg); }
+  .ans .fdiff .g .nbadge { top: 1px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; line-height: 16px; }
   .ans tr[data-bk] td, .ans tr[data-bk] th { position: relative; }
   .nbadge {
     position: absolute; top: 2px; right: 2px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--annot-comment); color: #fff;

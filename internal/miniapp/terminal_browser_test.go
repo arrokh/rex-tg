@@ -401,3 +401,112 @@ func TestAnnotateFiles(t *testing.T) {
 		t.Fatalf("a refused send ran: %+v", fc.did)
 	}
 }
+
+// Notes on a change: they share the draft with the notes on files, they name
+// the lines of the new file, and a switch of the Project tab hides and shows
+// them.
+func TestAnnotateChanges(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	write(t, filepath.Join(root, "a.go"), "package a\n\nvar one = 1\nvar two = 2\n")
+	write(t, filepath.Join(root, "b.go"), "package b\n")
+	git("add", ".")
+	git("commit", "-qm", "first")
+	write(t, filepath.Join(root, "a.go"), "package a\n\nvar one = 11\nvar two = 2\nvar three = 3 // "+strings.Repeat("long ", 40)+"\n")
+	write(t, filepath.Join(root, "b.go"), "package b\n\nvar b = 1\n")
+	fc := &fakeControl{}
+	on := func() bool { return true }
+	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) {
+		return Page{Kind: KindProject, Title: "📁 repo", Thread: 7, Conv: 5, Dir: root}, id == "p1"
+	}, nil).WithControl(fc, t.TempDir()).WithFiles(on, nil).WithChanges(on, nil, func(Page) TurnRange { return TurnRange{} }).
+		WithLaunch(&fakeLauncher{}, func(k string) bool { return k == testKey }).
+		WithAnnotate(&fakeAnnotations{}).WithTailnetOnly(true).
+		WithLogins(&fakeLogins{allow: map[string]bool{"me@example.com": true}})
+	handler := s.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Tailscale-User-Login", "me@example.com")
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	b := newPhone(t)
+	shot := func(name string) {
+		if dir := os.Getenv("ANNOTATE_SHOTS"); dir != "" {
+			b.eval("new Promise(r => setTimeout(() => r(true), 500))")
+			b.ab("", "screenshot", filepath.Join(dir, name+".png"))
+		}
+	}
+	const sheet = `document.querySelector(".drawer-sheet[data-open]")`
+	const bar = `document.querySelector(".abar")`
+	const shown = `(!` + bar + `.hidden && document.body.classList.contains("annot"))`
+	tab := func(name string) {
+		b.eval(`[...document.querySelectorAll(".project-tabs ui-tabs-tab button")].find(e => e.textContent === "` + name + `").click(); true`)
+	}
+	tree := func(name string) {
+		b.wait(`[...document.querySelectorAll("ui-tree-item")].some(e => e.offsetParent && e.textContent.includes("` + name + `"))`)
+		b.eval(`(()=>{const e=[...document.querySelectorAll("ui-tree-item")].find(e=>e.offsetParent&&e.textContent.includes("` + name + `"));(e.querySelector("ui-tree-item-label")||e).click();return true})()`)
+	}
+	note := func(line, text string) {
+		b.eval(`(()=>{[...document.querySelectorAll(".ans .dl[data-bk], .ans .cl[data-bk]")].find(e=>e.offsetParent&&(e.querySelector(".t")||e).textContent.startsWith("` + line + `")).click();return true})()`)
+		b.wait("!!" + sheet)
+		b.eval(`(()=>{const t=document.getElementById("note-text");t.value="` + text + `";t.dispatchEvent(new Event("input",{bubbles:true}));t.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));return true})()`)
+		b.wait("!" + sheet)
+	}
+	badges := `[...document.querySelectorAll(".nbadge")].filter(e => e.offsetParent).length`
+
+	b.ab("", "open", server.URL+"/app?p=p1&k="+testKey)
+	b.wait(`!!document.querySelector("ui-tree-item")`)
+	tab("Changes")
+	tree("a.go")
+	b.wait(shown + ` && !!document.querySelector(".fdiff .dl[data-bk]")`)
+	b.check("a hunk's head takes no note", `!document.querySelector(".fdiff .hunk[data-bk]")`)
+	note("var one = 1", "Why was it 1?")
+	note("var three", "Remove it")
+	b.check("both lines are marked, in sight", badges+` === 2 && [...document.querySelectorAll(".nbadge")].every(e => e.getBoundingClientRect().right <= innerWidth)`)
+	shot("diff")
+
+	tab("Files")
+	b.wait("!" + shown)
+	tree("b.go")
+	b.wait(shown + ` && !!document.querySelector(".ans .cl[data-bk]")`)
+	b.eval(`document.activeElement.blur(); document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true })); true`)
+	b.check("K goes to a line of the tab in sight", `document.activeElement.classList.contains("cl")`)
+	b.wait(shown + ` && !!document.querySelector(".ans .cl[data-bk]")`)
+	note("package b", "Name it")
+	b.check("only the note of this file is marked here", badges+" === 1")
+	b.eval(`[...document.querySelectorAll(".chip")].find(c => c.offsetParent && c.textContent === "‹ Files").click(); true`)
+	b.wait("!" + shown)
+	tab("Changes")
+	b.wait(shown + " && " + badges + " === 2")
+	tab("Config")
+	b.wait("!" + shown)
+	tab("Changes")
+	b.wait(shown)
+
+	b.eval(`document.querySelector('.chip[aria-label="Next file"]').click(); true`)
+	b.wait(`document.querySelector(".ftitle .path").textContent === "b.go" && !!document.querySelector(".fdiff .dl[data-bk]")`)
+	b.check("the next file has its own marks", badges+" === 0")
+	b.eval(`(()=>{const l=[...document.querySelectorAll(".fdiff .dl[data-bk]")];const click=(e,o)=>e.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true,...o}));click(l[0],{shiftKey:true});click(l[l.length-1]);return true})()`)
+	b.wait(`!document.querySelector(".pickpop").hidden`)
+	b.eval(`[...document.querySelectorAll(".pickpop button")].find(e => e.textContent === "Yes").click(); true`)
+	b.wait(`document.querySelector(".acount").textContent === "4 notes"`)
+	b.eval(`[...document.querySelectorAll(".chip")].find(c => c.offsetParent && c.textContent === "‹ Changes").click(); true`)
+	b.wait("!" + shown)
+	b.eval(`[...document.querySelectorAll(".chip")].find(c => c.offsetParent && c.textContent === "Review 4 notes").click(); true`)
+	b.wait("!!" + sheet)
+	shot("diff-review")
+	b.eval(`document.querySelector('.drawer-sheet[data-open] button[aria-label="Send to agent"]').click(); true`)
+	b.wait("!" + sheet)
+	want := "Notes on the changes in a.go (uncommitted):\n\nOld line 3:\n\n> -var one = 1\n\nWhy was it 1?\n\nLine 5:\n\n> +var three = 3 // " +
+		strings.TrimSpace(strings.Repeat("long ", 40)) + "\n\nRemove it\n\n" +
+		"Notes on the file b.go:\n\nLine 1:\n\n> package b\n\nName it\n\n" +
+		"Notes on the changes in b.go (uncommitted):\n\nLines 1–3:\n\n>  package b\n> +var b = 1\n\nYes"
+	if len(fc.did) != 1 || fc.did[0].Text != want {
+		t.Fatalf("sent %+v, want %q", fc.did, want)
+	}
+}

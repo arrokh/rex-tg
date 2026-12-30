@@ -281,6 +281,22 @@ func TestListChangesOutsideARepository(t *testing.T) {
 	}
 }
 
+// A note names a line of a diff only when redaction left the lines alone.
+func TestChangeKeepsItsLineNumbers(t *testing.T) {
+	root := changesRepo(t)
+	write(t, filepath.Join(root, "new.txt"), "one\ntwo\nthree\n")
+	join := func(s string) string { return strings.NewReplacer("one\ntwo", "[redacted]").Replace(s) }
+	for name, c := range map[string]struct {
+		redact func(string) string
+		lines  bool
+	}{"kept": {nil, true}, "joined": {join, false}} {
+		fc, err := ChangeOf(context.Background(), root, "new.txt", BaseHead, true, TurnRange{}, c.redact)
+		if err != nil || fc.HTML == "" || fc.Lines != c.lines {
+			t.Errorf("%s: %+v %v", name, fc, err)
+		}
+	}
+}
+
 func TestRenderFileDiffNumbersLines(t *testing.T) {
 	diff := "diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -10,3 +10,3 @@ func f() {\n a\n-b\n+c\n d\n\\ No newline at end of file\n"
 	h, bin := renderFileDiff(diff)

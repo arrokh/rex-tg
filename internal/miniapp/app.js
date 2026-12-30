@@ -1457,6 +1457,7 @@
 
   // Project tabs keep their own back action while hidden.
   var viewBack = new WeakMap();
+  var viewNotes = new WeakMap(); // the notes of a tab's open file, see annotatePage
   // The open file of a file browser: the top bar names it, and the options
   // menu opens it in a browser when it is of a kind that can.
   var viewFile = new WeakMap(), shownFile = "";
@@ -1739,21 +1740,19 @@
 
   // --- the file explorer ---
 
-  function fileBrowser(pg, mount) {
+  // notes is the notes of the whole page, which Files and Changes share.
+  function fileBrowser(pg, mount, notes) {
     var v = views(mount), rootTitle = pg.title || kindTitle[pg.kind], initialFile = pg.initial_file;
-    var fileNotes = annotatePage(pg, false, null, true), noteChip = chip("");
+    notes = notes || annotatePage(pg, false, null, true);
+    var fileNotes = notes.view();
+    if (mount) { viewNotes.set(mount, fileNotes); }
     var open = {}, rootRequest = 0, rootReloading = false;
     var directories = Object.create(null), files = Object.create(null), treeLoads = Object.create(null);
     var bar = el("div", "bar");
     var name = el("span", "status", rootTitle.replace(/^(?:📂|📁)\s*/, ""));
     var chips = el("div", "chips");
     var collapse = chip("Collapse all"), reload = chip("Reload");
-    noteChip.addEventListener("click", function () { fileNotes.review(); });
-    fileNotes.watch(function (n) {
-      noteChip.hidden = !n;
-      noteChip.textContent = "Review " + n + (n === 1 ? " note" : " notes");
-    });
-    chips.appendChild(noteChip);
+    chips.appendChild(notes.chip());
     chips.appendChild(collapse);
     chips.appendChild(reload);
     bar.appendChild(name);
@@ -2023,8 +2022,11 @@
     return root;
   }
 
-  function changesView(mount) {
+  function changesView(pg, mount, notes) {
     var v = views(mount, { split: true });
+    notes = notes || annotatePage(pg, false, null, true);
+    var diffNotes = notes.view();
+    if (mount) { viewNotes.set(mount, diffNotes); }
     var bases = [
       { key: "head", label: "Uncommitted" },
       { key: "branch", label: "This branch" },
@@ -2060,6 +2062,7 @@
     var sum = el("span", "status", "Loading…");
     var chips = el("div", "chips");
     var fold = chip("Collapse all"), reload = chip("Reload");
+    chips.appendChild(notes.chip());
     chips.appendChild(fold);
     chips.appendChild(reload);
     bar.appendChild(sum);
@@ -2221,17 +2224,22 @@
         });
     }
 
+    function showTree() {
+      diffNotes.hide();
+      v.showList();
+    }
     // showChange opens file at of list (the list shown when the first file
     // was opened: a refresh meanwhile does not move Previous and Next).
     function showChange(at, list) {
       list = list || order;
       var f = list[at], mine = ++shown;
       if (!f) { return; }
-      v.showItem(v.showList);
+      diffNotes.hide(!v.item.hidden); // from file to file, the bar stays
+      v.showItem(showTree);
       v.item.textContent = "";
       var head = el("div", "itembar");
       var back = chip("‹ Changes");
-      back.addEventListener("click", v.showList);
+      back.addEventListener("click", showTree);
       var nav = el("div", "chips");
       var prev = chip("‹", "Previous file"), next = chip("›", "Next file");
       var wrap = chip("Wrap", "Wrap long lines");
@@ -2278,10 +2286,13 @@
             var fd = c.querySelector(".fdiff");
             if (fd) { fd.classList.toggle("wrap", wrapOn); }
             body.appendChild(c);
+            if (fd) { diffNotes.show(c, f.path + "\n" + list.base, d.lines); }
           }
+          if (!body.querySelector(".fdiff")) { diffNotes.hide(); }
         })
         .catch(function (e) {
           if (mine !== shown) { return; }
+          diffNotes.hide();
           body.textContent = "";
           body.appendChild(el("p", "note", e.message || "This change could not be loaded."));
         });
@@ -2546,8 +2557,10 @@
     var tabs = el("ui-tabs", "project-tabs");
     var list = el("ui-tabs-list", "tabs");
     var content = el("div", "project-content");
-    var active = "files", mounted = {}, panels = {};
+    var active = "files", mounted = {}, panels = {}, notes = annotatePage(pg, false, null, true);
+    function tabNotes(which) { return mounted[which] && viewNotes.get(mounted[which]); }
     function show(which) {
+      if (which !== active && tabNotes(active)) { tabNotes(active).pause(); }
       active = which;
       if (tabs.value !== which) { tabs.value = which; }
       Object.keys(mounted).forEach(function (key) { mounted[key].hidden = key !== which; });
@@ -2556,10 +2569,11 @@
         pane.hidden = which !== active;
         mounted[which] = pane;
         panels[which].appendChild(pane);
-        if (which === "files") { fileBrowser(pg, pane); }
-        else if (which === "changes") { changesView(pane); }
+        if (which === "files") { fileBrowser(pg, pane, notes); }
+        else if (which === "changes") { changesView(pg, pane, notes); }
         else { configPage(pane); }
       }
+      if (tabNotes(which)) { tabNotes(which).resume(); }
       setBack(viewBack.get(mounted[which]));
       showFileHead(mounted[which]);
     }
@@ -5295,8 +5309,9 @@
   // annotatePage shows the Annotate page (the answers of a topic, loaded
   // here); with whole set, it makes the one answer already in page
   // annotatable (the "Whole answer" page), except in read-only external mode.
-  // With files set, the notes are on the files of a file browser, which shows
-  // and hides them through the returned object. pg is the page's own data.
+  // With files set, the notes are on the files and the changes of a repository.
+  // Their views show and hide them through the returned object. pg is the page's
+  // own data.
   function annotatePage(pg, whole, initial, files) {
     document.body.classList.remove("fill");
     if (!files) { document.body.classList.add("annot"); }
@@ -5328,7 +5343,14 @@
       var keep = notes.length || msg || pend;
       save(storeKey, keep ? JSON.stringify({ notes: notes, msg: msg, pend: pend || undefined }) : null);
     }
-    // The item of a note is its answer's number, or its file's path.
+    // The item of a note is its answer's number, or its file's path; for a change,
+    // the path, a line break, and what the file was compared with.
+    var comparedWith = { head: "uncommitted", branch: "this branch", turn: "last turn" };
+    function isChange(item) { return item.indexOf("\n") >= 0; }
+    function itemName(item) {
+      var parts = item.split("\n");
+      return parts[0] + (parts.length > 1 ? " (" + (comparedWith[parts[1]] || parts[1]) + ")" : "");
+    }
     function order(a, b) {
       return (files ? (a.item < b.item ? -1 : a.item > b.item ? 1 : 0) : a.item - b.item) || (a.ord - b.ord) || ((a.ts || 0) - (b.ts || 0));
     }
@@ -5371,7 +5393,7 @@
       sorted().forEach(function (n) {
         if (cur !== n.item) {
           cur = n.item;
-          parts.push(files ? "Notes on the file " + n.item + ":" : n.at ? "Notes on your answer from " + n.at + ":" : "Notes on your answer:");
+          parts.push(files ? (isChange(n.item) ? "Notes on the changes in " : "Notes on the file ") + itemName(n.item) + ":" : n.at ? "Notes on your answer from " + n.at + ":" : "Notes on your answer:");
         }
         if (n.where) { parts.push(n.where + ":"); }
         parts.push(cutLines(n).split("\n").map(function (l) { return "> " + l; }).join("\n"));
@@ -5452,7 +5474,7 @@
     document.body.appendChild(pop);
 
     var blocks = {};   // by note id: the elements of the loaded answers
-    var countWatch = null; // files: told how many notes there are
+    var countWatch = []; // files: told how many notes there are
     var initialFocusPending = true, initialFocusAfterSheet = null;
     if (files) { initialFocusPending = false; }
     // A Mini App may open with body focused. Focus the first answer after it is rendered.
@@ -5482,11 +5504,12 @@
       var n = notes.length;
       count.textContent = busy ? "Sending…" : n + (n === 1 ? " note" : " notes");
       review.disabled = false;
-      if (countWatch) { countWatch(n); }
+      countWatch.forEach(function (f) { f(n); });
     }
 
-    // A table row cannot hold a badge: its first cell does.
-    function badgeHost(b) { return b.tagName === "TR" && b.firstElementChild ? b.firstElementChild : b; }
+    // A table row cannot hold a badge: its first cell does. In a diff, the line
+    // numbers do, because they stay when it scrolls.
+    function badgeHost(b) { return b.classList.contains("dl") ? b.querySelector(".g") : b.tagName === "TR" && b.firstElementChild ? b.firstElementChild : b; }
 
     // refreshBadges marks the blocks that have a note, and numbers them as Review does.
     function refreshBadges() {
@@ -5514,6 +5537,7 @@
 
     function setNote(n) {
       var old = find(n.id);
+      if (files) { n.near = old && old.near !== undefined ? old.near : nearOf(n); }
       if (old) { notes[notes.indexOf(old)] = n; } else { notes.push(n); }
       persist();
       refreshBadges();
@@ -5789,7 +5813,7 @@
             var t = el("span", "rtext");
             t.appendChild(el("span", "rquote", n.quote));
             t.appendChild(el("span", "rbody", n.note));
-            t.appendChild(el("span", "rat", files ? n.item + (n.where ? " · " + n.where : "") : n.at));
+            t.appendChild(el("span", "rat", files ? itemName(n.item) + (n.where ? " · " + n.where : "") : n.at));
             main.appendChild(t);
             main.addEventListener("click", function () {
               close(true);
@@ -5931,6 +5955,7 @@
       return "";
     }
     function noSendText() {
+      if (pg && pg.kind === "changes" && !(pg.thread && pg.conv)) { return "This page does not know its session. Send /changes again and open the new one, or use Copy."; }
       if (files && !(pg.thread && pg.conv)) { return "This page does not know its session. Open the file from a newer message or from Project, or use Copy."; }
       if (pg && pg.kind === "answer" && !pg.thread) { return "This answer is from before Annotate; use Copy."; }
       if (keyMode && pg && pg.thread) { return "Sending notes needs your verified Tailscale login. Turn on Tailscale and reopen this page, or use Copy."; }
@@ -6007,11 +6032,17 @@
           code.appendChild(sp);
         });
       }
-      var cand = body.querySelectorAll("p, li, h1, h2, h3, h4, h5, h6, blockquote, tr, .cl, pre");
+      var cand = body.querySelectorAll("p, li, h1, h2, h3, h4, h5, h6, blockquote, tr, .cl, pre, .dl");
       var ord = 0;
       for (var j = 0; j < cand.length; j++) {
         var e = cand[j], tag = e.tagName, q;
         if (tag === "PRE") { if (e.querySelector(".cl")) { continue; } q = e.textContent.replace(/\s+$/, ""); }
+        else if (e.classList.contains("dl")) {
+          var text = e.querySelector(".t").textContent.replace(/\s+$/, ""), nums = e.querySelectorAll(".g i");
+          if (!nums.length || !text) { continue; } // a hunk's head, or an empty line
+          q = e.querySelector(".s").textContent + text;
+          if (it.lines) { e._old = +nums[0].textContent; e._line = +nums[1].textContent; }
+        }
         else if (tag === "TR") {
           q = Array.prototype.map.call(e.children, function (c) { return oneLine(c.textContent); }).join(" | ");
         }
@@ -6023,7 +6054,7 @@
         e.setAttribute("data-bk", nid);
         e.setAttribute("tabindex", "0");
         e.setAttribute("aria-keyshortcuts", "j k Enter Space");
-        e._bk = { id: nid, item: it.id, at: it.at, ord: ord, quote: q, line: e._line };
+        e._bk = { id: nid, item: it.id, at: it.at, ord: ord, quote: q, line: e._line, old: e._old };
         e._bkRegistry = blocks;
         (blocks[nid] = blocks[nid] || []).push(e);
         detachOldNotes(nid, q);
@@ -6042,24 +6073,50 @@
       });
     }
 
-    // whereIs names the lines of a text file from block a up to block b.
-    function whereIs(a, b) {
-      if (!a || !a.line || !b || !b.line) { return ""; }
-      return a.line === b.line ? "Line " + a.line : "Lines " + a.line + "–" + b.line;
+    // whereIs names the lines of some blocks of a text file or a diff. In a diff,
+    // only removed lines have no new number: then the old numbers count.
+    function whereIs(bs) {
+      var key = bs.some(function (b) { return b && b.line; }) ? "line" : "old";
+      var ns = bs.map(function (b) { return b && b[key]; }).filter(Boolean);
+      if (!ns.length) { return ""; }
+      var a = ns[0], b = ns[ns.length - 1], what = key === "old" ? "Old line" : "Line";
+      return a === b ? what + " " + a : what + "s " + a + "–" + b;
+    }
+    function at(bid) { return blocks[bid] && blocks[bid][0]._bk; }
+    // nearOf is the text right before and after the lines of a note. It tells
+    // equal lines, such as "}", apart.
+    function nearOf(n) {
+      var ids = n.ids || [n.id], a = at(ids[0]), b = at(ids[ids.length - 1]);
+      if (!a || !b) { return undefined; }
+      return [a.ord - 1, b.ord + 1].map(function (ord) { return (at(n.item + ":" + ord) || { quote: "" }).quote; }).join("\n");
+    }
+    function repeated(quote) {
+      return Object.keys(blocks).filter(function (bid) { return at(bid).quote === quote; }).length > 1;
     }
     // A file can change while its notes wait: name their lines again.
     function renumber(path) {
-      function at(bid) { return blocks[bid] && blocks[bid][0]._bk; }
+      var change = isChange(path);
+      function has(b, line) { // a selected part of a line of a diff has the sign too
+        return change ? b.quote.charAt(0) === line.charAt(0) && b.quote.indexOf(line.slice(1).trim()) >= 0 : b.quote.indexOf(line.trim()) >= 0;
+      }
       notes.forEach(function (n) {
         if (n.item !== path) { return; }
         if (n.ord % 1) { // a selection: its first and last line
           var ls = n.quote.split("\n"), a = at(path + ":" + Math.floor(n.ord)), b = at(path + ":" + n.end);
-          var same = a && b && a.quote.indexOf(ls[0].trim()) >= 0 && b.quote.indexOf(ls[ls.length - 1].trim()) >= 0;
-          n.where = same ? whereIs(a, b) : "";
+          var same = a && b && has(a, ls[0]) && has(b, ls[ls.length - 1]);
+          n.where = same ? whereIs([a, b]) : "";
           return;
         }
-        var ids = n.ids || [n.id];
-        n.where = ids.length && ids.every(at) ? whereIs(at(ids[0]), at(ids[ids.length - 1])) : "";
+        var ids = n.ids || [n.id], near = nearOf(n);
+        if (near !== undefined && n.near !== undefined && near !== n.near && ids.every(function (bid) { return at(bid) && repeated(at(bid).quote); })) {
+          // It may be another one of the equal lines.
+          n.id += ":old" + (n.ts || "");
+          if (n.ids) { n.ids = []; }
+          n.where = "";
+          return;
+        }
+        if (near !== undefined) { n.near = near; }
+        n.where = ids.every(at) ? whereIs(ids.map(at)) : "";
       });
       persist();
     }
@@ -6083,6 +6140,7 @@
       var active = document.activeElement;
       var current = blockOf(active, page);
       var targets = page.querySelectorAll(".ans [data-bk]");
+      if (files) { targets = Array.prototype.filter.call(targets, function (e) { return e.offsetParent; }); } // not those of the other tab
       if (!targets.length) { return; }
       var index = current ? Array.prototype.indexOf.call(targets, current) : -1;
       if (index < 0) { index = direction > 0 ? -1 : targets.length; }
@@ -6111,7 +6169,7 @@
         var many = notes.filter(function (n) { return n.ids && n.ids.indexOf(b.id) >= 0; })[0];
         if (many) { noteSheet(many); return; }
       }
-      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote, where: whereIs(b, b), line: e });
+      noteSheet({ id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote, where: whereIs([b]), line: e });
     }
 
     // --- one note on several lines of an answer ---
@@ -6173,12 +6231,12 @@
     }
     function pickedNote() {
       var bs = pickedLines().map(function (e) { return e._bk; }), b = bs[0];
-      if (bs.length === 1) { return { id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote, where: whereIs(b, b) }; }
+      if (bs.length === 1) { return { id: b.id, item: b.item, at: b.at, ord: b.ord, quote: b.quote, where: whereIs([b]) }; }
       return {
         id: b.item + ":m" + bs.map(function (x) { return x.ord; }).join("-"), item: b.item, at: b.at, ord: b.ord,
         quote: bs.map(function (x) { return x.quote; }).join("\n"),
         ids: bs.map(function (x) { return x.id; }), parts: bs.map(function (x) { return x.quote; }),
-        where: whereIs(b, bs[bs.length - 1])
+        where: whereIs(bs)
       };
     }
     function notePicked() {
@@ -6204,7 +6262,7 @@
     });
     var popTimer = null;
     function placePopSoon() { clearTimeout(popTimer); popTimer = setTimeout(placePop, 150); }
-    window.addEventListener("scroll", placePopSoon, { passive: true });
+    window.addEventListener("scroll", placePopSoon, { passive: true, capture: true }); // also of a panel
     window.addEventListener("resize", placePopSoon);
 
     // --- press and hold, then drag ---
@@ -6234,7 +6292,9 @@
       var top = document.querySelector(".top").getBoundingClientRect().bottom + 40, low = bar.getBoundingClientRect().top - 40;
       var by = hold.y < top ? (hold.y - top) / 6 : hold.y > low ? (hold.y - low) / 6 : 0;
       if (by) {
-        window.scrollBy(0, Math.max(-14, Math.min(14, by)));
+        var box = hold.line.parentNode; // the wide layout of Changes scrolls in a panel
+        while (box && box !== document.body && !(box.scrollHeight > box.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(box).overflowY))) { box = box.parentNode; }
+        (box && box !== document.body ? box : window).scrollBy(0, Math.max(-14, Math.min(14, by)));
         dragTo(hold.y);
       }
       hold.frame = window.requestAnimationFrame(dragScroll);
@@ -6461,15 +6521,31 @@
       if (!first || !last || first === last) { return [first, last]; }
       var all = Array.prototype.slice.call(body.querySelectorAll("[data-bk]")), i = all.indexOf(first), j = all.indexOf(last);
       function empty(e) {
-        var r = document.createRange();
-        r.selectNodeContents(e);
-        if (e === first) { r.setStart(range.startContainer, range.startOffset); }
-        if (e === last) { r.setEnd(range.endContainer, range.endOffset); }
+        var r = document.createRange(), t = e.classList.contains("dl") ? e.querySelector(".t") : e; // not the numbers of a diff
+        r.selectNodeContents(t);
+        if (e === first && t.contains(range.startContainer)) { r.setStart(range.startContainer, range.startOffset); }
+        if (e === last) {
+          if (t.contains(range.endContainer)) { r.setEnd(range.endContainer, range.endOffset); }
+          else { r.collapse(true); }
+        }
         return !r.toString().trim();
       }
       while (i < j && empty(all[i])) { i++; }
       while (j > i && empty(all[j])) { j--; }
       return [all[i], all[j]];
+    }
+    // selectedChange is the selected text of a diff, with the sign of each line.
+    function selectedChange(range, first, last) {
+      var out = [];
+      for (var e = first; e; e = e === last ? null : e.nextElementSibling) {
+        var t = e.querySelector(".t"), s = e.querySelector(".s"), r = document.createRange();
+        if (!s) { continue; } // a hunk's head
+        r.selectNodeContents(t);
+        if (t.contains(range.startContainer)) { r.setStart(range.startContainer, range.startOffset); }
+        if (t.contains(range.endContainer)) { r.setEnd(range.endContainer, range.endOffset); }
+        out.push((s.textContent + r.toString()).replace(/\s+$/, ""));
+      }
+      return out.join("\n");
     }
     var sel = null, hideTimer = null;
     function hidePill() { pill.hidden = true; sel = null; }
@@ -6485,8 +6561,9 @@
           var ba = a && a.closest ? a.closest(".ans") : null, bf = f && f.closest ? f.closest(".ans") : null;
           if (!text || !ba || ba !== bf || !ba._item) { hidePill(); return; }
           var ends = selectedBlocks(s.getRangeAt(0), ba), blk = ends[0], last = ends[1];
+          if (blk && last && blk.classList.contains("dl")) { text = selectedChange(s.getRangeAt(0), blk, last); }
           sel = { item: ba._item.id, at: ba._item.at, ord: (blk ? blk._bk.ord : 0) + 0.5, quote: text };
-          if (files && blk && last) { sel.where = whereIs(blk._bk, last._bk); sel.end = last._bk.ord; }
+          if (files && blk && last) { sel.where = whereIs([blk._bk, last._bk]); sel.end = last._bk.ord; }
           pill.hidden = false;
         }, 200);
       });
@@ -6502,26 +6579,63 @@
 
     if (files) {
       return {
-        review: function () { reviewSheet(); },
-        watch: function (f) { countWatch = f; syncBar(); },
-        show: function (body, path, lines) {
-          var it = { id: path, at: "", lines: lines };
-          blocks = {};
-          body.classList.add("ans");
-          markBlocks(body, it);
-          renumber(path);
-          wire(body, it);
-          document.body.classList.add("annot");
-          bar.hidden = false;
-          refreshBadges();
+        // chip opens Review from a list of files. It hides without notes.
+        chip: function () {
+          var c = chip("");
+          c.addEventListener("click", function () { reviewSheet(); });
+          countWatch.push(function (n) {
+            c.hidden = !n;
+            c.textContent = "Review " + n + (n === 1 ? " note" : " notes");
+          });
+          syncBar();
+          return c;
         },
-        hide: function () {
-          stopPicking();
-          endHold();
-          hidePill();
-          blocks = {};
-          document.body.classList.remove("annot");
-          bar.hidden = true;
+        // view is one place that shows a file or a change. Project has two, in
+        // tabs: the one that is not in sight is paused, and keeps its blocks.
+        view: function () {
+          var open = null, paused = false;
+          function leave() {
+            stopPicking();
+            endHold();
+            hidePill();
+          }
+          function bars(on) {
+            document.body.classList.toggle("annot", on);
+            bar.hidden = !on;
+          }
+          function enter() {
+            blocks = open;
+            bars(true);
+            refreshBadges();
+          }
+          return {
+            show: function (body, item, lines) {
+              var it = { id: item, at: "", lines: lines }, before = blocks;
+              blocks = open = {};
+              body.classList.add("ans");
+              markBlocks(body, it);
+              renumber(item);
+              wire(body, it);
+              if (paused) { blocks = before; } else { enter(); }
+            },
+            hide: function (keepBar) {
+              open = null;
+              if (paused) { return; }
+              leave();
+              blocks = {};
+              if (!keepBar) { bars(false); }
+            },
+            pause: function () {
+              paused = true;
+              leave();
+              bars(false);
+            },
+            resume: function () {
+              if (!paused) { return; }
+              paused = false;
+              if (open) { enter(); }
+            }
+          };
         }
       };
     }
@@ -7355,7 +7469,7 @@
     setBack(null);
     if (p.kind === "screen") { liveScreen(); return; }
     if (p.kind === "files") { fileBrowser(p, null); return; }
-    if (p.kind === "changes") { changesView(); return; }
+    if (p.kind === "changes") { changesView(p, null); return; }
     if (p.kind === "project") { projectView(p); return; }
     if (p.kind === "config") { configPage(); return; }
     if (p.kind === "control") { controlPanel(); return; }
