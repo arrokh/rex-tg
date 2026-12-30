@@ -192,8 +192,12 @@ func (r *Registry) transcriptSignal(ctx context.Context, pane store.Pane, mem *p
 			return nil, nil // another prompt came after the screen was read
 		}
 		for id, a := range mem.asks {
-			a.over = true
+			// A newer prompt can have come after the screen was read.
+			a.over = a.over || !a.at.After(sig.At)
 			mem.asks[id] = a
+		}
+		if mem.asking() {
+			return nil, nil
 		}
 		return r.asksOver(ctx, pane, mem, r.opt.Now())
 	}

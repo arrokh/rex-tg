@@ -270,8 +270,12 @@ func GrowPane(ctx context.Context, endpoint, session, block string, cols, was, r
 	// Rex keeps the last size when no window shows the pane, so the old size is
 	// set before the pane is given back. A new connection does it when this one
 	// failed: dialing sets the size.
-	ctx = context.WithoutCancel(ctx)
-	again := func() error { return SetPaneSize(ctx, endpoint, session, block, cols, was) }
+	rest := context.WithoutCancel(ctx)
+	again := func() error {
+		ctx, cancel := context.WithTimeout(rest, liveCallTime)
+		defer cancel()
+		return SetPaneSize(ctx, endpoint, session, block, cols, was)
+	}
 	l, err := DialLive(ctx, endpoint, session, block, cols, rows)
 	if err != nil {
 		return nil, errors.Join(err, again()) // the pane may be tall already
@@ -282,6 +286,8 @@ func GrowPane(ctx context.Context, endpoint, session, block string, cols, was, r
 	}()
 	return func() error {
 		defer l.Close()
+		ctx, cancel := context.WithTimeout(rest, liveCallTime)
+		defer cancel()
 		if err := l.Resize(ctx, cols, was); err != nil {
 			return again()
 		}

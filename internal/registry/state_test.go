@@ -487,6 +487,22 @@ func TestSubagentPermissionPromptBlocksUntilItEnds(t *testing.T) {
 			t.Fatal(why)
 		}
 	})
+	t.Run("another prompt came after the screen was read", func(t *testing.T) {
+		e, id := open(t, "done")
+		second := child(e, "blocked", "permission", 40)
+		second.ID = "a2"
+		event(e, second)
+		gone := Signal{State: "working", Kind: PromptGone, At: e.at(30)}
+		if _, err := e.reg.TranscriptSignal(e.ctx, e.pane("b1").ConversationID, gone); err != nil {
+			t.Fatal(err)
+		}
+		blocked(e, id)
+		second.State, second.Kind = "working", ""
+		event(e, second)
+		if ok, why := e.ready(id, e.at(3600)); !ok {
+			t.Fatal(why)
+		}
+	})
 	t.Run("the prompt left the screen", func(t *testing.T) {
 		e, id := open(t, "done")
 		gone := Signal{State: "working", Kind: PromptGone, At: e.at(40)}

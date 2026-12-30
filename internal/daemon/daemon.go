@@ -177,6 +177,7 @@ func Run(ctx context.Context, opt Options) error {
 	if d.miniAppServerOn() && opt.Token != "" {
 		d.miniSecret = miniapp.Secret(opt.Token) // the key that checks Telegram's signature, not the token
 	}
+	d.setPaneSize = d.setPaneSizeInRex
 	d.tallPane = opt.TallPane
 	if d.tallPane == nil {
 		d.tallPane = d.tallPaneInRex

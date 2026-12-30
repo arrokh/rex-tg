@@ -109,6 +109,16 @@ func TestTerminalTouchScroll(t *testing.T) {
 	tap()
 	check("a tap must ask for the keyboard again", focused)
 	eval("document.activeElement.blur(); true")
+	// The phone is turned while the keyboard is there: the key still hides it.
+	tap()
+	ab("", "set", "viewport", "390", "500")
+	pressed("true")
+	ab("", "set", "viewport", "844", "190")
+	eval("new Promise(r => setTimeout(() => r(true), 900))")
+	pressed("true")
+	tap()
+	check("a tap after turning the phone must hide the keyboard", "!("+focused+")")
+	ab("", "set", "viewport", "390", "844")
 
 	ft.events <- TerminalEvent{Data: []byte("\x1b[?1049h\x1b[Hfull screen")}
 	wait("window.rexTerminal.buffer.active.type === 'alternate' && !!document.querySelector('.xterm-rows span')")
@@ -224,7 +234,7 @@ func TestAnnotateHoldToSend(t *testing.T) {
 		return true; }; true`)
 	open := `!!document.querySelector(".drawer-sheet[data-open]")`
 
-	b.eval("__press(100)")
+	b.eval("__press(100).then(() => new Promise(r => setTimeout(r, 900)))") // longer than a hold
 	b.wait(open)
 	if len(fc.did) != 0 {
 		t.Fatalf("a short press sent %+v", fc.did)

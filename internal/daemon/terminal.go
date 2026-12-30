@@ -86,14 +86,12 @@ func (d *daemon) OpenTerminal(ctx context.Context, p miniapp.Page, cols, rows in
 		return nil, shownError("Rex is not reachable.")
 	}
 	defer d.lockPaneSize(pane.Block)()
-	if _, known := d.paneOwn.Load(pane.Block); !known { // another page can have the pane already
-		if own, err := d.rx.PaneSize(ctx, pane.Session, pane.Block); err == nil {
-			d.paneOwn.Store(pane.Block, own)
-		}
-	}
+	d.keepPaneSize(ctx, pane)
 	live, err := rex.DialLive(ctx, w.Endpoint, pane.Session, pane.Block, cols, rows)
 	if err != nil {
 		d.log.Warn("terminal: open", "thread", th.ID, "err", err)
+		d.paneLeft.Store(pane.Block, d.now())
+		go d.giveSizeBack(pane) // the pane can have the page's size already
 		return nil, shownError("Rex did not open the pane.")
 	}
 	d.log.Info("terminal opened", "thread", th.ID)
@@ -128,6 +126,7 @@ func (t *paneTerminal) Close() {
 		close(t.end)
 		t.live.Close()
 		if _, opened := t.d.terminals.LoadAndDelete(t); opened {
+			t.d.paneLeft.Store(t.pane.Block, t.d.now())
 			go t.d.giveSizeBack(t.pane)
 		}
 	})
@@ -137,6 +136,7 @@ func (t *paneTerminal) Resize(cols, rows int) error {
 	ctx, cancel := context.WithTimeout(t.d.ctx, terminalCall)
 	defer cancel()
 	defer t.d.lockPaneSize(t.pane.Block)()
+	t.d.keepPaneSize(ctx, t.pane) // a hidden page comes back: a window can have changed the size
 	t.shown.Store(true)
 	return t.live.Resize(ctx, cols, rows)
 }
@@ -146,6 +146,7 @@ func (t *paneTerminal) Release() {
 	defer cancel()
 	_ = t.live.Release(ctx)
 	t.shown.Store(false)
+	t.d.paneLeft.Store(t.pane.Block, t.d.now())
 	go t.d.giveSizeBack(t.pane)
 }
 

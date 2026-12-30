@@ -1107,6 +1107,7 @@
     });
     // The state when the finger lands: later, the tap itself can have changed it.
     keyboardKey.addEventListener("pointerdown", function () { wasUp = keyboardUp(); });
+    keyboardKey.addEventListener("pointercancel", function () { wasUp = null; }); // the finger scrolls the keys
     keyboardKey.innerHTML = iconStart + '<g class="keys"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12.5h.01M18 12.5h.01M9 15.5h6"/></g>' +
       '<g class="hide"><rect x="2" y="2.5" width="20" height="12.5" rx="3"/><path d="M6 6.5h.01M10 6.5h.01M14 6.5h.01M18 6.5h.01M8.5 11h7M9 18.5l3 3 3-3"/></g></svg>';
     keyboardKey.setAttribute("aria-pressed", "false");
@@ -1227,7 +1228,7 @@
     var settle = null;
     function layout() {
       var v = window.visualViewport, h = room();
-      if (window.innerWidth !== wide) { wide = window.innerWidth; tallest = 0; } // the phone was turned
+      if (window.innerWidth !== wide) { wide = window.innerWidth; tallest = 0; lowers = false; } // the phone was turned: learn both again
       tallest = Math.max(tallest, h);
       showKeyboardState();
       document.body.style.height = h + "px";
@@ -5839,6 +5840,8 @@
       e.stopImmediatePropagation();
     }, true);
     ["pointerdown", "keydown"].forEach(function (n) { window.addEventListener(n, function () { sentByHold = false; }, true); });
+    // iOS can end a long press without a click.
+    ["pointerup", "pointercancel"].forEach(function (n) { window.addEventListener(n, function () { setTimeout(function () { sentByHold = false; }, 400); }, true); });
     review.setAttribute("aria-description", externalAnnotateMode ? "" : "Press and hold to send the notes at once.");
     function openReviewShortcut() { if (!picked) { review.click(); } }
     if (shortcutAPI && shortcutAPI.registerShortcut) {

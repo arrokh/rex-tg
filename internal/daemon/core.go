@@ -214,6 +214,8 @@ type daemon struct {
 	events   chan any
 	regq     *jobQueue
 	tallPane func(ctx context.Context, session, block string, rows int) (func(), error) // Options.TallPane
+	// setPaneSize gives a pane that no window shows a size (setPaneSizeInRex).
+	setPaneSize func(ctx context.Context, session, block string, cols, rows int) error
 	// editTopicFn replaces the Telegram call that sets a topic's name (tests).
 	editTopicFn func(th store.Thread, name string) error
 
@@ -222,7 +224,7 @@ type daemon struct {
 	noteLocks  sync.Map      // thread id -> *sync.Mutex, see noteLock
 	noteWhole  sync.Map      // thread id -> *noteTry, see wholeNote
 	terminals  sync.Map      // open *paneTerminal, see makeTall
-	paneOwn    sync.Map      // Rex block -> its rex.PaneSize before the Terminal, see giveSizeBack
+	paneLeft   sync.Map      // Rex block -> when a Terminal page let go of it, see keepPaneSize
 	paneSizes  sync.Map      // Rex block -> *sync.Mutex, see lockPaneSize
 	lastDirect sync.Map      // Telegram topic -> its newest message ID, see noteDirect
 	alertEdits sync.Map      // alert id -> *sync.Mutex, see alertLock
@@ -449,6 +451,7 @@ func (d *daemon) run(parent context.Context) error {
 		}
 	})
 	d.closeRestoredOfflineTopics()
+	d.restorePaneSizes()
 	d.spawn(func() { d.forwardSenderEvents(ctx) })
 	d.spawn(func() { d.registryWorker(ctx) })
 	d.spawn(func() { d.rexEventLoop(ctx) })
