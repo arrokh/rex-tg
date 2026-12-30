@@ -300,6 +300,7 @@ func (d *daemon) joined(g inbound.Joined) {
 			d.dirty[g.ThreadID] = true
 			return
 		}
+		d.joinNoteReplies(g.UpdateIDs)
 		d.extra[-first] = others
 	}
 	d.dirty[g.ThreadID] = true
@@ -1145,6 +1146,7 @@ func (d *daemon) onTyped(e evTyped) {
 	if err := d.st.SetInboundState(d.ctx, e.in.UpdateID, store.InboundDelivered, reason, now); err != nil {
 		d.log.Warn("typing: state", "err", err)
 	}
+	d.noteReplied(e.thread, e.in)
 	control := d.controlTyped(e.in.UpdateID, true) || e.setting != nil
 	if dl != nil && dl.echoKey != "" {
 		// The agent recorded the prompt before the typing call returned.

@@ -356,7 +356,9 @@ Claude Code can show a short note above the input while it works: `Heads up · �
 
 - The linked topic gets the note, with sound, and with the same choices as buttons: **Learn more**, **Knew this already**, and **Dismiss**.
 - After **Learn more**, the same message gets the explanation and the next choices.
-- To ask about a note, reply to its message with your question. rex-tg types your question together with the whole note. This also works for an old note. The button **Chat in main session** only tells you this; it does not touch the input on the Mac.
+- The message shows the note as Claude Code draws it: each point on its own line, with its bold text and inline code.
+- To ask about a note, reply to its message with your question. rex-tg types your question together with the whole note, or with the part that you quote. This also works for an old note. The button **Chat in main session** only tells you this; it does not touch the input on the Mac.
+- After Claude Code gets your reply, rex-tg closes that note on the Mac with its **Dismiss** choice. The message then ends with `✅ Chat in main session`. If the input on the Mac has text in it, or the Terminal page shows a note that does not fit, rex-tg waits and closes the note later. A newer note stays open.
 - A button presses its digit only when the same note, with the same choice, is still on the screen, and the input is empty. Otherwise it tells you that the note has expired, or that the input has text in it. If the note does not take the digit, rex-tg removes the digit from the input.
 - When the note ends on the Mac, the buttons go away.
 - A note can be too tall for the pane. Claude Code then hides the rest and the choices. rex-tg makes the pane taller for a moment, reads the whole note, and gives the pane its size back. A button does the same. You can see this short change on the Mac. While the Terminal page shows the pane, rex-tg leaves its size alone: the message gets the rest, and its buttons work, after you close that page.

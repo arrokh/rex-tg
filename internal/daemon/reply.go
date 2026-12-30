@@ -32,7 +32,10 @@ func (d *daemon) replyQuote(m *telegram.Message, th store.Thread) string {
 	if rm == nil || rm.ForumTopicCreated != nil || (m.MessageThreadID != 0 && rm.MessageID == m.MessageThreadID) {
 		return ""
 	}
-	if note := d.noteQuote(m, th); note != "" && (m.Quote == nil || strings.TrimSpace(m.Quote.Text) == "") {
+	if note := d.noteQuote(m, th); note != "" {
+		if m.Quote != nil && strings.TrimSpace(m.Quote.Text) != "" {
+			return m.Quote.Text // the part that the user picked
+		}
 		return note
 	}
 	// One of rex-tg's own messages: the store knows its kind and its text.
