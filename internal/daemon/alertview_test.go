@@ -761,3 +761,41 @@ func TestPromptViewPiDialogAboveATallFooter(t *testing.T) {
 		t.Fatalf("view %+v", v)
 	}
 }
+
+// The prompt of a subagent, from a live screen of Claude Code 2.1.358.
+func TestPromptViewOfASubagent(t *testing.T) {
+	v := parsePromptView(screenLines(`✻ Waiting for 2 background agents to finish
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command · from the general-purpose agent       ctrl+x r to report unwanted prompt
+ Run shell command
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch a.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ │ Claude requested permissions to edit /w/a.txt which is a sensitive file.
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and switch to auto mode · auto mode handles these prompts for you
+   3. No
+
+ tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel`), true)
+	if !v.ok || v.title != "Bash command · from the general-purpose agent" || len(v.options) != 3 || latePromptKind(v) != store.AlertPermission {
+		t.Errorf("view = %+v", v)
+	}
+}
+
+func TestLatePromptKindIsStrict(t *testing.T) {
+	for name, tc := range map[string]struct{ screen, want string }{
+		"edit":        {"Edit file\n  a.go\n\nDo you want to make this edit to a.go?\n❯ 1. Yes\n  2. Yes, allow all edits\n  3. No\nEsc to cancel", store.AlertPermission},
+		"model list":  {"Select model\nWhich model?\n❯ 1. Default\n  2. Sonnet\nEnter to confirm · Esc to exit", ""},
+		"plain text":  {"Do you want to go on?\n  1. Yes\n  2. No\nmore text", ""},
+		"no question": {"working", ""},
+	} {
+		if got := latePromptKind(parsePromptView(screenLines(tc.screen), true)); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}

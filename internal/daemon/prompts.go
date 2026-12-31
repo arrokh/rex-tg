@@ -141,6 +141,9 @@ func (d *daemon) endedOutcome(al store.Alert) string {
 	if ok && !d.now().Before(dl.at.Add(-min(deadlineSlack, dl.limit/10)-dl.early)) {
 		return fmt.Sprintf("⌛ <b>Blocked</b>: no answer within %s, so %s denied the request.", clockText(dl.limit), format.Escape(dl.agent))
 	}
+	if len(al.Options) == 0 {
+		return "✔ No longer on the screen" // nobody knows that it was answered
+	}
 	return "✔ Answered on the Mac"
 }
 
@@ -466,6 +469,7 @@ type evPromptRead struct {
 	at      time.Time
 	stateAt time.Time // the blocked state that the screen was read for
 	gone    bool      // the screen shows no prompt
+	seen    bool      // it shows one that rex-tg knows as a prompt
 	overlap bool      // another screen read for this pane was still in flight
 	err     bool
 }
@@ -512,6 +516,7 @@ const promptRecheckSlow = 15 * time.Second
 // writes nothing until it ends. The clock is Timing.PromptRecheck for the
 // first minute, then promptRecheckSlow.
 func (d *daemon) tickPromptChecks(now time.Time) {
+	d.tickLatePrompts(now)
 	if now.Sub(d.blockedScanAt) >= nameSyncInterval {
 		// Panes blocked before a restart have no state change to note them.
 		d.blockedScanAt = now
@@ -549,11 +554,16 @@ func (d *daemon) tickPromptChecks(now time.Time) {
 		}
 		overlap := d.promptReads[conv] > 0
 		d.promptReads[conv]++
-		var hashes []string // the open alerts' screens
-		if th, ok := d.threadOf(conv); ok {
+		var hashes []string    // the open alerts' screens
+		var plain *store.Alert // an open alert that offers no answers
+		th, ok := d.threadOf(conv)
+		if ok {
 			if als, err := d.st.OpenAlerts(d.ctx, th.ID); err == nil {
-				for _, a := range als {
+				for i, a := range als {
 					hashes = append(hashes, a.ScreenHash)
+					if len(a.Options) == 0 && a.TGMessageID != 0 {
+						plain = &als[i]
+					}
 				}
 			}
 		}
@@ -563,8 +573,15 @@ func (d *daemon) tickPromptChecks(now time.Time) {
 				d.emit(evPromptRead{conv: conv, at: d.now(), stateAt: p.StateAt, overlap: overlap, err: true})
 				return
 			}
-			gone := !screenHasPrompt(lastLines(screen, alertLines), hashes)
-			d.emit(evPromptRead{conv: conv, at: d.now(), stateAt: p.StateAt, gone: gone, overlap: overlap})
+			lines := lastLines(screen, alertLines)
+			if plain != nil {
+				// Only when the new alert will have answers, or this would go on forever.
+				if c, err := d.st.Conversation(d.ctx, conv); err == nil && len(d.alertContent(lines, p.StateKind, c.Runtime).opts) > 0 {
+					d.replacePlainAlert(th, *plain)
+				}
+			}
+			d.emit(evPromptRead{conv: conv, at: d.now(), stateAt: p.StateAt, gone: !screenHasPrompt(lines, hashes),
+				seen: screenHasPrompt(lines, nil), overlap: overlap})
 		})
 	}
 }
@@ -612,6 +629,7 @@ func (d *daemon) forgetBlocked(conv int64) {
 	delete(d.blockedSince, conv)
 	delete(d.recheckAt, conv)
 	delete(d.goneReads, conv)
+	delete(d.promptSeen, conv)
 }
 
 // onPromptRead takes a read of a blocked pane's screen (core). After two
@@ -627,6 +645,9 @@ func (d *daemon) onPromptRead(e evPromptRead) {
 	if e.err {
 		delete(d.goneReads, e.conv)
 		return
+	}
+	if e.seen {
+		d.promptSeen[e.conv] = e.stateAt
 	}
 	p, ok, err := d.st.PaneByConversation(d.ctx, e.conv)
 	if err != nil || !ok || p.State != "blocked" || !p.StateAt.Equal(e.stateAt) {
@@ -646,5 +667,120 @@ func (d *daemon) onPromptRead(e evPromptRead) {
 		}
 		return
 	}
+	if !d.sawPrompt(e.conv, e.stateAt) {
+		d.lateWatches[e.conv] = latePrompt{since: d.now(), next: d.now().Add(d.timing.PromptRecheck), kind: p.StateKind}
+	}
 	d.signal(e.conv, registry.Signal{State: "working", Kind: registry.PromptGone, At: e.at})
+}
+
+// sawPrompt tells whether the prompt of a blocked state was on the screen: a
+// read saw it, or its alert has answers.
+func (d *daemon) sawPrompt(conv int64, stateAt time.Time) bool {
+	if at, ok := d.promptSeen[conv]; ok && at.Equal(stateAt) {
+		return true
+	}
+	th, ok := d.threadOf(conv)
+	if !ok {
+		return false
+	}
+	als, err := d.st.OpenAlerts(d.ctx, th.ID)
+	return err == nil && slices.ContainsFunc(als, func(a store.Alert) bool { return len(a.Options) > 0 })
+}
+
+// replacePlainAlert closes an alert without answers when the prompt can be read
+// after all (a worker). The prompt then gets a new alert, with its buttons.
+func (d *daemon) replacePlainAlert(th store.Thread, al store.Alert) {
+	if err := d.st.SetAlertState(d.ctx, al.ID, store.AlertGone); err != nil {
+		return
+	}
+	d.finishAlert(th.ChatID, al.TGMessageID, al.ID, "↻ Its answers can be read now")
+	d.emit(evAlertStale{th.ID})
+}
+
+// latePrompt is a prompt that the agent reported but that was not on the screen
+// yet when rex-tg stopped waiting for it. A subagent's prompt can come long
+// after its report (seen live: the pane was busy, and the prompt then stood
+// there for minutes).
+type latePrompt struct {
+	since, next time.Time
+	kind        string
+	busy        bool
+}
+
+// latePromptTime is how long the screen is read for a late prompt.
+const latePromptTime = 10 * time.Minute
+
+// evLatePrompt reports a read for a late prompt; kind is "" without one.
+type evLatePrompt struct {
+	conv int64
+	at   time.Time
+	kind string
+}
+
+// tickLatePrompts reads the screens where a late prompt can still come (core).
+func (d *daemon) tickLatePrompts(now time.Time) {
+	for conv, w := range d.lateWatches {
+		if w.busy || now.Before(w.next) {
+			continue
+		}
+		p, ok, err := d.st.PaneByConversation(d.ctx, conv)
+		_, linked := d.threadOf(conv)
+		if err != nil || !ok || !p.GoneAt.IsZero() || !linked || now.Sub(w.since) > latePromptTime {
+			delete(d.lateWatches, conv)
+			continue
+		}
+		step := d.timing.PromptRecheck
+		if now.Sub(w.since) >= time.Minute {
+			step = max(step, promptRecheckSlow)
+		}
+		w.next, w.busy = now.Add(step), true
+		d.lateWatches[conv] = w
+		if p.State == "blocked" { // the change to "working" is not applied yet, or a new prompt has its own checks
+			w.busy = false
+			d.lateWatches[conv] = w
+			continue
+		}
+		d.spawn(func() {
+			e := evLatePrompt{conv: conv, at: d.now()}
+			if screen, err := d.rx.Capture(d.ctx, p.Session, p.Block); err == nil {
+				e.kind = latePromptKind(parsePromptView(lastLines(screen, alertLines), true))
+			}
+			d.emit(e)
+		})
+	}
+}
+
+// latePromptKind is strict, because nothing says now that a prompt is open: a
+// list that the user opened, such as /model, is none.
+func latePromptKind(v promptView) string {
+	if !v.ok || v.dialog {
+		return ""
+	}
+	if kind := inferAlertKind(v); kind != "" {
+		return kind
+	}
+	if !strings.HasPrefix(strings.ToLower(v.question), "do you want to ") {
+		return ""
+	}
+	for _, o := range v.options {
+		if answerWord(o.label) == "no" {
+			return store.AlertPermission
+		}
+	}
+	return ""
+}
+
+func (d *daemon) onLatePrompt(e evLatePrompt) {
+	w, ok := d.lateWatches[e.conv]
+	if !ok {
+		return
+	}
+	w.busy = false
+	d.lateWatches[e.conv] = w
+	if e.kind == "" {
+		return
+	}
+	delete(d.lateWatches, e.conv)
+	d.log.Info("a prompt came later than its report", "conversation", e.conv, "after", d.now().Sub(w.since).Round(time.Second).String())
+	d.signal(e.conv, registry.Signal{State: "blocked", Kind: e.kind, At: e.at})
 }

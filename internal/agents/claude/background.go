@@ -73,6 +73,12 @@ func FindBackground(transcript, sessionID string) (Background, bool) {
 	if own.PID == 0 {
 		return Background{}, false
 	}
+	for _, f := range files {
+		// Resumed in a terminal later: the background file is left over.
+		if f.SessionID == sessionID && f.Kind != "bg" && f.StartedAt > own.StartedAt {
+			return Background{}, false
+		}
+	}
 	bg := Background{}
 	if own.StartedAt > 0 {
 		bg.Started = time.UnixMilli(own.StartedAt)

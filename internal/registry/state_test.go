@@ -568,3 +568,41 @@ func TestSubagentPermissionPromptBlocksUntilItEnds(t *testing.T) {
 		}
 	})
 }
+
+// A subagent's prompt that was taken for gone can come on the screen later. Its
+// record then ends it, and the pane has the agent's own state again.
+func TestWorkerPromptComesBack(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))
+	e.claudeHook("b1", "SessionStart", "c1", "startup", e.at(1))
+	conv := e.conv(agents.Claude, "c1").ID
+	worker := func(state, kind string, s float64) {
+		t.Helper()
+		rec := rex.StatusRecord{ID: "a1", State: state, Kind: kind, App: "claude-code", UpdatedAt: e.at(s)}
+		if _, err := e.reg.RexEvent(e.ctx, rex.Event{Type: rex.ProgramStatusChanged, SessionID: sess1, BlockID: "b1", Status: &rec}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signal := func(state, kind string, s float64) {
+		t.Helper()
+		if _, err := e.reg.TranscriptSignal(e.ctx, conv, Signal{State: state, Kind: kind, At: e.at(s)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(state string) {
+		t.Helper()
+		if got := e.pane("b1").State; got != state {
+			t.Fatalf("state %q, want %q", got, state)
+		}
+	}
+	e.status("b1", "idle", "", e.at(5))
+	worker("blocked", "permission", 10)
+	want("blocked")
+	signal("working", PromptGone, 14)
+	want("idle")
+	// asksOver stamps the state with the clock, which is an hour after the base.
+	signal("blocked", "permission", 3700)
+	want("blocked")
+	worker("working", "", 3710)
+	want("idle")
+}

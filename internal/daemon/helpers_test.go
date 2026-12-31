@@ -168,6 +168,7 @@ var testTiming = daemon.Timing{
 	Prep:             50 * time.Millisecond,
 	WaitNotice:       50 * time.Millisecond,
 	PromptRecheck:    100 * time.Millisecond,
+	PromptDraw:       150 * time.Millisecond,
 	TailPoll:         50 * time.Millisecond,
 	TailerGrace:      300 * time.Millisecond,
 	TailRestart:      300 * time.Millisecond,

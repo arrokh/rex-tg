@@ -239,17 +239,21 @@ type daemon struct {
 	// promptReads counts screen captures in flight per blocked pane. Overlapping
 	// reads may both describe the old screen after a new prompt is visible.
 	promptReads map[int64]int
+	// lateWatches are the sessions whose prompt was reported but never on the
+	// screen (tickLatePrompts).
+	lateWatches map[int64]latePrompt
 	// blockedSince holds the blocked panes' sessions, by when they were
 	// noted blocked, and recheckAt when their screen was last asked for
 	// (tickPromptChecks).
 	blockedSince  map[int64]time.Time
 	recheckAt     map[int64]time.Time
-	goneReads     goneConfirm        // the first read without a prompt, until a second confirms it
-	turnTrees     map[int64]turnTree // the repository at each running turn's start, by session
-	miniSecret    []byte             // the key that checks the Mini App's signed requests
-	miniUp        atomic.Bool        // the Mini App's server listens
-	kb            *keyboardSource    // the reply keyboard's key and address (keyboard.go)
-	logins        *miniLogins        // the Tailscale logins that may use the key (logins.go)
+	promptSeen    map[int64]time.Time // the blocked state whose prompt was on the screen
+	goneReads     goneConfirm         // the first read without a prompt, until a second confirms it
+	turnTrees     map[int64]turnTree  // the repository at each running turn's start, by session
+	miniSecret    []byte              // the key that checks the Mini App's signed requests
+	miniUp        atomic.Bool         // the Mini App's server listens
+	kb            *keyboardSource     // the reply keyboard's key and address (keyboard.go)
+	logins        *miniLogins         // the Tailscale logins that may use the key (logins.go)
 	screenMu      sync.Mutex
 	screenShots   map[int64]*screenRead // the last live-screen read of each topic (the map under screenMu)
 	liveMu        sync.Mutex            // held while a live page is found or made
@@ -342,8 +346,10 @@ func newDaemon(cfg config.Config, home string, log *slog.Logger, now func() time
 		promptChecks:    map[int64]time.Time{},
 		promptReads:     map[int64]int{},
 		blockedSince:    map[int64]time.Time{},
+		lateWatches:     map[int64]latePrompt{},
 		recheckAt:       map[int64]time.Time{},
 		goneReads:       goneConfirm{},
+		promptSeen:      map[int64]time.Time{},
 		turnTrees:       map[int64]turnTree{},
 		events:          make(chan any, 256),
 		regq:            newJobQueue(),
@@ -523,6 +529,8 @@ func (d *daemon) handle(ev any) {
 		d.onDraftSent(e)
 	case evAlertDeadline:
 		d.deadlines[e.alert] = e.d
+	case evLatePrompt:
+		d.onLatePrompt(e)
 	case evPromptRead:
 		d.onPromptRead(e)
 	case evTurnTree:

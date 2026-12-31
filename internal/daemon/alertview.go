@@ -130,9 +130,11 @@ func inferAlertKind(v promptView) string {
 }
 
 var (
-	boxRe      = regexp.MustCompile(`^\[( |✔|✓|x|X)\]\s*`)
-	ruleRe     = regexp.MustCompile(`[─━═]{8,}`)
-	agentOutRe = regexp.MustCompile(`^(⏺|•|⎿|✻|✽|✶|✢|·\s)`)
+	boxRe  = regexp.MustCompile(`^\[( |✔|✓|x|X)\]\s*`)
+	ruleRe = regexp.MustCompile(`[─━═]{8,}`)
+	// A key hint at the right of the title: "ctrl+x r to report unwanted prompt".
+	titleHintRe = regexp.MustCompile(`\s{3,}ctrl\+\S+ .*$`)
+	agentOutRe  = regexp.MustCompile(`^(⏺|•|⎿|✻|✽|✶|✢|·\s)`)
 )
 
 // footerLine tells a line of key hints, which the buttons replace.
@@ -393,7 +395,7 @@ func parseNumberedPrompt(lines []string, shortcuts bool) promptView {
 		case strings.HasPrefix(t, "⚠") || (bar && v.tabs == ""):
 			v.notes = append(v.notes, t)
 		case v.title == "" && i < max(question, 1):
-			v.title = t
+			v.title = titleHintRe.ReplaceAllString(t, "")
 		default:
 			v.body = append(v.body, t)
 		}

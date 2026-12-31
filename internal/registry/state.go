@@ -201,6 +201,20 @@ func (r *Registry) transcriptSignal(ctx context.Context, pane store.Pane, mem *p
 		}
 		return r.asksOver(ctx, pane, mem, r.opt.Now())
 	}
+	if sig.State == "blocked" && !mem.asking() && len(mem.asks) > 0 {
+		// A worker's prompt that was taken for gone is on the screen after all.
+		state, at := mem.state, mem.stateAt
+		ch, err := r.signal(ctx, pane, mem, sig.State, sig.Kind, "", sig.At, false, r.opt.Now())
+		if err != nil || mem.state != "blocked" {
+			return ch, err
+		}
+		mem.behind, mem.behindAt = state, at
+		for id, a := range mem.asks {
+			a.over = false
+			mem.asks[id] = a
+		}
+		return ch, nil
+	}
 	prompt := sig.State == "working" && sig.Kind == "prompt"
 	kind := sig.Kind
 	if prompt {

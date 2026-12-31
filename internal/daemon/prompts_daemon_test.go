@@ -208,3 +208,57 @@ func (e *env) waitAlertSaved(thread int64) {
 		return len(als) > 0 && als[len(als)-1].TGMessageID != 0
 	})
 }
+
+// The report of a prompt can come before the agent draws it. The alert waits a
+// moment, and one that went out without answers is replaced when they come.
+func TestPromptDrawnAfterItsReport(t *testing.T) {
+	t.Run("a moment later", func(t *testing.T) {
+		e, _, thread := piTopic(t, "pi-slow-prompt")
+		e.setScreen("still working")
+		e.setStatus("blocked", "permission")
+		time.Sleep(50 * time.Millisecond)
+		e.setScreen(permScreen)
+		alert := e.waitText(thread, "Do you want to proceed?")
+		if buttonData(alert, "1 Yes") == "" {
+			t.Errorf("no buttons: %+v", alert.Markup)
+		}
+	})
+	t.Run("long after, for an unknown screen", func(t *testing.T) {
+		e, _, thread := piTopic(t, "pi-plain-alert")
+		e.setScreen("A screen that rex-tg does not know")
+		e.setStatus("blocked", "permission")
+		e.waitText(thread, "Permission needs attention")
+		e.waitAlertSaved(thread)
+		e.setScreen(permScreen)
+		if alert := e.waitText(thread, "Do you want to proceed?"); buttonData(alert, "1 Yes") == "" {
+			t.Errorf("no buttons: %+v", alert.Markup)
+		}
+		e.waitText(thread, "Its answers can be read now")
+	})
+	t.Run("after rex-tg took it for gone", func(t *testing.T) {
+		e, _, thread := piTopic(t, "pi-late-prompt")
+		e.setScreen("line 1")
+		e.setStatus("blocked", "permission")
+		e.waitText(thread, "Permission needs attention")
+		e.setScreen("line 2")
+		e.waitText(thread, "No longer on the screen")
+		if e.hasText(thread, "Answered on the Mac") {
+			t.Error("nobody answered it")
+		}
+		e.setScreen(permScreen)
+		alert := e.waitText(thread, "Do you want to proceed?")
+		e.waitAlertSaved(thread)
+		e.pressButton(alert, buttonData(alert, "1 Yes"))
+		e.waitFor("the key", func() bool { return strings.Join(e.keys(), " ") == "1" })
+	})
+}
+
+// A prompt that can be read, but whose kind nobody knows, keeps its one alert.
+func TestPromptOfAnUnknownKindIsNotSentAgain(t *testing.T) {
+	e, _, thread := piTopic(t, "pi-unknown-kind")
+	e.setScreen("Choose a plan\nWhich plan?\n❯ 1. Small\n  2. Large\nEsc to cancel")
+	e.setStatus("blocked", "")
+	e.waitText(thread, "Agent needs input")
+	e.waitAlertSaved(thread)
+	e.never("a second alert", 700*time.Millisecond, func() bool { return e.countText(thread, "Agent needs input") > 1 })
+}

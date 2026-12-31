@@ -119,3 +119,12 @@ func TestBackgroundSessionWithoutAPane(t *testing.T) {
 		}
 	})
 }
+
+// A file that a crash left behind does not hide a session in a terminal.
+func TestLeftOverBackgroundFile(t *testing.T) {
+	e := newEnv(t)
+	e.rx.setBlock(sess1, "b1", claudeProc(100, cwdA))
+	e.sessionFile(900, "c1", "bg", "job1", "", e.at(-100))
+	e.sessionFile(100, "c1", "interactive", "", "", e.at(1))
+	find(t, e.claudeHook("b1", "SessionStart", "c1", "resume", e.at(5)), SessionStarted)
+}

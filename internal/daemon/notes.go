@@ -806,10 +806,14 @@ func (d *daemon) answerRating(th store.Thread, pane store.Pane, key, label strin
 	if composerDraft(agents.Claude, vt) {
 		return "Not sent: the input on the Mac has text in it. Send or clear it first."
 	}
-	if _, err := d.pressNoteVim(th, pane, key, label, parseNoteRating); err != nil {
+	switch _, err := d.pressNoteVim(th, pane, key, label, parseNoteRating); {
+	case err == nil:
+		return ""
+	case errors.Is(err, errNoteUnread):
 		return "Not confirmed: " + err.Error() + "."
+	default:
+		return "Not sent: " + err.Error() + "."
 	}
-	return ""
 }
 
 // dismissNote closes a note on the Mac after the agent got a reply to it, as
