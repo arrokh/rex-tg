@@ -24,6 +24,10 @@ const (
 	hookIdleReadTimeout = 200 * time.Millisecond
 )
 
+// claudeJobEnv is set in the background jobs of Claude Code. REX_BLOCK names an
+// unrelated pane there.
+const claudeJobEnv = "CLAUDE_JOB_DIR"
+
 // spoolFile is the JSON shape that registry.ParseSpool reads.
 type spoolFile struct {
 	Runtime    string          `json:"runtime"`
@@ -31,6 +35,7 @@ type spoolFile struct {
 	At         string          `json:"at"`
 	RexSession string          `json:"rex_session"`
 	RexBlock   string          `json:"rex_block"`
+	Background bool            `json:"background,omitempty"`
 	Payload    json.RawMessage `json:"payload"`
 }
 
@@ -77,6 +82,7 @@ func writeSpool(args []string, env Env) error {
 		At:         now.UTC().Format("2006-01-02T15:04:05.000Z"),
 		RexSession: env.Getenv("REX_SESSION"),
 		RexBlock:   block,
+		Background: rt == agents.Claude && env.Getenv(claudeJobEnv) != "",
 		Payload:    json.RawMessage(payload),
 	})
 	if err != nil {

@@ -57,6 +57,8 @@ var (
 	noteChoiceRe = regexp.MustCompile(`^(\d): (\S.*)$`)
 	noteGapRe    = regexp.MustCompile(`\s{2,}`)
 	noteRowRe    = regexp.MustCompile(`^ {2}\d: \S`)
+	// "  Dismissed.   1: That was helpful   2: Didn't understand"
+	noteRatingRe = regexp.MustCompile(`^ {2}([A-Z][^:]{0,40}\.)\s{2,}(\d: \S.*)$`)
 	noteCutRe    = regexp.MustCompile(`^\s*↓ (\d+) more\s*$`)
 )
 
@@ -84,14 +86,15 @@ func parseSideNote(screen string) (sideNote, bool) {
 	return n, ok
 }
 
-// parseNoteAt also returns the number of the note's first line.
-func parseNoteAt(screen string) (n sideNote, head int, ok bool) {
-	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(screen, "\r", ""), " \t\n"), "\n")
+// aboveInput returns the lines of the screen and the number of those above the
+// input's rule, without blank lines and a hint; -1 when there is no input.
+func aboveInput(screen string) (lines []string, end int) {
+	lines = strings.Split(strings.TrimRight(strings.ReplaceAll(screen, "\r", ""), " \t\n"), "\n")
 	in := noteInput(lines)
 	if in < 0 {
-		return sideNote{}, 0, false
+		return nil, -1
 	}
-	end := in - 1 // the rule
+	end = in - 1 // the rule
 	skipBlank := func() {
 		for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
 			end--
@@ -102,6 +105,51 @@ func parseNoteAt(screen string) (n sideNote, head int, ok bool) {
 	if end > 0 && indent(lines[end-1]) >= 20 {
 		end--
 		skipBlank()
+	}
+	return lines, end
+}
+
+// parseNoteRating reads the question that stands for a while in the place of an
+// answered note (seen live with 2.1.358), with or without a wrapped line:
+//
+//	Dismissed.   1: That was helpful   2: Didn't understand
+//	0: Dismiss
+func parseNoteRating(screen string) (sideNote, bool) {
+	lines, end := aboveInput(screen)
+	first := end - 1
+	for first > 0 && noteRowRe.MatchString(lines[first]) {
+		first--
+	}
+	if first < 0 {
+		return sideNote{}, false
+	}
+	m := noteRatingRe.FindStringSubmatch(lines[first])
+	if m == nil {
+		return sideNote{}, false
+	}
+	n := sideNote{Head: m[1], Choices: noteChoices(append([]string{m[2]}, lines[first+1:end]...))}
+	return n, n.choice("0") == noteDismissLabel
+}
+
+// noteChoices reads "1: Learn more   0: Dismiss". A key counts once.
+func noteChoices(lines []string) (out []noteChoice) {
+	seen := map[string]bool{}
+	for _, l := range lines {
+		for _, part := range noteGapRe.Split(strings.TrimSpace(l), -1) {
+			if m := noteChoiceRe.FindStringSubmatch(part); m != nil && !seen[m[1]] {
+				seen[m[1]] = true
+				out = append(out, noteChoice{m[1], m[2]})
+			}
+		}
+	}
+	return out
+}
+
+// parseNoteAt also returns the number of the note's first line.
+func parseNoteAt(screen string) (n sideNote, head int, ok bool) {
+	lines, end := aboveInput(screen)
+	if end < 0 {
+		return sideNote{}, 0, false
 	}
 	head = -1
 	for i := end - 1; i >= 0 && end-i <= noteLines; i-- {
@@ -127,15 +175,7 @@ func parseNoteAt(screen string) (n sideNote, head int, ok bool) {
 		for at > 1 && noteRowRe.MatchString(rest[at-1]) {
 			at--
 		}
-		seen := map[string]bool{}
-		for _, l := range rest[at:] {
-			for _, part := range noteGapRe.Split(strings.TrimSpace(l), -1) {
-				if m := noteChoiceRe.FindStringSubmatch(part); m != nil && !seen[m[1]] {
-					seen[m[1]] = true
-					n.Choices = append(n.Choices, noteChoice{m[1], m[2]})
-				}
-			}
-		}
+		n.Choices = noteChoices(rest[at:])
 		rest = rest[:at]
 	}
 	// The head goes up to a blank line.
@@ -718,23 +758,7 @@ func (d *daemon) chooseNote(th store.Thread, r noteRecord, pick func(sideNote) (
 		}
 		return n, noteExpired, noteWaits
 	}
-	err = d.pressNote(th, pane, key, label)
-	vim := errors.Is(err, errNoteSwallowed)
-	if vim {
-		// The digit left no trace: vim's NORMAL mode took it. "h" uses up a
-		// count, and "i" starts INSERT; both change nothing in an empty input.
-		for _, k := range []string{"h", "i"} {
-			if err = d.noteKeyPress(th, pane, k); err != nil {
-				break
-			}
-		}
-		if err == nil && !sleepCtx(d.ctx, 5*d.timing.VimPoll) {
-			err = errNoteStopped
-		}
-		if err == nil {
-			err = d.pressNote(th, pane, key, label)
-		}
-	}
+	vim, err := d.pressNoteVim(th, pane, key, label, parseSideNote)
 	switch {
 	case err == nil:
 		return n, "", noteTaken
@@ -746,6 +770,46 @@ func (d *daemon) chooseNote(th store.Thread, r noteRecord, pick func(sideNote) (
 		return n, "Not sent: " + err.Error() + ".", noteFailed
 	}
 	return n, "Not sent: " + err.Error() + ".", noteWaits
+}
+
+// answerRating presses a choice of the question after an answered note, when it
+// is on the screen and the input is empty (a worker). It returns "" when it
+// worked. The question belongs to no message in Telegram: only the Terminal
+// page offers it.
+func (d *daemon) answerRating(th store.Thread, pane store.Pane, key, label string) string {
+	mu := d.noteLock(th.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	f, now, err := d.facts(d.ctx, th)
+	if err != nil {
+		return "Not sent: Rex is not reachable."
+	}
+	if ok, reason := inbound.Check(inbound.ActText, f); !ok {
+		return "Not sent: " + reason + "."
+	}
+	if now.ID != pane.ID || now.ConversationID != pane.ConversationID {
+		return "Not sent: the agent session changed."
+	}
+	unlock, err := d.beginPaneInput(d.ctx, pane.Session, pane.Block)
+	if err != nil {
+		return "Not sent: " + err.Error() + "."
+	}
+	defer unlock()
+	vt, err := d.rx.CaptureVT(d.ctx, pane.Session, pane.Block)
+	if err != nil {
+		return "Could not read the screen."
+	}
+	text, _ := styledText(vt)
+	if n, ok := parseNoteRating(string(text)); !ok || n.choice(key) != label {
+		return noteExpired
+	}
+	if composerDraft(agents.Claude, vt) {
+		return "Not sent: the input on the Mac has text in it. Send or clear it first."
+	}
+	if _, err := d.pressNoteVim(th, pane, key, label, parseNoteRating); err != nil {
+		return "Not confirmed: " + err.Error() + "."
+	}
+	return ""
 }
 
 // dismissNote closes a note on the Mac after the agent got a reply to it, as
@@ -915,15 +979,37 @@ func (d *daemon) noteKeyPress(th store.Thread, pane store.Pane, key string) erro
 	return nil
 }
 
+// pressNoteVim is pressNote, also when vim's NORMAL mode took the digit.
+func (d *daemon) pressNoteVim(th store.Thread, pane store.Pane, key, label string, read noteReader) (vim bool, err error) {
+	err = d.pressNote(th, pane, key, label, read)
+	if !errors.Is(err, errNoteSwallowed) {
+		return false, err
+	}
+	// The digit left no trace. "h" uses up a count, and "i" starts INSERT; both
+	// change nothing in an empty input.
+	for _, k := range []string{"h", "i"} {
+		if err = d.noteKeyPress(th, pane, k); err != nil {
+			return true, err
+		}
+	}
+	if !sleepCtx(d.ctx, 5*d.timing.VimPoll) {
+		return true, errNoteStopped
+	}
+	return true, d.pressNote(th, pane, key, label, read)
+}
+
+// noteReader finds a note's choices in the text of the screen.
+type noteReader func(screen string) (sideNote, bool)
+
 // pressNote presses a digit and waits until the choice has left the screen.
 // The plugin takes the digit a moment after Claude Code shows it in the input.
 // A digit that stays there is removed, or it would start the user's next
 // message.
-func (d *daemon) pressNote(th store.Thread, pane store.Pane, key, label string) error {
+func (d *daemon) pressNote(th store.Thread, pane store.Pane, key, label string, read noteReader) error {
 	if err := d.noteKeyPress(th, pane, key); err != nil {
 		return err
 	}
-	input, read := "", false
+	input, seen := "", false
 	for deadline := time.Now().Add(d.timing.NoteKeyWait); time.Now().Before(deadline); {
 		if !sleepCtx(d.ctx, d.timing.VimPoll) {
 			return errNoteStopped
@@ -932,14 +1018,14 @@ func (d *daemon) pressNote(th store.Thread, pane store.Pane, key, label string) 
 		if err != nil {
 			continue
 		}
-		if n, ok := parseSideNote(screen); !ok || n.choice(key) != label {
+		if n, ok := read(screen); !ok || n.choice(key) != label {
 			return nil
 		}
 		lines := strings.Split(strings.TrimRight(screen, " \t\n"), "\n")
 		input = strings.TrimSpace(strings.TrimPrefix(lines[noteInput(lines)], "❯"))
-		read = true
+		seen = true
 	}
-	if !read { // the digit may have worked: press nothing more
+	if !seen { // the digit may have worked: press nothing more
 		return errNoteUnread
 	}
 	switch input {

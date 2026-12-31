@@ -34,6 +34,10 @@ func attachCmd(ctx context.Context, args []string, env Env) int {
 	if block == "" {
 		return fail("this is not a Rex pane (REX_BLOCK is not set). Run it from an agent inside Rex.")
 	}
+	if env.Getenv(claudeJobEnv) != "" {
+		return fail("this Claude Code session runs in the background, so its Rex pane is not known here. " +
+			"Open its topic from /agents in Telegram.")
+	}
 	cfg, err := env.loadConfig(*configPath)
 	if err != nil {
 		return fail("%v", err)

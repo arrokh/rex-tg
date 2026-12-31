@@ -41,6 +41,7 @@ type tailer struct {
 	// the cursor, which the re-read's own new lines move forward.
 	replayUntil time.Time
 	replaying   bool
+	after       time.Time // events up to this time are left out (registry.TailStart)
 }
 
 // pendingTail is a tailer that waits for the scan of its transcript.
@@ -71,6 +72,7 @@ func (d *daemon) startTailer(conv store.Conversation, threadID int64, start regi
 	switch {
 	case start.FromStart:
 		d.follow(conv, threadID, tail.Position{})
+		d.tailers[conv.ID].after = start.After
 	case start.AtEnd:
 		n := 0
 		if start.Backfill {
@@ -596,6 +598,9 @@ func (d *daemon) onBatch(ev evBatch) {
 		for _, e := range evs {
 			if ev.b.Reset && !e.At.IsZero() && !guard.IsZero() && !e.At.After(guard) {
 				continue // replay guard (design section 6)
+			}
+			if !tl.after.IsZero() && !e.At.IsZero() && !e.At.After(tl.after) {
+				continue // the copy at the start of a session that moved
 			}
 			if e.At.After(lastAt) {
 				lastAt = e.At
