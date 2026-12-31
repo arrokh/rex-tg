@@ -76,6 +76,7 @@ type (
 		err     error
 		rt      agents.Runtime
 		setting *agents.SwitchStep // how a setting change ended; nil for other rows
+		midTurn bool               // the setting changed while a turn ran
 	}
 	// evTopicCreated reports a new Telegram topic that the core must link.
 	evTopicCreated struct {

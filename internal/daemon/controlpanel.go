@@ -939,7 +939,7 @@ func (c *controlPanel) config(a miniapp.ControlAction) miniapp.ControlResult {
 		}
 		queuedCount++
 	}
-	return miniapp.ControlResult{OK: true, Message: fmt.Sprintf("%d setting change(s) wait until the agent is idle. The topic shows the result.", queuedCount)}
+	return miniapp.ControlResult{OK: true, Message: fmt.Sprintf("%d setting change(s) sent to the agent. The topic shows the result.", queuedCount)}
 }
 
 // notes sends the notes of an Annotate or answer page to the topic's agent,

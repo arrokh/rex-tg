@@ -261,6 +261,17 @@ func (r *Registry) Ready(ctx context.Context, paneID int64, now time.Time) (bool
 	return true, "", nil
 }
 
+// MarkTaken ends the busy window of MarkTyped: the agent showed that it took
+// what was typed, and that was no message, so no turn starts.
+func (r *Registry) MarkTaken(ctx context.Context, paneID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.st.SetPaneBusyUntil(ctx, paneID, time.Time{}); err != nil {
+		return fmt.Errorf("registry: mark taken: %w", err)
+	}
+	return nil
+}
+
 // MarkTyped starts the busy window after rex-tg typed a message into the
 // pane. A working signal or a prompt clears it.
 func (r *Registry) MarkTyped(ctx context.Context, paneID int64, now time.Time) error {

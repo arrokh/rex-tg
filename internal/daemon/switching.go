@@ -69,7 +69,11 @@ const maxSwitchKeys = 80
 // refuses it (worker). The change's text was typed. The zero step means that
 // the agent said nothing in time. confirmed reports a change that the
 // transcript already shows; it is nil when the change needs keys.
-func (d *daemon) followSwitch(ctx context.Context, threadID, updateID int64, pane store.Pane, sw agents.Switch, confirmed func() bool) agents.SwitchStep {
+func (d *daemon) followSwitch(ctx context.Context, threadID, updateID int64, pane store.Pane, sw agents.Switch, confirmed func() bool, midTurn bool) agents.SwitchStep {
+	wait := d.timing.SwitchWait
+	if midTurn {
+		wait *= 2 // Claude Code shows its answers one after another, each for some seconds
+	}
 	maybeOpen := agents.SwitchStep{Fail: "the agent's list did not react, and it may still be open. Look at the pane"}
 	unlock, err := d.beginPaneInput(ctx, pane.Session, pane.Block)
 	if err != nil {
@@ -85,7 +89,7 @@ func (d *daemon) followSwitch(ctx context.Context, threadID, updateID int64, pan
 		}
 		return d.rx.SendKeys(ctx, pane.Session, pane.Block, key)
 	}
-	deadline := time.Now().Add(d.timing.SwitchWait)
+	deadline := time.Now().Add(wait)
 	screen, keys := "", 0
 	for time.Now().Before(deadline) {
 		if !sleepCtx(ctx, d.timing.SwitchPoll) {
@@ -107,7 +111,7 @@ func (d *daemon) followSwitch(ctx context.Context, threadID, updateID int64, pan
 			if err := press(step.Key); err != nil {
 				return agents.SwitchStep{Fail: "rex-tg stopped in the middle, because " + switchStop(err) + ". Look at the pane"}
 			}
-			deadline = time.Now().Add(d.timing.SwitchWait)
+			deadline = time.Now().Add(wait)
 		}
 		if step.Done || step.Fail != "" {
 			return step
@@ -139,15 +143,19 @@ func switchStop(err error) string {
 
 // settingTyped ends a setting change that was typed (core). It reports whether
 // the change is fine so far.
-func (d *daemon) settingTyped(thread int64, in store.Inbound, rt agents.Runtime, step agents.SwitchStep) bool {
+func (d *daemon) settingTyped(thread int64, in store.Inbound, rt agents.Runtime, step agents.SwitchStep, midTurn bool) bool {
 	p := d.ctlPending[in.UpdateID]
 	d.dropPending(in.UpdateID)
 	values := p.all()
 	key := fmt.Sprintf("setting:%d", in.UpdateID)
 	names := d.settingText(rt, values)
+	done := "✅ " + names + ", for this session."
+	if midTurn {
+		done += " The answer that is being written keeps the old value; the next one uses the new."
+	}
 	// Asked, and what the agent said: a value that differs can be traced.
 	d.log.Info("setting change", "thread", thread, "runtime", rt, "asked", values,
-		"confirmed", step.Done, "values", step.Values, "failed", step.Fail != "", "missing", step.Missing)
+		"confirmed", step.Done, "values", step.Values, "failed", step.Fail != "", "missing", step.Missing, "mid_turn", midTurn)
 	switch {
 	case step.Fail != "":
 		if step.Missing {
@@ -159,7 +167,13 @@ func (d *daemon) settingTyped(thread int64, in store.Inbound, rt agents.Runtime,
 		if len(step.Values) > 0 {
 			d.ctlMerge(p.conv, step.Values, false)
 		}
-		d.notice(thread, key, "✅ "+names+", for this session.")
+		// The agent took the command, so the next one need not wait.
+		if pane, ok, err := d.st.PaneByConversation(d.ctx, p.conv); err == nil && ok {
+			if err := d.reg.MarkTaken(d.ctx, pane.ID); err != nil {
+				d.log.Warn("setting: end the busy window", "err", err)
+			}
+		}
+		d.notice(thread, key, done)
 	default:
 		cur, typed := d.controlValues(p.conv), map[string]string{}
 		for k, v := range values {
@@ -168,7 +182,7 @@ func (d *daemon) settingTyped(thread int64, in store.Inbound, rt agents.Runtime,
 			}
 		}
 		if len(typed) == 0 { // the transcript was faster
-			d.notice(thread, key, "✅ "+names+", for this session.")
+			d.notice(thread, key, done)
 			return true
 		}
 		d.ctlMerge(p.conv, typed, false)

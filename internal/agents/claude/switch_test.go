@@ -334,3 +334,45 @@ func TestSwitchWaitsForItsOwnAnswer(t *testing.T) {
 		t.Errorf("the new answer: %+v", step)
 	}
 }
+
+// While a turn runs, Claude Code answers in one line above the input, and
+// takes the line away after a few seconds.
+func TestSwitchAnswerDuringATurn(t *testing.T) {
+	const rule = "────────────────────"
+	busy := func(line string) string {
+		return "❯ do it\n\n⏺ Running sleep 25 · 10s\n\n✻ Whisking… (12s)\n" + line + "\n" + rule + "\n❯ \n" + rule + "\n  -- INSERT --\n"
+	}
+	for _, tc := range []struct {
+		control, value, before, after string
+		want                          map[string]string
+	}{
+		{"effort", "low", "", "  Set effort level to low (this session only): Quick, straightforward…", map[string]string{"effort": "low"}},
+		{"effort", "high", "  Set effort level to low (this session only): Quick…", "  Set effort level to high (this session only): Compre…", map[string]string{"effort": "high"}},
+		{"model", "claude-haiku-5-5", "", "              Set model to Haiku 5.5 for this session only", map[string]string{"model": "claude-haiku-5-5"}},
+		{"model", "claude-haiku-5-5", "", "    Set model to Haiku 5.5 for thi…", map[string]string{"model": "claude-haiku-5-5"}},
+	} {
+		sw := newSwitch(t, tc.control, tc.value)
+		sw.Before(busy(tc.before))
+		p := newPicker()
+		var picker string
+		if tc.control == "effort" {
+			picker = "❯ /effort\n\n" + bar + "\n  Effort\n\n  ──▲──────\n  " + tc.value + "\n\n  ←/→ to adjust · s to use this session only · enter to save · esc to cancel\n"
+		} else {
+			p.press("down")
+			picker = p.screen()
+		}
+		sw.Step(picker)
+		if step := sw.Step(picker); step.Key != "s" {
+			t.Fatalf("%s: %+v, want s", tc.value, step)
+		}
+		if step := sw.Step(busy(tc.before)); step.Done || step.Fail != "" {
+			t.Errorf("%s: the old line counts: %+v", tc.value, step)
+		}
+		step := sw.Step(busy(tc.after))
+		for k, v := range tc.want {
+			if !step.Done || step.Values[k] != v {
+				t.Errorf("%s: %+v, want %v", tc.after, step, tc.want)
+			}
+		}
+	}
+}

@@ -31,6 +31,40 @@ import (
 type controlStore struct {
 	mu   sync.Mutex
 	vals map[int64]map[string]string // by conversation id
+	held map[int64]map[string]string // see holdValues
+}
+
+// holdValues is called before a setting changes while a turn runs. That turn
+// goes on with the old values, and its transcript lines name them. They must
+// not beat the new ones, so noteSeen ignores the old values until the next
+// turn starts (dropHeld). next are the values that the change sets.
+func (d *daemon) holdValues(conv int64, next map[string]string) {
+	d.ctl.mu.Lock()
+	defer d.ctl.mu.Unlock()
+	if d.ctl.held == nil {
+		d.ctl.held = map[int64]map[string]string{}
+	}
+	held := d.ctl.held[conv]
+	if held == nil {
+		held = map[string]string{}
+		d.ctl.held[conv] = held
+	}
+	for k, v := range d.ctlLoad(conv) {
+		if _, known := held[k]; !known && !strings.HasPrefix(k, "typed:") { // of two changes in one turn, the first knows
+			held[k] = v
+		}
+	}
+	for k, v := range next {
+		if held[k] == v { // back to the value of the turn: its lines are right again
+			delete(held, k)
+		}
+	}
+}
+
+func (d *daemon) dropHeld(conv int64) {
+	d.ctl.mu.Lock()
+	defer d.ctl.mu.Unlock()
+	delete(d.ctl.held, conv)
 }
 
 func controlKey(conv int64) string { return fmt.Sprintf("ctl:%d", conv) }
@@ -104,9 +138,19 @@ func (d *daemon) controlValues(conv int64) map[string]string {
 
 // noteSeen is called for every transcript line of a session (from onBatch).
 func (d *daemon) noteSeen(conv int64, a agents.Adapter, line []byte) {
-	if c, ok := a.(agents.Controller); ok {
-		d.ctlMerge(conv, c.Seen(line), false)
+	c, ok := a.(agents.Controller)
+	if !ok {
+		return
 	}
+	seen := c.Seen(line)
+	d.ctl.mu.Lock()
+	for k, old := range d.ctl.held[conv] {
+		if seen[k] == old {
+			delete(seen, k)
+		}
+	}
+	d.ctl.mu.Unlock()
+	d.ctlMerge(conv, seen, false)
 }
 
 // scanValues reads a whole transcript for the latest values. It is slow for a
@@ -233,8 +277,8 @@ func (d *daemon) topicControl(th store.Thread, orig int64, name string) (store.C
 
 // applyControl checks a value, asks the adapter for the command text, and
 // queues the text like a message typed in the topic. Queuing goes through
-// evQueueText, so the text waits until the agent is idle (kind "control"
-// never steers a running turn) and meets every check before typing. It is typed at most once: the row's id comes from the
+// evQueueText, so the text goes ahead of waiting messages, also while the agent
+// works (isSetting), and meets every check before typing. It is typed at most once: the row's id comes from the
 // update (orig), and a repeat of the update is ignored. tgMsg is the user's
 // own message, which gets the reactions; it is 0 for a button.
 func (d *daemon) applyControl(th store.Thread, conv store.Conversation, c agents.Control, ctrl agents.Controller, orig, tgMsg int64, value string) {

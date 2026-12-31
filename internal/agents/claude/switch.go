@@ -46,7 +46,7 @@ var (
 	rowEffort   = regexp.MustCompile(`(?i)^\s*\S\s+(low|medium|high|xhigh|max) effort\b`) // "xHigh effort"
 	switchYes   = regexp.MustCompile(`❯ 1\. Yes, switch to (.+?)(?: 2\. |$)`)
 	anyQuestion = regexp.MustCompile(`(?m)^\s*❯ 1\. `)
-	modelSet    = regexp.MustCompile("^Set model to `?([^`]+?)`?(?: for this session only| and |\\.(?: |$)|$)")
+	modelSet    = regexp.MustCompile("^Set model to `?([^`]+?)`?(?: for this| and |…|\\.(?: |$)|$)")
 	effortSet   = regexp.MustCompile(`^Set effort level to (\w+)\b`)
 )
 
@@ -327,7 +327,22 @@ func (p *picker) answers(screen string) (last string, count int) {
 			count++
 		}
 	}
+	// While a turn runs, the answer is not below the command. It stands for a
+	// few seconds in one line above the input.
+	if t := noticeLine(lines); settingSet(t)[p.control] != "" {
+		return t, count + 1
+	}
 	return last, count
+}
+
+// noticeLine returns the line right above the rule of the input, or "".
+func noticeLine(lines []string) string {
+	for i := len(lines) - 1; i > 1; i-- {
+		if strings.HasPrefix(lines[i], "❯") && strings.HasPrefix(strings.TrimSpace(lines[i-1]), "───") {
+			return strings.TrimSpace(lines[i-2])
+		}
+	}
+	return ""
 }
 
 // settingSet reads the value from Claude Code's own line about a change.
