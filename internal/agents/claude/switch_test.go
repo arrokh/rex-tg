@@ -183,6 +183,62 @@ func TestModelSwitch(t *testing.T) {
 	}
 }
 
+// Each row has its own effort, and Claude Code writes "xHigh".
+func TestModelSwitchTakesTheEffortOfItsRow(t *testing.T) {
+	for effort, want := range map[string]string{"xHigh effort": "xhigh", "Max effort": "max", "": ""} {
+		p := newPicker()
+		screen := func() string {
+			if p.stage == "" && p.cursor == 4 { // Haiku 5.5
+				return strings.Replace(p.screen(), "Medium effort (default)", effort, 1)
+			}
+			return p.screen()
+		}
+		step, _ := drive(t, newSwitch(t, "model", "claude-haiku-5-5"), screen, p.press)
+		if !step.Done || step.Values["effort"] != want {
+			t.Errorf("%q: step %+v, want the effort %q", effort, step, want)
+		}
+	}
+}
+
+// A list that is drawn only in part says nothing about its models.
+func TestModelSwitchWaitsForTheWholeList(t *testing.T) {
+	whole := newPicker().screen()
+	at := strings.Index(whole, "    5.")
+	half := whole[:at] + "    /model   Switch model\n────────\n❯ /model\n────────\n"
+	sw := newSwitch(t, "model", "claude-haiku-5-5")
+	for i, screen := range []string{half, half, half, whole} {
+		if step := sw.Step(screen); !reflect.DeepEqual(step, agents.SwitchStep{}) {
+			t.Fatalf("look %d: %+v", i+1, step)
+		}
+	}
+	if step := sw.Step(whole); step.Key != "down" {
+		t.Errorf("the whole list: %+v", step)
+	}
+}
+
+// Some lists show the family as the name of a row.
+func TestModelSwitchWithFamilyNames(t *testing.T) {
+	list := func(cursor int) string {
+		rows := []string{"Default (recommended)  Opus 5.6 · For complex work", "Opus ✔                 Opus 5.6 · For complex work", "Sonnet                 Sonnet 5.6 · For simpler tasks"}
+		out := "❯ /model\n\n" + bar + "\n  Select model\n\n"
+		for i, r := range rows {
+			mark := " "
+			if i == cursor {
+				mark = "❯"
+			}
+			out += fmt.Sprintf("  %s %d. %s\n", mark, i+1, r)
+		}
+		return out + "\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\n"
+	}
+	for id, want := range map[string]string{"claude-opus-5-6": "s", "claude-sonnet-5-6": "down"} {
+		sw := newSwitch(t, "model", id)
+		sw.Step(list(1))
+		if step := sw.Step(list(1)); step.Key != want {
+			t.Errorf("%s: %+v, want the key %s", id, step, want)
+		}
+	}
+}
+
 // Without the key for one session, nothing is saved as a default.
 func TestModelSwitchNeedsTheSessionKey(t *testing.T) {
 	p := newPicker()
@@ -267,11 +323,9 @@ func TestSwitchWaitsForItsOwnAnswer(t *testing.T) {
 	sw.Before(old)
 	p := newPicker()
 	for range 20 {
-		step := sw.Step(p.screen())
-		if step.Key == "" {
-			break
+		if step := sw.Step(p.screen()); step.Key != "" {
+			p.press(step.Key)
 		}
-		p.press(step.Key)
 	}
 	if step := sw.Step(old); !reflect.DeepEqual(step, agents.SwitchStep{}) {
 		t.Errorf("an old answer: %+v", step)

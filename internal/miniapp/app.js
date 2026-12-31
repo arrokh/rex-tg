@@ -5889,7 +5889,7 @@
           var empty = !sorted().length && !mta.value.trim();
           head.actions.querySelector(".ncopy").disabled = empty;
           if (sd) { sd.disabled = busy || empty || !sendPath(); }
-          hint.textContent = busy ? "Sending…" : sd && !sendPath() ? noSendText() : "";
+          hint.textContent = busy ? "Sending…" : sd && !sendPath() ? noSendText() : sd && pg.notes_to ? "To: " + pg.notes_to : "";
         }
         mta.addEventListener("input", function () { msg = mta.value; persist(); sync(); });
 
@@ -5972,8 +5972,8 @@
       return "";
     }
     function noSendText() {
-      if (pg && pg.kind === "changes" && !(pg.thread && pg.conv)) { return "This page does not know its session. Send /changes again and open the new one, or use Copy."; }
-      if (files && !(pg.thread && pg.conv)) { return "This page does not know its session. Open the file from a newer message or from Project, or use Copy."; }
+      if (pg && pg.kind === "changes" && !(pg.thread && pg.conv)) { return "The topic of this page is closed or has no agent session. Use Copy."; }
+      if (files && !(pg.thread && pg.conv)) { return "The topic of this page is closed or has no agent session. Use Copy."; }
       if (pg && pg.kind === "answer" && !pg.thread) { return "This answer is from before Annotate; use Copy."; }
       if (keyMode && pg && pg.thread) { return "Sending notes needs your verified Tailscale login. Turn on Tailscale and reopen this page, or use Copy."; }
       if (!keyMode && initData && pg && pg.thread) { return "This page cannot send notes now. Close it and reopen it from Telegram, or use Copy."; }

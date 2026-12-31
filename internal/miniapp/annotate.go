@@ -261,17 +261,39 @@ func (s *Server) annotateBookmark(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(result)
 }
 
-// takesNotes tells whether the notes of a page can go to an agent: the page
-// shows answers, files, or changes, and it knows its topic and session.
-func takesNotes(p Page) bool {
-	switch p.Kind {
-	case KindAnnotate, KindAnswer, KindFiles, KindChanges, KindProject:
-		return p.Thread > 0 && p.Conv > 0
-	}
-	return false
+// SessionNow is the agent session that a topic has now, and the topic's name.
+type SessionNow func(thread int64) (conv int64, topic string, ok bool)
+
+// WithSessionNow lets the notes on files and changes follow their topic.
+func (s *Server) WithSessionNow(now SessionNow) *Server {
+	s.sessionNow = now
+	return s
 }
 
-// annotateSend sends the notes of a page that takesNotes to its topic's
+// notesTo is where the notes of a page go: a session of its topic, or 0 for a
+// page that takes no notes. Answers belong to the session that wrote them.
+// Files and changes belong to the topic: their notes go to the session that it
+// has now, also from a page that was made for an earlier one, or before pages
+// knew their session.
+func (s *Server) notesTo(p Page) (conv int64, topic string) {
+	if p.Thread <= 0 {
+		return 0, ""
+	}
+	switch p.Kind {
+	case KindAnnotate, KindAnswer:
+		return p.Conv, ""
+	case KindFiles, KindChanges, KindProject:
+		if s.sessionNow == nil {
+			return p.Conv, ""
+		}
+		if conv, topic, ok := s.sessionNow(p.Thread); ok {
+			return conv, topic
+		}
+	}
+	return 0, ""
+}
+
+// annotateSend sends the notes of a page (notesTo) to its topic's
 // agent, with an action id so retries do not send twice. A signed page needs
 // fresh Telegram init data. A keyboard page needs the current key and the
 // owner's verified Tailscale login (keyCanSendBoundMessage).
@@ -289,8 +311,9 @@ func (s *Server) annotateSend(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !takesNotes(p) {
-		http.Error(w, `{"error":"This page is from an older version of rex-tg and cannot send notes. Use Copy."}`, http.StatusBadRequest)
+	conv, _ := s.notesTo(p)
+	if conv <= 0 {
+		http.Error(w, `{"error":"This page has no topic with an agent session, so it cannot send notes. Use Copy."}`, http.StatusBadRequest)
 		return
 	}
 	if s.control == nil {
@@ -318,11 +341,15 @@ func (s *Server) annotateSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"These notes are not valid."}`, http.StatusBadRequest)
 		return
 	}
-	if body.Conv != 0 && body.Conv != p.Conv { // a files page was opened again for a newer session
-		http.Error(w, `{"error":"This page is now open for another session, so the notes were not sent. Open it again, or use Copy."}`, http.StatusConflict)
+	shown := body.Conv
+	if shown == 0 {
+		shown = p.Conv
+	}
+	if shown != conv { // the user did not see where the notes would go
+		http.Error(w, `{"error":"The topic has another session now, so the notes were not sent. They are still here: close this page, open it again, and send them."}`, http.StatusConflict)
 		return
 	}
-	a := ControlAction{Op: OpNotes, Act: body.Act, Thread: p.Thread, Conv: p.Conv, Text: body.Text}
+	a := ControlAction{Op: OpNotes, Act: body.Act, Thread: p.Thread, Conv: conv, Text: body.Text}
 	if err := a.Check(); err != nil {
 		b, _ := json.Marshal(map[string]string{"error": capital(err.Error()) + "."})
 		http.Error(w, string(b), http.StatusBadRequest)

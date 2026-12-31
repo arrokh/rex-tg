@@ -308,7 +308,7 @@ type daemon struct {
 	nameRun              func(context.Context, store.Conversation, string) (string, error)
 	vimNoticed           map[int64]bool // inbound rows told that pi-vim did not react
 	mediaRetryBusy       map[int64]bool // media downloads started by retry buttons
-	mediaSlots           chan struct{}  // bounds concurrent downloads and transcriptions
+	mediaWork            mediaWork      // bounds concurrent downloads and transcriptions
 	alertBusy            map[int64]bool
 	noteWatches          map[int64]*noteWatch // by thread, see tickNotes
 	opening              map[int64]bool       // panes whose topic is being created
@@ -376,7 +376,6 @@ func newDaemon(cfg config.Config, home string, log *slog.Logger, now func() time
 		autoNames:       map[int64]*autoName{},
 		vimNoticed:      map[int64]bool{},
 		mediaRetryBusy:  map[int64]bool{},
-		mediaSlots:      make(chan struct{}, maxMediaWorkers),
 		alertBusy:       map[int64]bool{},
 		noteWatches:     map[int64]*noteWatch{},
 		opening:         map[int64]bool{},

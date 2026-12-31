@@ -83,13 +83,13 @@ func filePrompt(path string, f fileRetry) string {
 
 // fileRetryNotice describes one failed-download notice. attempt is zero
 // for the first failure, then the callback update ID for each later failure.
-func fileRetryNotice(th store.Thread, updateID, attempt int64) store.OutboxItem {
+func fileRetryNotice(th store.Thread, updateID, attempt int64, text string) store.OutboxItem {
 	return store.OutboxItem{
 		ThreadID: th.ID,
 		Key:      fmt.Sprintf("%s:%d:%d", fileRetryKind, updateID, attempt),
 		Kind:     fileRetryKind,
 		Silent:   true,
-		Parts:    []store.PartContent{{Content: fileFailText, Format: store.FormatHTML}},
+		Parts:    []store.PartContent{{Content: text, Format: store.FormatHTML}},
 	}
 }
 
@@ -99,7 +99,7 @@ func fileRetryNotice(th store.Thread, updateID, attempt int64) store.OutboxItem 
 // nothing behind the unpair cleanup. queued is false with a nil error
 // when the owner changed; the marker stays for startup recovery.
 func (d *daemon) enqueueFileRetryNoticeIfOwner(th store.Thread, updateID, attempt int64) (queued bool, err error) {
-	_, _, owner, err := d.st.EnqueueIfOwnerChat(d.ctx, fileRetryNotice(th, updateID, attempt), th.ChatID)
+	_, _, owner, err := d.st.EnqueueIfOwnerChat(d.ctx, fileRetryNotice(th, updateID, attempt, fileFailText), th.ChatID)
 	if err != nil {
 		d.log.Warn("enqueue file retry", "thread", th.ID, "err", err)
 		return false, err
@@ -122,20 +122,24 @@ func (d *daemon) fileDownloadFailed(th store.Thread, updateID int64, f fileRetry
 			fmt.Sprintf("❌ The file is too large. The limit is %d MB.", d.maxUpload()>>20))
 		return
 	}
+	text := fileFailText
+	if errors.Is(err, errMediaBusy) {
+		text = fileBusyText
+	}
 	if f.FileID == "" {
-		d.replyTopic(th, fmt.Sprintf("file:%d", updateID), fileFailText)
+		d.replyTopic(th, fmt.Sprintf("file:%d", updateID), text)
 		return
 	}
 	body, err := encodeFileRetry(f)
 	if err != nil {
 		d.log.Warn("encode file retry", "thread", th.ID, "err", err)
-		d.replyTopic(th, fmt.Sprintf("file:%d", updateID), fileFailText)
+		d.replyTopic(th, fmt.Sprintf("file:%d", updateID), text)
 		return
 	}
-	_, _, owner, err := d.st.EnqueueWithInboundBodyIfOwnerChat(d.ctx, updateID, body, fileRetryNotice(th, updateID, 0), th.ChatID)
+	_, _, owner, err := d.st.EnqueueWithInboundBodyIfOwnerChat(d.ctx, updateID, body, fileRetryNotice(th, updateID, 0, text), th.ChatID)
 	if err != nil {
 		d.log.Warn("enqueue file retry", "thread", th.ID, "err", err)
-		d.replyTopic(th, fmt.Sprintf("file:%d", updateID), fileFailText)
+		d.replyTopic(th, fmt.Sprintf("file:%d", updateID), text)
 		return
 	}
 	if owner {
@@ -265,15 +269,8 @@ func (d *daemon) retryFileButton(callbackUpdateID int64, cb *telegram.CallbackQu
 		d.removeButtons(cb.Message.Chat.ID, cb.Message.MessageID)
 		return
 	}
-	if !d.tryMediaSlot() {
-		d.answerCallback(cb.ID, "The Mac is busy processing uploads. Try again shortly.", false)
-		return
-	}
-	d.mediaRetryBusy[updateID] = true
-	d.answerCallback(cb.ID, "Retrying download…", false)
 	chatID, retryMessageID := cb.Message.Chat.ID, cb.Message.MessageID
-	d.spawn(func() {
-		defer d.releaseMediaSlot()
+	started := d.startMedia("file retry", th.ID, func() {
 		dir := filepath.Join(d.cfg.UploadDir(), fmt.Sprint(th.ID))
 		path, err := d.download(f.FileID, dir, fmt.Sprintf("%d-%s", in.TGMessageID, f.Name))
 		d.emit(evFileRetryDone{
@@ -282,6 +279,12 @@ func (d *daemon) retryFileButton(callbackUpdateID int64, cb *telegram.CallbackQu
 			file: f, path: path, err: err,
 		})
 	})
+	if !started {
+		d.answerCallback(cb.ID, "The Mac is busy processing uploads. Try again shortly.", false)
+		return
+	}
+	d.mediaRetryBusy[updateID] = true // before the job's event: that comes through this loop
+	d.answerCallback(cb.ID, "Retrying download…", false)
 }
 
 // fileRetryDone finishes a worker download on the core loop. A failed retry

@@ -2,7 +2,6 @@ package claude
 
 import (
 	"regexp"
-	"strconv"
 	"strings"
 
 	"rex-tg/internal/agents"
@@ -35,15 +34,16 @@ type picker struct {
 	picked               bool   // the choice was made
 	confirmed            bool   // Claude Code's question about the cache was answered
 	effort               string // the level that the picker showed for the model
+	frame                string // the picker as the last look saw it
 	oldText              string // the last answer on the screen before this change
 	oldCount             int    // how many answers were there
 }
 
 var (
-	pickerRow   = regexp.MustCompile(`^\s*(❯)?\s*(\d+)\.\s+(.+?)(?:\s*✔)?(?:\s{2,}.*)?\s*$`)
+	pickerRow   = regexp.MustCompile(`^\s*(❯)?\s*(\d+)\.\s+(.+?)(?:\s*✔)?(?:\s{2,}(.*))?\s*$`)
 	moreRow     = regexp.MustCompile(`^\s*(❯)?\s*([▸▾])\s+More models`)
 	sessionKey  = regexp.MustCompile(`(?:^| )([a-z]|enter) to use this session only`)
-	rowEffort   = regexp.MustCompile(`^\s*\S\s+(Low|Medium|High|Xhigh|XHigh|Max) effort\b`)
+	rowEffort   = regexp.MustCompile(`(?i)^\s*\S\s+(low|medium|high|xhigh|max) effort\b`) // "xHigh effort"
 	switchYes   = regexp.MustCompile(`❯ 1\. Yes, switch to (.+?)(?: 2\. |$)`)
 	anyQuestion = regexp.MustCompile(`(?m)^\s*❯ 1\. `)
 	modelSet    = regexp.MustCompile("^Set model to `?([^`]+?)`?(?: for this session only| and |\\.(?: |$)|$)")
@@ -125,6 +125,8 @@ func (p *picker) Step(screen string) agents.SwitchStep {
 		return p.result(screen)
 	case lines == nil:
 		return agents.SwitchStep{} // it opens
+	case !p.whole(lines):
+		return agents.SwitchStep{}
 	case p.control == "effort":
 		return p.effortStep(lines)
 	}
@@ -151,7 +153,17 @@ func (p *picker) pick(lines []string) agents.SwitchStep {
 	return agents.SwitchStep{Key: m[1]}
 }
 
+// whole tells whether the picker is drawn to its end: the hint below it is
+// there, and two looks agree. Claude Code draws it in parts, and a half list
+// lacks models that the account has.
+func (p *picker) whole(lines []string) bool {
+	last := p.frame
+	p.frame = strings.Join(lines, "\n")
+	return p.frame == last && strings.Contains(oneLine(lines), "esc to cancel")
+}
+
 func (p *picker) modelStep(lines []string) agents.SwitchStep {
+	p.effort = "" // of the row with the cursor
 	var rows []string
 	cursor, target, folded := -1, -1, -1
 	above, below := false, false
@@ -161,7 +173,9 @@ func (p *picker) modelStep(lines []string) agents.SwitchStep {
 			if m[1] != "" {
 				cursor = len(rows)
 			}
-			if n, _ := strconv.Atoi(m[2]); m[3] == p.name && n > 0 {
+			// Some lists name the family, and the model after it: "Opus   Opus 5.6 · …".
+			family, _, _ := strings.Cut(m[4], " · ")
+			if m[3] == p.name || target < 0 && family == p.name && strings.HasPrefix(p.name, m[3]+" ") {
 				target = len(rows)
 			}
 			rows = append(rows, m[2]+m[3])
