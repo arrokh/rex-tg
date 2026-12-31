@@ -687,7 +687,7 @@ func (s *Server) fileView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"This file link is not valid."}`, http.StatusNotFound)
 		return
 	}
-	in, rel, shown := s.linkedFile(p, rel)
+	in, rel, shown := s.linkedFile(s.namingAnswer(r.Context(), p, rel), rel)
 	v, err := s.readFile(r, in.Dir, rel, offeredFileForPage(in, rel))
 	if errors.Is(err, errSlowRead) {
 		http.Error(w, slowReadText("this file or folder"), http.StatusServiceUnavailable)
@@ -859,7 +859,7 @@ func (s *Server) externalFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	p, rel, _ = s.linkedFile(p, rel)
+	p, rel, _ = s.linkedFile(s.namingAnswer(r.Context(), p, rel), rel)
 	if ext == ".html" || ext == ".htm" {
 		externalHTMLHeaders(w)
 		s.externalHTMLFile(w, r, p, rel)

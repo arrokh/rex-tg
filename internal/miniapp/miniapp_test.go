@@ -2,6 +2,7 @@ package miniapp
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -553,6 +554,45 @@ func TestAnswerOpensNamedFilesOutsideItsFolder(t *testing.T) {
 	for name, want := range map[string]int{"clip.mp4": 200, "neighbour.md": 404} {
 		if code, _ := c.doText("GET", "/external/file?id=answer&path="+url.QueryEscape(at(name)), owner); code != want {
 			t.Errorf("stream %s: %d, want %d", name, code, want)
+		}
+	}
+}
+
+type answersNaming struct {
+	fakeAnnotations
+	text string
+}
+
+func (f *answersNaming) Answers(_ context.Context, _, _, before int64, _ int) ([]AnswerItem, bool, error) {
+	if before == 0 {
+		return []AnswerItem{{ID: 9, Markdown: "newer, without a file"}}, true, nil
+	}
+	return []AnswerItem{{ID: 5, Markdown: f.text}}, false, nil
+}
+
+// Annotate opens the files that its answers name, like a whole answer.
+func TestAnnotateOpensTheFilesItsAnswersName(t *testing.T) {
+	root, _ := newRepo(t)
+	outside := t.TempDir()
+	write(t, filepath.Join(root, ".gitignore"), "results/\n")
+	for _, name := range []string{"named.md", "other.md"} {
+		write(t, filepath.Join(root, "results", name), "x")
+		write(t, filepath.Join(outside, name), "x")
+	}
+	fa := &answersNaming{text: "See results/named.md and " + filepath.Join(outside, "named.md")}
+	s := New(fakeToken, func() int64 { return 42 }, func(string) (Page, bool) {
+		return Page{Kind: KindAnnotate, Thread: 7, Conv: 5, Dir: root}, true
+	}, nil).WithFiles(func() bool { return true }, nil).WithAnnotate(fa).
+		WithPlaces(func(path, _ string) (string, bool) { return path, true })
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	head := map[string]string{"X-Telegram-Init-Data": sign(t, fakeToken, fields(42, time.Now()))}
+	for path, want := range map[string]int{
+		"results/named.md": 200, "results/other.md": 404,
+		filepath.Join(outside, "named.md"): 200, filepath.Join(outside, "other.md"): 404,
+	} {
+		if code, _ := (caller{t, server.URL}).doText("GET", "/api/files?id=a&path="+url.QueryEscape(path), head); code != want {
+			t.Errorf("%s: %d, want %d", path, code, want)
 		}
 	}
 }

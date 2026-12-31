@@ -21,6 +21,8 @@ type fakeTerminal struct {
 	result InputResult
 	lock   string
 	events chan TerminalEvent
+
+	cols, rows int // the last size
 }
 
 func (f *fakeTerminal) note(s string) {
@@ -31,10 +33,19 @@ func (f *fakeTerminal) note(s string) {
 func (f *fakeTerminal) Events() <-chan TerminalEvent { return f.events }
 func (f *fakeTerminal) Resize(cols, rows int) error {
 	f.note("size")
+	f.mu.Lock()
+	f.cols, f.rows = cols, rows
+	f.mu.Unlock()
 	return nil
 }
 func (f *fakeTerminal) Release()     { f.note("release") }
 func (f *fakeTerminal) Lock() string { return f.lock }
+func (f *fakeTerminal) AnswerNote(key, label string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.did = append(f.did, "note "+key+" "+label)
+	return ""
+}
 func (f *fakeTerminal) Input(data string) InputResult {
 	f.note("type " + data)
 	return f.result
@@ -42,6 +53,9 @@ func (f *fakeTerminal) Input(data string) InputResult {
 func (f *fakeTerminal) Close() { f.note("close") }
 func (f *fakeTerminal) OpenTerminal(_ context.Context, p Page, cols, rows int) (Terminal, error) {
 	f.note("open " + p.Title)
+	f.mu.Lock()
+	f.cols, f.rows = cols, rows
+	f.mu.Unlock()
 	return f, nil
 }
 

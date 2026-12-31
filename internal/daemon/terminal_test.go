@@ -95,3 +95,13 @@ func TestTerminalTypesOnlyToTheAgent(t *testing.T) {
 	}
 	input("the topic is unlinked", "a", miniapp.InputRefused)
 }
+
+// Only Claude Code has notes, and a page of an earlier session answers nothing.
+// (The fixture's Rex panics on a read or a key.)
+func TestTerminalAnswersOnlyItsOwnNote(t *testing.T) {
+	f := newRenameFixture(t, false, false) // a pi topic
+	term := newPaneTerminal(f.d, f.th, f.pane, &memoryPane{front: "node"})
+	if got := term.AnswerNote("0", "Dismiss"); got != "Not sent: the agent session changed." {
+		t.Errorf("a pi topic: %q", got)
+	}
+}
