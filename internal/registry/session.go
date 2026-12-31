@@ -399,6 +399,12 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 				return nil, false, fmt.Errorf("registry: update occupant: %w", err)
 			}
 		}
+		if !s.moved.IsZero() && s.CWD != "" && s.CWD != old.CWD { // v0.8.16 took it from the report
+			old.CWD = s.CWD
+			if _, err := r.st.UpsertConversation(ctx, old); err != nil {
+				return nil, false, fmt.Errorf("registry: save the session's folder: %w", err)
+			}
+		}
 		return nil, true, nil
 	}
 	knownConversation := found

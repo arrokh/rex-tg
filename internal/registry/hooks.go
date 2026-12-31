@@ -192,7 +192,7 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 		case (rt == agents.Claude || rt == agents.Codex) && event == "SessionStart":
 			startPath = p.TranscriptPath
 		}
-		s.moved = moved
+		s.moved, s.CWD = moved.Started, firstNonEmpty(moved.CWD, s.CWD)
 		s.verifiedResumeHook = startPath != "" && startPath == s.Transcript && p.CWD != "" && p.CWD == fg.CWD
 		if (rt == agents.Claude || rt == agents.Codex) && s.verifiedResumeHook {
 			s.resumeProcess = &proc

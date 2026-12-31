@@ -14,7 +14,7 @@ import (
 func (e *env) sessionFile(pid int, id, kind, job, parked string, started time.Time) {
 	e.t.Helper()
 	writeFile(e.t, filepath.Join(e.home, ".claude", "sessions", fmt.Sprintf("%d.json", pid)),
-		fmt.Sprintf(`{"pid":%d,"sessionId":%q,"kind":%q,"jobId":%q,"parkedJobId":%q,"startedAt":%d}`, pid, id, kind, job, parked, started.UnixMilli()), started)
+		fmt.Sprintf(`{"pid":%d,"sessionId":%q,"kind":%q,"jobId":%q,"parkedJobId":%q,"startedAt":%d,"cwd":%q}`, pid, id, kind, job, parked, started.UnixMilli(), cwdA), started)
 }
 
 // movedEnv has a topic for c1 in block b1, where cux (200) runs claude (201),
@@ -127,4 +127,23 @@ func TestLeftOverBackgroundFile(t *testing.T) {
 	e.sessionFile(900, "c1", "bg", "job1", "", e.at(-100))
 	e.sessionFile(100, "c1", "interactive", "", "", e.at(1))
 	find(t, e.claudeHook("b1", "SessionStart", "c1", "resume", e.at(5)), SessionStarted)
+}
+
+// A report has the folder of the agent's last command, not of the session.
+func TestMovedSessionKeepsItsFolder(t *testing.T) {
+	e, _, _ := movedEnv(t)
+	report := func(s float64) {
+		t.Helper()
+		e.hook(agents.Claude, "Stop", "b2", e.at(s), map[string]any{"session_id": "c2", "transcript_path": e.claudePath("c2"), "cwd": cwdA + "/sub"})
+		if got := e.conv(agents.Claude, "c2").CWD; got != cwdA {
+			t.Fatalf("folder %q", got)
+		}
+	}
+	report(12)
+	c := e.conv(agents.Claude, "c2") // as v0.8.16 saved it
+	c.CWD = cwdA + "/sub"
+	if _, err := e.st.UpsertConversation(e.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	report(13)
 }
