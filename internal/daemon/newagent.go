@@ -665,6 +665,16 @@ func (d *daemon) launchWith(token string, msg, chat, thread int64, a newAgent, d
 	show("⏳ Starting " + name + " in " + where + "…")
 
 	st, in, err := d.startTab(a, dir, session)
+	if errors.Is(err, errOwnerChanged) {
+		started(rex.Started{}, "The paired owner changed, so nothing was started.")
+		show("⚠️ The paired owner changed, so " + name + " was not started.")
+		return
+	}
+	if errors.Is(err, errOwnerCheck) {
+		started(rex.Started{}, "The paired owner could not be checked, so nothing was started.")
+		show("⚠️ The paired owner could not be checked, so " + name + " was not started.")
+		return
+	}
 	if errors.Is(err, errNoRex) {
 		started(rex.Started{}, "Could not reach Rex, so nothing was started.")
 		show("⚠️ Could not reach Rex, so " + name + " was not started.")
@@ -830,6 +840,16 @@ func (d *daemon) startTab(a newAgent, dir, session string) (st rex.Started, in s
 			if err != nil || before.InstanceID == "" || before.HostID == "" || ((managed || managedCodex) && !localClaudeRex(before)) {
 				return errors.New("cannot verify Rex identity before keep-open launch")
 			}
+		}
+		// After the last Rex read, right before the tab is made: a /new
+		// authorized by the old pairing must not start an agent after
+		// unpair, while the old daemon still holds that owner in memory.
+		if ok, err := d.ownerStillPaired(d.ctx); err != nil {
+			// Not the raw store error: launchWith shows failures in chat,
+			// and a corrupt stored value must not leak there.
+			return errOwnerCheck
+		} else if !ok {
+			return errOwnerChanged
 		}
 		if chosen.ID != "" {
 			in = "a new tab <b>" + esc(tab.Label) + "</b> of the Rex session <b>" + esc(cmp.Or(usefulRexPaneLabel(chosen.Label), unnamedSession)) + "</b>"

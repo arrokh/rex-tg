@@ -123,6 +123,15 @@ type renameReport struct {
 // edited here and the answer of Telegram is reported: for a name before the
 // pane is renamed, for auto after it and a scan (so the name is right).
 func (d *daemon) runRename(pl renamePlan) renameReport {
+	if ok, err := d.ownerStillPaired(d.ctx); err != nil || !ok {
+		// Once, before any of the topic, pane, or tab sinks: a rename
+		// authorized by the old pairing does not land after unpair.
+		why := "the paired owner changed"
+		if err != nil {
+			why = "the paired owner could not be checked"
+		}
+		return renameReport{skips: []string{"the topic, its Rex pane and its tab (" + why + ")"}}
+	}
 	ctx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
 	defer cancel()
 	defer d.invalidateRexPaneNames()

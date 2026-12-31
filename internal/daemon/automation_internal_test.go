@@ -55,7 +55,7 @@ func TestFileReadyAutomationBaselinesAndKeepsRelinkedResultInOriginInbox(t *test
 	}
 	var calls atomic.Int32
 	d := &daemon{
-		ctx: ctx, st: st, ownerUser: def.Owner, home: home,
+		ctx: ctx, st: st, ownerUser: def.Owner, home: home, kb: &keyboardSource{},
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)), now: func() time.Time { return now },
 		timing:          Timing{AutomationCheck: 20 * time.Millisecond}.withDefaults(),
 		automationSlots: make(chan struct{}, 1),
@@ -64,6 +64,12 @@ func TestFileReadyAutomationBaselinesAndKeepsRelinkedResultInOriginInbox(t *test
 			return "Ready report for: " + prompt, nil
 		},
 	}
+	for k, v := range map[string]string{"owner_user_id": "55", "owner_chat_id": "123"} {
+		if err := st.Set(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.kb.ownerChat.Store(123)
 	d.tickEventAutomation(def, now)
 	got, err := st.AutomationInbox(ctx, def.Owner, origin.ID)
 	if err != nil || len(got) != 0 || calls.Load() != 0 {

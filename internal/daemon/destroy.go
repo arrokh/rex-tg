@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -46,8 +47,17 @@ func (d *daemon) destroyCommand(th store.Thread, updateID int64, args string) {
 			return
 		}
 		err := d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
+			if ok, err := d.ownerStillPaired(ctx); err != nil {
+				return errOwnerCheck
+			} else if !ok {
+				return errOwnerChanged
+			}
 			return tg.DeleteForumTopic(ctx, th.ChatID, th.MessageThreadID)
 		})
+		if errors.Is(err, errOwnerChanged) || errors.Is(err, errOwnerCheck) {
+			reply("⛔ The paired owner changed or could not be checked. No deletion was sent.")
+			return
+		}
 		if err == nil || d.checkTopic(b.thread) == topicCheckDeleted {
 			d.detachDeletedTopic(b)
 			return

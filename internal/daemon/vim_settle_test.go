@@ -102,7 +102,12 @@ func (p *memPane) pressed() string {
 // vimDaemon is a daemon with only what the vim steps use. A key's effect is
 // looked for on 15 reads, 1 ms apart.
 func vimDaemon(t *testing.T, p *memPane) *daemon {
-	return &daemon{ctx: t.Context(), rx: p, timing: Timing{VimPoll: time.Millisecond}.withDefaults()}
+	d := storeDaemon(t)
+	d.ctx, d.rx = t.Context(), p
+	d.timing = Timing{VimPoll: time.Millisecond}.withDefaults()
+	setOwner(t, d, 1001, 1000)
+	d.kb.ownerChat.Store(1000)
+	return d
 }
 
 // pi-vim screens: the label sits on the input box's bottom border.
