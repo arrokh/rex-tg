@@ -17,6 +17,7 @@ import (
 type session struct {
 	ID, Transcript, CWD, Title string
 	Started                    time.Time
+	moved                      time.Time // when it went to the background; zero for a session in a terminal
 	verifiedResumeHook         bool
 	verifiedResumeStatus       bool
 	resumeProcess              *rex.Process // physical process read with the verified resume evidence
@@ -442,12 +443,18 @@ func (r *Registry) adopt(ctx context.Context, pane store.Pane, mem *paneMem, rt 
 	}
 	resumeHint, label := classify(source, hasCursor, s.Started, mem.proc.start)
 	startFor := func(resume, hasCursor bool) TailStart {
+		if !s.moved.IsZero() && !hasCursor {
+			return TailStart{FromStart: true, After: s.moved}
+		}
 		if missing {
 			return TailStart{FromStart: true}
 		}
 		return startFor(resume, hasCursor)
 	}
 	newDivider := func(resume bool) string {
+		if !s.moved.IsZero() && source != "clear" {
+			return "" // the same conversation goes on
+		}
 		if resume {
 			return fmt.Sprintf("%s · resumed", rt)
 		}

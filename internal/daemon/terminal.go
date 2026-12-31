@@ -240,6 +240,12 @@ func (t *paneTerminal) AnswerNote(key, label string) string {
 	if err != nil || conv.Runtime != agents.Claude || conv.ID != t.pane.ConversationID {
 		return "Not sent: the agent session changed."
 	}
+	if vt, err := d.rx.CaptureVT(d.ctx, t.pane.Session, t.pane.Block); err == nil {
+		text, _ := styledText(vt)
+		if n, ok := parseNoteRating(string(text)); ok && n.choice(key) == label {
+			return d.answerRating(th, t.pane, key, label)
+		}
+	}
 	d.checkNote(th, conv, t.pane, true)
 	r := d.noteRecord(th.ID)
 	if text, failed := d.answerNote(th, r.Msg, key, choiceHash(r.Note.Head+label)); failed {

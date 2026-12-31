@@ -16,6 +16,7 @@ type HookReport struct {
 	At         time.Time
 	RexSession string
 	RexBlock   string
+	Background bool            // sent from a background job of Claude Code: RexBlock is not its pane
 	Payload    json.RawMessage // the hook's stdin JSON
 }
 
@@ -27,6 +28,7 @@ func ParseSpool(data []byte) (HookReport, error) {
 		At         string          `json:"at"`
 		RexSession string          `json:"rex_session"`
 		RexBlock   string          `json:"rex_block"`
+		Background bool            `json:"background"`
 		Payload    json.RawMessage `json:"payload"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -39,7 +41,7 @@ func ParseSpool(data []byte) (HookReport, error) {
 	if raw.Event == "" {
 		return HookReport{}, errors.New("registry: spool file has no event")
 	}
-	rep := HookReport{Runtime: rt, Event: raw.Event, RexSession: raw.RexSession, RexBlock: raw.RexBlock, Payload: raw.Payload}
+	rep := HookReport{Runtime: rt, Event: raw.Event, RexSession: raw.RexSession, RexBlock: raw.RexBlock, Background: raw.Background, Payload: raw.Payload}
 	if raw.At != "" {
 		t, err := time.Parse(time.RFC3339Nano, raw.At)
 		if err != nil {

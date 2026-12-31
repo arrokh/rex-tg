@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"rex-tg/internal/agents"
 	"rex-tg/internal/format"
@@ -205,11 +206,25 @@ func (d *daemon) createAlert(th store.Thread, kind, follow string) {
 	if err != nil || !ok {
 		return
 	}
-	screen, err := d.rx.Capture(ctx, pane.Session, pane.Block)
-	if err != nil {
-		d.log.Warn("alert: capture", "err", err)
+	// The report can come before the agent has drawn its prompt: seen live,
+	// 0.1 s before. A look after an answer has tries of its own (tickFollows).
+	var lines []string
+	for deadline := time.Now().Add(d.timing.PromptDraw); ; {
+		screen, err := d.rx.Capture(ctx, pane.Session, pane.Block)
+		if err != nil {
+			d.log.Warn("alert: capture", "err", err)
+		}
+		lines = lastLines(screen, alertLines)
+		if follow != "" || screenHasPrompt(lines, nil) || !time.Now().Before(deadline) {
+			break
+		}
+		if !sleepCtx(ctx, max(d.timing.PromptDraw/20, 10*time.Millisecond)) {
+			return
+		}
+		if p, ok, err := d.st.PaneByConversation(ctx, conv.ID); err == nil && (!ok || p.State != "blocked") {
+			return // answered already
+		}
 	}
-	lines := lastLines(screen, alertLines)
 	if follow != "" && !followUpScreenChanged(lines, follow) {
 		return // suppress the screen just answered; changed unknown prompts stay visible
 	}

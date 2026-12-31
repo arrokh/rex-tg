@@ -262,6 +262,13 @@ func TestTerminalKeyboardAndNote(t *testing.T) {
 	if got := did(); !strings.Contains(got, "note 0 Dismiss") {
 		t.Fatalf("the choice did not arrive: %q", got)
 	}
+	screen("  Dismissed.   1: That was helpful", "  2: Didn’t understand   0: Dismiss")
+	b.wait(buttons + ` === "That was helpful|Didn’t understand|Dismiss"`)
+	b.check("the keyboard stays for the question after it", `__tap(document.querySelectorAll(".terminal-choices button")[0]) && document.activeElement === `+input)
+	b.wait(`!document.querySelector(".terminal-choices button").disabled`)
+	if got := did(); !strings.Contains(got, "note 1 That was helpful") {
+		t.Fatalf("the rating did not arrive: %q", got)
+	}
 	screen("done")
 	b.wait(buttons + ` === ""`)
 	deadline = time.Now().Add(6 * time.Second)

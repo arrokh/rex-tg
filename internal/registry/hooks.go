@@ -63,6 +63,14 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 	if rep.RexBlock == "" || !rep.Runtime.Valid() {
 		return nil, nil
 	}
+	moved, skip, err := r.backgroundReport(ctx, &rep)
+	if err != nil {
+		return nil, err
+	}
+	if skip {
+		r.opt.Logger.Debug("hook ignored: a background session without a pane", "event", rep.Event)
+		return nil, nil
+	}
 	r.touch(rep.RexBlock)
 	if rep.RexSession == "" {
 		session, err := r.sessionForBlock(ctx, rep.RexBlock)
@@ -125,14 +133,13 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 	if err != nil {
 		return nil, fmt.Errorf("registry: find pane: %w", err)
 	}
-	moved := movedChange(pane, exists, rep.RexSession)
+	out := movedChange(pane, exists, rep.RexSession)
 	if !exists || !pane.GoneAt.IsZero() || pane.Session != rep.RexSession {
 		if pane, err = r.st.UpsertPane(ctx, r.opt.Host, rep.RexBlock, rep.RexSession, "", now); err != nil {
 			return nil, fmt.Errorf("registry: upsert pane: %w", err)
 		}
 	}
 	mem := r.memFor(ctx, pane)
-	out := moved
 	if mem.hasProc && (mem.proc.pid != fg.PID || mem.proc.name != fg.Name) {
 		// A new process of the same runtime replaced the old one unseen.
 		ch, err := r.stopOccupant(ctx, pane, mem)
@@ -185,6 +192,7 @@ func (r *Registry) Hook(ctx context.Context, rep HookReport) ([]Change, error) {
 		case (rt == agents.Claude || rt == agents.Codex) && event == "SessionStart":
 			startPath = p.TranscriptPath
 		}
+		s.moved = moved
 		s.verifiedResumeHook = startPath != "" && startPath == s.Transcript && p.CWD != "" && p.CWD == fg.CWD
 		if (rt == agents.Claude || rt == agents.Codex) && s.verifiedResumeHook {
 			s.resumeProcess = &proc

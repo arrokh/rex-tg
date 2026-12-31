@@ -53,6 +53,7 @@ type Timing struct {
 	// PromptRecheck is how often the screen of a blocked pane is read to see
 	// whether its prompt was answered, in its first minute (3 s).
 	PromptRecheck time.Duration
+	PromptDraw    time.Duration // how long an alert waits for the agent to draw its prompt (5 s)
 }
 
 // withDefaults fills the zero fields with the production values.
@@ -90,6 +91,7 @@ func (t Timing) withDefaults() Timing {
 	def(&t.LongPoll, config.DefaultLongPoll)
 	def(&t.WaitNotice, 3*time.Second)
 	def(&t.PromptRecheck, 3*time.Second)
+	def(&t.PromptDraw, 5*time.Second)
 	def(&t.ControlCoreWait, 10*time.Second)
 	def(&t.ControlOpenWait, 30*time.Second)
 	def(&t.ControlRunWait, 35*time.Second)

@@ -1,9 +1,15 @@
 package daemon
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"rex-tg/internal/agents"
+	"rex-tg/internal/rex"
+	"rex-tg/internal/store"
 )
 
 const (
@@ -128,5 +134,77 @@ func TestJoinedReplyToANote(t *testing.T) {
 	d.joinNoteReplies([]int64{11, 12, 13})
 	if got := d.noteReplyOf(-11); got != 500 {
 		t.Errorf("the joined message replies to %d, want 500", got)
+	}
+}
+
+func TestParseNoteRating(t *testing.T) {
+	want := []noteChoice{{"1", "That was helpful"}, {"2", "Didn’t understand"}, {"0", "Dismiss"}}
+	for name, tc := range map[string]struct {
+		screen string
+		ok     bool
+	}{
+		"one line":     {noteHead + "  Dismissed.   1: That was helpful   2: Didn’t understand   0: Dismiss\n" + noteFoot, true},
+		"wrapped":      {noteHead + "  Dismissed.   1: That was helpful   2: Didn’t understand\n  0: Dismiss\n" + noteFoot, true},
+		"a note":       {noteHead + "  Heads up · Files are deleted.\n  1: Learn more   0: Dismiss\n" + noteFoot, false},
+		"no dismiss":   {noteHead + "  Two ways.   1: That one   2: This one\n" + noteFoot, false},
+		"in an answer": {"⏺ It says:\n\n  Dismissed.   1: That was helpful   0: Dismiss\n\n✻ Baked for 4s\n" + noteFoot, false},
+		"no input":     {"  Dismissed.   1: That was helpful   0: Dismiss\n", false},
+		"empty":        {"", false},
+	} {
+		n, ok := parseNoteRating(tc.screen)
+		if ok != tc.ok || ok && !reflect.DeepEqual(n.Choices, want) {
+			t.Errorf("%s: %+v, %v", name, n, ok)
+		}
+		if _, ok := parseSideNote(tc.screen); ok && tc.ok {
+			t.Errorf("%s: also a note", name)
+		}
+	}
+}
+
+// ratingRex is a pane whose question goes away with a digit.
+type ratingRex struct {
+	*renameRex
+	keys []string
+}
+
+func (r *ratingRex) Process(context.Context, string, string) (rex.Process, error) {
+	return rex.Process{Foreground: rex.ProcInfo{PID: 1, Name: "node"}}, nil
+}
+func (r *ratingRex) Capture(context.Context, string, string) (string, error) { return r.screen, nil }
+func (r *ratingRex) SendKeys(_ context.Context, _, _ string, keys ...string) error {
+	r.keys, r.screen = append(r.keys, keys...), noteHead+noteFoot
+	return nil
+}
+
+// The Terminal page answers the question after a note. The choice must be the
+// one on the screen, and the input must be empty.
+func TestTerminalAnswersTheRatingOfANote(t *testing.T) {
+	for _, tc := range []struct{ name, key, label, input, want, keys string }{
+		{"taken", "1", "That was helpful", "", "", "1"},
+		{"other words", "1", "Didn’t understand", "", noteExpired, ""},
+		{"a draft", "0", "Dismiss", "my text", "Not sent: the input on the Mac has text in it. Send or clear it first.", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRenameFixture(t, false, false)
+			conv, err := f.d.st.UpsertConversation(f.d.ctx, store.Conversation{Runtime: agents.Claude, NativeID: "c", Transcript: "/x/c", FirstSeenAt: time.Now()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.d.st.TakeOver(f.d.ctx, f.th.ID, conv.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.d.st.SetPaneOccupant(f.d.ctx, f.pane.ID, conv.ID, 1, "node", "hook"); err != nil {
+				t.Fatal(err)
+			}
+			pane, _ := f.d.st.Pane(f.d.ctx, f.pane.ID)
+			th, _ := f.d.st.Thread(f.d.ctx, f.th.ID)
+			f.rx.screen = noteHead + "  Dismissed.   1: That was helpful   0: Dismiss\n\n" + noteRule + "\n❯ " + tc.input + "\n" + noteRule + "\n  -- INSERT --\n"
+			rx := &ratingRex{renameRex: f.rx}
+			f.d.rx = rx
+			term := newPaneTerminal(f.d, th, pane, &memoryPane{front: "node"})
+			if got := term.AnswerNote(tc.key, tc.label); got != tc.want || strings.Join(rx.keys, " ") != tc.keys {
+				t.Errorf("answer %q, keys %q; want %q, %q", got, rx.keys, tc.want, tc.keys)
+			}
+		})
 	}
 }

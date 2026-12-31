@@ -1251,13 +1251,22 @@
       if (end > 0 && /^ {20}/.test(lines[end - 1])) { end--; blanks(); } // a hint at the right
       var note = { cut: 0, choices: [] }, last = lines[end - 1] || "", cut = /^\s*↓ (\d+) more\s*$/.exec(last), counting = !cut;
       if (cut) { note.cut = Number(cut[1]); }
+      function withChoices(text) {
+        return text.trim().split(/\s{2,}/).map(function (c) { return /^(\d): (\S.*)$/.exec(c); }).filter(Boolean)
+          .map(function (c) { return { key: c[1], label: c[2] }; }).concat(note.choices);
+      }
       for (i = end - 1; i >= 0; i--) {
+        // The question after an answer: "Dismissed.   1: That was helpful   …   0: Dismiss".
+        var rating = counting && /^ {2}[A-Z][^:]{0,40}\.\s{2,}(\d: \S.*)$/.exec(lines[i]);
+        if (rating) {
+          note.choices = withChoices(rating[1]);
+          return note.choices.some(function (c) { return c.key === "0" && c.label === "Dismiss"; }) ? note : null;
+        }
         if (/^ {2}(?:Heads up|You should know) · \S/.test(lines[i])) { return note; }
         if (lines[i].trim() && !/^ {2}/.test(lines[i]) && !(cut && i === end - 1)) { return null; }
         counting = counting && /^ {2}\d: \S/.test(lines[i]);
         if (counting) {
-          note.choices = lines[i].trim().split(/\s{2,}/).map(function (c) { return /^(\d): (\S.*)$/.exec(c); }).filter(Boolean)
-            .map(function (c) { return { key: c[1], label: c[2] }; }).concat(note.choices);
+          note.choices = withChoices(lines[i]);
         }
       }
       return null;

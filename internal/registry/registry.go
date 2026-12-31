@@ -91,7 +91,13 @@ const (
 
 // TailStart tells where the tailer of a session starts. All false means the
 // saved cursor.
-type TailStart struct{ FromStart, AtEnd, Backfill bool }
+//
+// After, with FromStart, leaves out events up to that time: the transcript
+// begins with a copy of lines that the topic already has.
+type TailStart struct {
+	FromStart, AtEnd, Backfill bool
+	After                      time.Time
+}
 
 // Change is one thing the daemon should act on.
 type Change struct {
@@ -125,6 +131,8 @@ type Options struct {
 	// ProcStart returns the start time of a process. Default: `ps -o lstart= -p <pid>`.
 	// When it fails, the time the registry first saw the process is used.
 	ProcStart func(pid int) (time.Time, error)
+	// ParentPID returns the parent of a process. Default: `ps -o ppid= -p <pid>`.
+	ParentPID func(pid int) (int, error)
 	// BusyAfterTyping is how long MarkTyped keeps a pane busy. Default 15 s.
 	BusyAfterTyping time.Duration
 }
@@ -197,6 +205,9 @@ func New(st *store.Store, rx RexAPI, opt Options) *Registry {
 	}
 	if opt.ProcStart == nil {
 		opt.ProcStart = psStart
+	}
+	if opt.ParentPID == nil {
+		opt.ParentPID = psParent
 	}
 	if opt.BusyAfterTyping <= 0 {
 		opt.BusyAfterTyping = 15 * time.Second

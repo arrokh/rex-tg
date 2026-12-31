@@ -229,3 +229,22 @@ func TestHookOutsideRexDoesNotWaitLong(t *testing.T) {
 		t.Fatal("printed")
 	}
 }
+
+// A background job of Claude Code has the REX_BLOCK of an unrelated pane.
+func TestBackgroundJobOfClaude(t *testing.T) {
+	te := newTestEnv(t)
+	te.setEnv(map[string]string{"REX_BLOCK": "block:1", "CLAUDE_JOB_DIR": "/x/jobs/1"})
+	te.Stdin = strings.NewReader(claudePayload)
+	te.run("hook", "claude")
+	files := spoolFiles(t, filepath.Join(te.stateDir(), "spool"))
+	if len(files) != 1 {
+		t.Fatalf("spool files = %v", files)
+	}
+	data, _ := os.ReadFile(files[0])
+	if rep, err := registry.ParseSpool(data); err != nil || !rep.Background {
+		t.Errorf("report = %+v, %v", rep, err)
+	}
+	if code := te.run("attach"); code != 1 || !strings.Contains(te.stderr.String(), "runs in the background") {
+		t.Errorf("attach: exit %d, %q", code, te.stderr)
+	}
+}
