@@ -4,8 +4,8 @@ class RexTg < Formula
   # A new release: push a tag, run `make formula-release TAG=<tag>`, and
   # put its URL, tag, and revision here. Homebrew clones the pinned Git tag.
   url "https://github.com/arrokh/rex-tg.git",
-      tag:      "v0.8.13",
-      revision: "226f119ca9ac5fdf1f14ee3df087c18a417f7278"
+      tag:      "v0.8.14",
+      revision: "c089d296fe0a3b17c81e6e40a322a05c50cd002a"
   license "MIT"
   head "https://github.com/arrokh/rex-tg.git", branch: "main"
 
