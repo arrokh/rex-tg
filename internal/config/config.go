@@ -145,6 +145,8 @@ type Config struct {
 		// that a final answer offers: a button per file sends it, as a
 		// document. An empty list offers none.
 		SendFiles []string `toml:"send_files"`
+		// SendMedia adds the video and audio types to that offer.
+		SendMedia bool `toml:"send_media"`
 		// QuickReplies are buttons under each answer that send their text
 		// to the agent with one tap. Empty (the default): none.
 		QuickReplies []string `toml:"quick_replies"`
@@ -312,6 +314,7 @@ func Default(home string) Config {
 	c.Display.SendImages = true
 	c.Display.TurnImages = 4
 	c.Display.SendFiles = []string{"pdf", "csv", "tsv", "html", "htm", "xlsx", "docx", "pptx"}
+	c.Display.SendMedia = true
 	c.Display.ShowChanges = true
 	c.MiniApp.Listen = "127.0.0.1:8770"
 	c.MiniApp.AnswerPreview = 3000

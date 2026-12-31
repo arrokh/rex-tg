@@ -109,18 +109,18 @@ func TestBrowseRefusesHiddenAndOutsidePaths(t *testing.T) {
 	}
 }
 
-func TestOpenExternalVideoHonorsIgnoredFileOffer(t *testing.T) {
+func TestOpenExternalMediaHonorsIgnoredFileOffer(t *testing.T) {
 	root, _ := newRepo(t)
 	write(t, filepath.Join(root, ".gitignore"), "node_modules/\nbuild.log\nprivate.mp4\n")
 	write(t, filepath.Join(root, "private.mp4"), "synthetic media")
 
-	if f, _, err := openExternalVideo(context.Background(), root, "private.mp4", ""); err != ErrNoFile {
+	if f, _, err := openExternalMedia(context.Background(), root, "private.mp4", ""); err != ErrNoFile {
 		if f != nil {
 			f.Close()
 		}
 		t.Fatalf("unoffered ignored video: file=%v err=%v; want ErrNoFile", f, err)
 	}
-	f, info, err := openExternalVideo(context.Background(), root, "private.mp4", "private.mp4")
+	f, info, err := openExternalMedia(context.Background(), root, "private.mp4", "private.mp4")
 	if err != nil {
 		t.Fatalf("offered ignored video: %v", err)
 	}
@@ -393,5 +393,50 @@ func TestBrowseBoundsVeryLargeFolders(t *testing.T) {
 	v, err := Browse(context.Background(), root, "", nil)
 	if err != nil || len(v.Entries) != maxEntries || !strings.Contains(v.Note, "too large to list completely") || !strings.Contains(v.Note, "omitted") {
 		t.Errorf("%d entries, note %q, %v", len(v.Entries), v.Note, err)
+	}
+}
+
+func TestPageFilePathReadsWholePaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "work", "app")
+	for in, want := range map[string]string{
+		"docs/a.md":                             "docs/a.md",
+		filepath.Join(root, "docs", "a.md"):     "docs/a.md",
+		"~/work/app/out/call.mp3":               "out/call.mp3",
+		"/docs/a.md":                            "/docs/a.md", // from the root of the folder
+		filepath.Join(home, "work", "b", "a.m"): filepath.Join(home, "work", "b", "a.m"),
+		root + "-old/a.md":                      root + "-old/a.md",
+		filepath.Join(root, "..", "x.md"):       filepath.Join(home, "work", "x.md"),
+	} {
+		if got := pageFilePath(root, in); got != want {
+			t.Errorf("pageFilePath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestNamesFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "app")
+	full := filepath.Join(root, "results", "a.mp4")
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{"The video is " + full + ".", true},
+		{"See `results/a.mp4`", true},
+		{"[clip](./results/a.mp4)", true},
+		{"~/app/results/a.mp4, 78 seconds", true},
+		{"other/results/a.mp4", false},
+		{"../results/a.mp4", false},
+		{"my-results/a.mp4", false},
+		{"results/a.mp4.bak", false},
+		{"https://example.com/results/a.mp4", false},
+		{"no file here", false},
+	} {
+		if got := namesFile(tc.text, root, "results/a.mp4"); got != tc.want {
+			t.Errorf("namesFile(%q) = %v, want %v", tc.text, got, tc.want)
+		}
 	}
 }

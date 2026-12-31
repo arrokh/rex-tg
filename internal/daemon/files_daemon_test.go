@@ -213,3 +213,49 @@ func TestFileOfferIncludesMiniAppPreviewAndAttachmentFallback(t *testing.T) {
 		t.Fatalf("preview is not bound to the project and file: %+v (found %v, err %v)", pg, ok, err)
 	}
 }
+
+// Video and audio are offered like the types in send_files. Media over
+// Telegram's upload limit has a preview, and no button that cannot work.
+func TestFileOfferIncludesMedia(t *testing.T) {
+	addr := freeAddr(t)
+	e, p, thread, repo := repoTopic(t, "pi-file-media", func(e *env) {
+		e.cfg.MiniApp.URL = "https://mac.example.ts.net:8443"
+		e.cfg.MiniApp.Listen = addr
+		e.cfg.MiniApp.Files = true
+		e.cfg.Display.SendFiles = []string{"pdf"}
+	})
+	for name, size := range map[string]int64{"clip.mp4": 10, "call.mp3": 10, "long.mov": 50<<20 + 1, "big.pdf": 50<<20 + 1} {
+		f, err := os.Create(filepath.Join(repo, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(size); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	outside := filepath.Join(t.TempDir(), "outside.wav")
+	if err := os.WriteFile(outside, []byte("fake audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.User("show the media")
+	p.Final("Video: `" + filepath.Join(repo, "clip.mp4") + "`, audio call.mp3, long.mov, big.pdf, and " + outside)
+	offer := e.waitText(thread, "Files in this answer")
+	if offer.Markup == nil {
+		t.Fatal("missing file offer buttons")
+	}
+	var got []string
+	for _, row := range offer.Markup.InlineKeyboard {
+		var labels []string
+		for _, b := range row {
+			labels = append(labels, b.Text)
+		}
+		got = append(got, strings.Join(labels, " "))
+	}
+	if want := "👁 1 📎 1 📋 1|👁 2 📎 2 📋 2|👁 3 📋 3|👁 4 📎 4 📋 4"; strings.Join(got, "|") != want {
+		t.Errorf("buttons = %q, want %q", got, want)
+	}
+	if !strings.Contains(offer.Text, "too large to send") || strings.Contains(offer.Text, "big.pdf") {
+		t.Errorf("offer = %q, want the long video as preview only, and no large PDF", offer.Text)
+	}
+}

@@ -226,7 +226,7 @@
   var externalMode = externalBookmarksMode || externalAnswerMode || externalAnnotateMode;
   if (externalBookmarksMode) { document.body.classList.add("external-bookmarks"); }
   if (externalAnswerMode) { document.body.classList.add("external-answer"); }
-  var canOpenExternalHTML = false, canOpenExternalVideo = false, canOpenExternalPDF = false, canOpenExternalBookmarks = false, canOpenExternalAnswer = false;
+  var canOpenExternalHTML = false, canOpenExternalVideo = false, canOpenExternalAudio = false, canOpenExternalPDF = false, canOpenExternalBookmarks = false, canOpenExternalAnswer = false;
   var goView = params.get("go") || "";
   var initData = externalMode || localBrowserMode ? "" : (tg ? tg.initData : "");
   // The keyboard's buttons open this page with a key (k): it authorizes reads
@@ -1551,20 +1551,25 @@
     return b;
   }
 
-  var fileExtensions = /\.(?:md|markdown|html?|go|js|jsx|ts|tsx|css|scss|json|ya?ml|toml|txt|py|sh|rs|swift|kt|java|rb|php|sql|xml|csv|svg|png|jpe?g|gif|webp|pdf)$/i;
+  var videoExtensions = "mp4|m4v|mov|webm|ogv|mpeg|mpg|3gp", audioExtensions = "mp3|m4a|aac|wav|flac|ogg|oga|opus|aiff?";
+  var extensionList = "\\.(?:md|markdown|html?|go|js|jsx|ts|tsx|css|scss|json|ya?ml|toml|txt|py|sh|rs|swift|kt|java|rb|php|sql|xml|csv|svg|png|jpe?g|gif|webp|pdf|" + videoExtensions + "|" + audioExtensions + ")";
+  var fileExtensions = new RegExp(extensionList + "$", "i");
+  // fileTarget is the path that the Mac opens for a link. A whole path ("/…" or
+  // "~/…") stays whole: only the Mac knows whether it is in the page's folder.
   function fileTarget(raw, markdownPath) {
     if (typeof raw !== "string") { return ""; }
     try { raw = decodeURIComponent(raw); } catch (e) { return ""; }
     raw = raw.trim().split(/[?#]/)[0];
-    if (!raw || raw.indexOf("\\") >= 0 || raw.charAt(0) === "~" || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.slice(0, 2) === "//" || !fileExtensions.test(raw)) { return ""; }
-    var parts = raw.charAt(0) === "/" ? [] : (markdownPath ? markdownPath.split("/").slice(0, -1) : []);
+    if (!raw || raw.indexOf("\\") >= 0 || (raw.charAt(0) === "~" && raw.charAt(1) !== "/") || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.slice(0, 2) === "//" || !fileExtensions.test(raw)) { return ""; }
+    var whole = (/^~?\//.exec(raw) || [""])[0];
+    var parts = whole ? [] : (markdownPath ? markdownPath.split("/").slice(0, -1) : []);
     var escaped = false;
-    raw.replace(/^\//, "").split("/").forEach(function (part) {
+    raw.slice(whole.length).split("/").forEach(function (part) {
       if (!part || part === ".") { return; }
       if (part === "..") { if (parts.length) { parts.pop(); } else { escaped = true; } return; }
       parts.push(part);
     });
-    return escaped ? "" : parts.join("/");
+    return escaped ? "" : whole + parts.join("/");
   }
   function fileAnchor(text, target) {
     var a = el("a", "file-mention", text);
@@ -1590,16 +1595,20 @@
       var target = fileTarget(raw, markdownPath);
       if (target) { code.replaceWith(fileAnchor(raw, target)); }
     });
+    var fileMention = new RegExp(extensionList + "\\b", "i");
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), nodes = [], node;
     while ((node = walker.nextNode())) {
       var parent = node.parentElement;
       if (parent && parent.closest("a, code, pre, button, script, style")) { continue; }
-      if (fileExtensions.test(node.nodeValue)) { nodes.push(node); }
+      if (fileMention.test(node.nodeValue)) { nodes.push(node); }
     }
     nodes.forEach(function (textNode) {
-      var value = textNode.nodeValue, re = /(?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.(?:md|markdown|html?|go|js|jsx|ts|tsx|css|scss|json|ya?ml|toml|txt|py|sh|rs|swift|kt|java|rb|php|sql|xml|csv|svg|png|jpe?g|gif|webp|pdf)\b/gi;
+      var value = textNode.nodeValue, re = new RegExp("(?:~?/|\\.{1,2}/)?[\\w@.-]+(?:/[\\w@.-]+)*" + extensionList + "\\b", "gi");
       var fragment = document.createDocumentFragment(), at = 0, match, changed = false;
       while ((match = re.exec(value))) {
+        if (value.charAt(match.index - 1) === "/") { continue; } // a web address
+        // In a sentence a bare name can be a product, such as Node.js.
+        if (match[0].indexOf("/") < 0 && !fileExtensions.test(value) && !isVideoFile(match[0]) && !isAudioFile(match[0])) { continue; }
         var target = fileTarget(match[0], markdownPath);
         if (!target) { continue; }
         fragment.appendChild(document.createTextNode(value.slice(at, match.index)));
@@ -1646,7 +1655,9 @@
     });
   }
   function isHTMLFile(path) { return /\.html?$/i.test(path); }
-  function isVideoFile(path) { return /\.(?:mp4|m4v|mov|webm|ogv|mpeg|mpg|3gp)$/i.test(path); }
+  function isVideoFile(path) { return new RegExp("\\.(?:" + videoExtensions + ")$", "i").test(path); }
+  function isAudioFile(path) { return new RegExp("\\.(?:" + audioExtensions + ")$", "i").test(path); }
+  function playsMedia(path) { return (canOpenExternalVideo && isVideoFile(path)) || (canOpenExternalAudio && isAudioFile(path)); }
   function isPDFFile(path) { return /\.pdf$/i.test(path); }
   function externalFileURL(path) {
     return new URL("/external/file?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path), window.location.href).href;
@@ -1671,7 +1682,7 @@
     else { window.open(url, "_blank", "noopener,noreferrer"); }
   }
   function opensInBrowser(path) {
-    return (canOpenExternalHTML && isHTMLFile(path)) || (canOpenExternalVideo && isVideoFile(path)) || (canOpenExternalPDF && isPDFFile(path));
+    return (canOpenExternalHTML && isHTMLFile(path)) || playsMedia(path) || (canOpenExternalPDF && isPDFFile(path));
   }
   function addExternalFileButton(box, path) {
     if (!opensInBrowser(path)) { return null; }
@@ -1680,18 +1691,23 @@
     box.appendChild(open);
     return open;
   }
-  function addVideoPreview(box, path) {
-    if (!canOpenExternalVideo || !isVideoFile(path)) { return; }
-    var video = el("video", "video-preview");
-    video.controls = true;
-    video.playsInline = true;
-    video.preload = "metadata";
-    video.setAttribute("aria-label", "Video preview: " + path.split("/").pop());
-    video.addEventListener("error", function () {
-      if (video.parentNode) { video.parentNode.replaceChild(el("p", "note", "Video preview is unavailable."), video); }
+  function addMediaPreview(box, path) {
+    if (!isVideoFile(path) && !isAudioFile(path)) { return; }
+    if (!playsMedia(path)) {
+      box.appendChild(el("p", "note", "It plays here only when rex-tg knows this device's Tailscale login."));
+      return;
+    }
+    var name = isVideoFile(path) ? "Video" : "Audio";
+    var media = el(name.toLowerCase(), name.toLowerCase() + "-preview");
+    media.controls = true;
+    media.playsInline = true;
+    media.preload = "metadata";
+    media.setAttribute("aria-label", name + " preview: " + path.split("/").pop());
+    media.addEventListener("error", function () {
+      if (media.parentNode) { media.parentNode.replaceChild(el("p", "note", name + " preview is unavailable."), media); }
     });
-    video.src = externalFileURL(path);
-    box.appendChild(video);
+    media.src = externalFileURL(path);
+    box.appendChild(media);
   }
 
   function openMentionFile(path) {
@@ -1699,7 +1715,7 @@
       if (opensInBrowser(path)) {
         openExternalFile(path);
       } else {
-        toast({ ok: false, message: "Only HTML, video, and PDF files can open in the external browser." });
+        toast({ ok: false, message: "Only HTML, video, audio, and PDF files can open in the external browser." });
       }
       return;
     }
@@ -1723,8 +1739,9 @@
         body.appendChild(el("p", "note", "Loading…"));
         api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(next)).then(function (d) {
           body.textContent = "";
-          if (d.note && !(canOpenExternalVideo && isVideoFile(next))) { body.appendChild(el("p", "note", d.note)); }
-          addVideoPreview(body, next);
+          if (d.path) { next = current = d.path; pathLabel.textContent = next; } // a whole path becomes one in the folder
+          if (d.note) { body.appendChild(el("p", "note", d.note)); }
+          addMediaPreview(body, next);
           if (d.html) {
             var content = el("div", "content"); content.innerHTML = d.html; scrollTables(content); renderMermaid(content);
             wireFileMentions(content, next, function (target) { showFile(target, true); });
@@ -1939,8 +1956,8 @@
       return api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path))
         .then(function (data) {
           body.textContent = "";
-          if (data.note && !(canOpenExternalVideo && isVideoFile(path))) { body.appendChild(el("p", "note", data.note)); }
-          addVideoPreview(body, path);
+          if (data.note) { body.appendChild(el("p", "note", data.note)); }
+          addMediaPreview(body, path);
           if (data.html) {
             var content = el("div", "content");
             content.innerHTML = data.html;
@@ -7435,6 +7452,7 @@
   function setLinks(p) {
     canOpenExternalHTML = p.can_open_external_html === true;
     canOpenExternalVideo = p.can_open_external_video === true;
+    canOpenExternalAudio = p.can_open_external_audio === true;
     canOpenExternalPDF = p.can_open_external_pdf === true;
     canOpenExternalBookmarks = p.can_open_external_bookmarks === true;
     canOpenExternalAnswer = p.can_open_external_answer === true;

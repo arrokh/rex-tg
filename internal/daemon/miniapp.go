@@ -151,6 +151,7 @@ func (d *daemon) serveMiniApp(ctx context.Context) {
 		WithScreen(d.liveScreen).
 		WithTerminal(d, miniAppHost(d.cfg.MiniApp.URL)).
 		WithFiles(func() bool { return d.cfg.MiniApp.Files }, format.Redact).
+		WithPlaces(func(path, dir string) (string, bool) { return placeOK(path, d.home, dir) }).
 		WithChanges(func() bool { return d.cfg.MiniApp.Changes }, format.Redact, d.lastTurn).
 		WithControl(newControlPanel(d), d.home).
 		WithConfig(d).
