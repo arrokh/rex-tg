@@ -615,6 +615,7 @@ func (d *daemon) onBatch(ev evBatch) {
 				d.shownReset(th.ID) // a new turn: the images of the last one are not its own
 				joins := tr.Running()
 				if !joins {
+					d.dropHeld(conv.ID)
 					diagnostics.start(e.At, conv.Runtime)
 					stageActivityMetric(&activityEvents, metrics.Event{Action: "turn_started", Runtime: diagnosticRuntime(conv.Runtime)})
 				}

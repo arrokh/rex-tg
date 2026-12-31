@@ -261,7 +261,7 @@ Save any message by replying to it with `/bookmark` or `/b`, in the main chat or
 ### Waiting and sending
 
 - A message you send while the agent works joins the current run at once, as typing on the Mac does. Claude Code reads it after its current tool. A photo or file joins too, also without a caption. Set `[input] while_busy = "wait"` to wait until the agent is idle instead.
-- A message still waits while a prompt is open, or for a moment right after another message was typed. Agent commands (`//compact`, `/model` buttons), shell commands (`!ls`), and the note of a prompt answer normally wait until the agent is idle. After a terminal agent error, confirmed by the newest Rex status owned by the pane's process and current registry readiness, the next queued Telegram message can be sent as recovery input. rex-tg rechecks status before paste and Enter. If the agent is working or blocked before paste, the message stays queued. If it changes after paste, rex-tg withholds Enter and marks delivery uncertain. The pane, process, and prompt-screen checks still apply.
+- A message still waits while a prompt is open, or for a moment right after another message was typed. A change of the model or the effort does not wait for the turn; see [`/model` and `/effort`](#model-and-effort). Agent commands (`//compact`), shell commands (`!ls`), and the note of a prompt answer normally wait until the agent is idle. After a terminal agent error, confirmed by the newest Rex status owned by the pane's process and current registry readiness, the next queued Telegram message can be sent as recovery input. rex-tg rechecks status before paste and Enter. If the agent is working or blocked before paste, the message stays queued. If it changes after paste, rex-tg withholds Enter and marks delivery uncertain. The pane, process, and prompt-screen checks still apply.
 - When you answer a prompt, on the Mac or in Telegram, the waiting messages go in as soon as rex-tg sees the prompt gone. Claude Code and Codex send no signal for an answer, so rex-tg reads the screen: when the agent's transcript goes on, and every 3 seconds while the pane waits (every 15 seconds after the first minute). Key hints such as `Esc to cancel` at the bottom of the screen mean a prompt is still there.
 - While the agent works, rex-tg reads the screen right before it types. If a prompt is on the screen, it waits instead of typing into it.
 - Send `/queue` in a linked topic if you want to check the queue manually.
@@ -289,9 +289,11 @@ The effort levels follow the model that you choose. If there is no model list ye
 
 **When a value is active.** Config shows each new value in one of these states:
 
-1. **Waiting for the agent**: the change waits until the agent is idle.
+1. **Waiting for the agent**: rex-tg has not typed the change yet, for example because a prompt is open.
 2. **Typed, not confirmed yet**: rex-tg typed it, but the agent has not confirmed it.
 3. **Current**: the agent confirmed it on its screen or in its transcript.
+
+**While the agent works,** a change goes in at once, also ahead of messages that wait. The work is not interrupted. The answer that is being written keeps the old value, and the next one uses the new. An open prompt comes first: the change waits until the prompt is answered.
 
 The topic gets one message with the result: `✅` when the agent confirmed the change, or `⚠️ Not changed` with the reason. rex-tg never types a change twice.
 
