@@ -68,7 +68,8 @@ const (
 type terminalTicket struct {
 	page    Page
 	expires time.Time
-	ok      func() bool // whether the one who asked may still use it
+	ok      func() bool    // whether the one who asked may still use it
+	ready   *readyTerminal // opened already, for the page that asked with its size
 }
 
 // WithTerminal turns on the Terminal. host is the Mini App's public host.
@@ -111,10 +112,20 @@ func (s *Server) terminalTicketFor(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"The Terminal opens only on your own Tailscale account."}`, http.StatusForbidden)
 		return
 	}
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
+	ticket, ok := s.newTerminalTicket(r, p, nil)
+	if !ok {
 		http.Error(w, `{"error":"Try again."}`, http.StatusInternalServerError)
 		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"ticket": ticket})
+}
+
+// newTerminalTicket makes a ticket for the one who sent r. The caller has
+// checked terminalOK.
+func (s *Server) newTerminalTicket(r *http.Request, p Page, ready *readyTerminal) (string, bool) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", false
 	}
 	asked := r.Clone(context.Background())
 	ticket := hex.EncodeToString(b)
@@ -127,9 +138,9 @@ func (s *Server) terminalTicketFor(w http.ResponseWriter, r *http.Request) {
 			delete(s.terminalTickets, k)
 		}
 	}
-	s.terminalTickets[ticket] = terminalTicket{page: p, expires: s.now().Add(terminalTicketTime), ok: func() bool { return s.terminalOK(asked) }}
+	s.terminalTickets[ticket] = terminalTicket{page: p, expires: s.now().Add(terminalTicketTime), ready: ready, ok: func() bool { return s.terminalOK(asked) }}
 	s.terminalMu.Unlock()
-	_ = json.NewEncoder(w).Encode(map[string]string{"ticket": ticket})
+	return ticket, true
 }
 
 func (s *Server) redeemTerminal(ticket string) (terminalTicket, bool) {
@@ -149,6 +160,7 @@ type terminalIn struct {
 	Rows   int    `json:"rows"`
 	Key    string `json:"key"`   // note: the digit
 	Label  string `json:"label"` // note: the words of the choice
+	Shown  bool   `json:"shown"` // with the ticket: the page shows the screen that came with it
 }
 
 // terminalOut is a text message to the page. The seed and the output are
@@ -188,10 +200,16 @@ func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	ticket, ok := s.redeemTerminal(hello.Ticket)
 	if !ok {
+		ticket.ready.drop()
 		_ = web.Close(websocket.StatusPolicyViolation, "ticket")
 		return
 	}
-	if s.openTerminals.Add(1) > maxTerminals {
+	defer ticket.ready.drop() // nothing, once it is taken
+	limit := int32(maxTerminals)
+	if ticket.ready != nil {
+		limit++ // it counts already
+	}
+	if s.openTerminals.Add(1) > limit {
 		s.openTerminals.Add(-1)
 		_ = web.Close(websocket.StatusTryAgainLater, "too many terminals")
 		return
@@ -209,7 +227,10 @@ func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request) {
 		b, _ := json.Marshal(m)
 		send(websocket.MessageText, b)
 	}
-	t, err := s.terminals.OpenTerminal(ctx, ticket.page, hello.Cols, hello.Rows)
+	t, err := ticket.ready.take(hello.Cols, hello.Rows, hello.Shown)
+	if t == nil && err == nil {
+		t, err = s.terminals.OpenTerminal(ctx, ticket.page, hello.Cols, hello.Rows)
+	}
 	if err != nil {
 		say(terminalOut{Type: "error", Reason: err.Error()})
 		_ = web.Close(websocket.StatusNormalClosure, "")

@@ -223,16 +223,17 @@ type daemon struct {
 	// editTopicFn replaces the Telegram call that sets a topic's name (tests).
 	editTopicFn func(th store.Thread, name string) error
 
-	paused     atomic.Bool
-	answering  sync.Map      // alert ids whose answer is being sent
-	noteLocks  sync.Map      // thread id -> *sync.Mutex, see noteLock
-	noteWhole  sync.Map      // thread id -> *noteTry, see wholeNote
-	terminals  sync.Map      // open *paneTerminal, see makeTall
-	paneLeft   sync.Map      // Rex block -> when a Terminal page let go of it, see keepPaneSize
-	paneSizes  sync.Map      // Rex block -> *sync.Mutex, see lockPaneSize
-	lastDirect sync.Map      // Telegram topic -> its newest message ID, see noteDirect
-	alertEdits sync.Map      // alert id -> *sync.Mutex, see alertLock
-	polled     *atomic.Int64 // when a getUpdates call last finished, unix ns
+	paused      atomic.Bool
+	answering   sync.Map      // alert ids whose answer is being sent
+	noteLocks   sync.Map      // thread id -> *sync.Mutex, see noteLock
+	noteWhole   sync.Map      // thread id -> *noteTry, see wholeNote
+	terminals   sync.Map      // open *paneTerminal, see makeTall
+	paneLeft    sync.Map      // Rex block -> when a Terminal page let go of it, see keepPaneSize
+	rexEndpoint atomic.Value  // string: the address of the Rex server, see dialPane
+	paneSizes   sync.Map      // Rex block -> *sync.Mutex, see lockPaneSize
+	lastDirect  sync.Map      // Telegram topic -> its newest message ID, see noteDirect
+	alertEdits  sync.Map      // alert id -> *sync.Mutex, see alertLock
+	polled      *atomic.Int64 // when a getUpdates call last finished, unix ns
 	// promptChecks are the sessions whose transcript went on while their
 	// pane may be blocked, by when to read the screen (checkPromptGone).
 	promptChecks map[int64]time.Time

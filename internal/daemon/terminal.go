@@ -82,13 +82,11 @@ func (d *daemon) OpenTerminal(ctx context.Context, p miniapp.Page, cols, rows in
 	if err != nil || !f.PaneExists {
 		return nil, shownError("There is no pane for this topic now.")
 	}
-	w, err := d.rx.Whoami(ctx)
-	if err != nil {
+	defer d.lockPaneSize(pane.Block)()
+	live, err := d.dialPane(ctx, pane, cols, rows)
+	if errors.Is(err, errNoEndpoint) {
 		return nil, shownError("Rex is not reachable.")
 	}
-	defer d.lockPaneSize(pane.Block)()
-	d.keepPaneSize(ctx, pane)
-	live, err := rex.DialLive(ctx, w.Endpoint, pane.Session, pane.Block, cols, rows)
 	if err != nil {
 		d.log.Warn("terminal: open", "thread", th.ID, "err", err)
 		d.paneLeft.Store(pane.Block, d.now())
@@ -100,6 +98,32 @@ func (d *daemon) OpenTerminal(ctx context.Context, p miniapp.Page, cols, rows in
 	t.shown.Store(true)
 	d.terminals.Store(t, true)
 	return t, nil
+}
+
+var errNoEndpoint = errors.New("rex does not tell its address")
+
+// dialPane connects to a pane. A rex command takes about 20 ms, so the server's
+// address is kept, and asked for again only when nothing answers there. The
+// pane's size is read over the connection. The caller holds lockPaneSize.
+func (d *daemon) dialPane(ctx context.Context, pane store.Pane, cols, rows int) (*rex.Live, error) {
+	dial := func(endpoint string) (*rex.Live, error) {
+		return rex.DialLiveAfter(ctx, endpoint, pane.Session, pane.Block, cols, rows, func(size func(context.Context) (rex.PaneSize, error)) {
+			d.keepPaneSize(ctx, pane, size)
+		})
+	}
+	if known, _ := d.rexEndpoint.Load().(string); known != "" {
+		live, err := dial(known)
+		var refused *rex.CallError
+		if err == nil || errors.As(err, &refused) || ctx.Err() != nil {
+			return live, err
+		}
+	}
+	w, err := d.rx.Whoami(ctx)
+	if err != nil {
+		return nil, errNoEndpoint
+	}
+	d.rexEndpoint.Store(w.Endpoint)
+	return dial(w.Endpoint)
 }
 
 func newPaneTerminal(d *daemon, th store.Thread, pane store.Pane, live livePane) *paneTerminal {
@@ -137,7 +161,7 @@ func (t *paneTerminal) Resize(cols, rows int) error {
 	ctx, cancel := context.WithTimeout(t.d.ctx, terminalCall)
 	defer cancel()
 	defer t.d.lockPaneSize(t.pane.Block)()
-	t.d.keepPaneSize(ctx, t.pane) // a hidden page comes back: a window can have changed the size
+	t.d.keepPaneSize(ctx, t.pane, nil) // a hidden page comes back: a window can have changed the size
 	t.shown.Store(true)
 	return t.live.Resize(ctx, cols, rows)
 }

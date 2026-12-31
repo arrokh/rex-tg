@@ -14,6 +14,7 @@ Guidance for coding agents (Claude Code, Codex, pi, and others) that work in thi
 - `make check` runs gofmt, `go vet`, staticcheck, and `go test -race ./...`.
 - `go vet -tags e2e ./...` also checks the end-to-end tests.
 - `make e2e` runs the end-to-end tests against a real Rex server. They use isolated sockets and scratch sessions.
+- `make speed-miniapp` prints how long the Mini App's pages take to open. Run it before and after a change to how they load.
 - `make install` builds and installs `~/.local/bin/rex-tg`.
 
 ## Mini App UI

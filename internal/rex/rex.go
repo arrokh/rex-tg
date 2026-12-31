@@ -495,14 +495,21 @@ type PaneSize struct {
 
 // PaneSize returns the size of a terminal block.
 func (c *Client) PaneSize(ctx context.Context, session, block string) (PaneSize, error) {
-	var r struct {
-		Columns int     `json:"columns"`
-		Rows    int     `json:"rows"`
-		Owner   *string `json:"owner"`
-	}
+	var r blockSize
 	if err := c.runJSON(ctx, "block call size", &r, "block", "call", "-s", session, "-b", block, "size"); err != nil {
 		return PaneSize{}, err
 	}
+	return r.paneSize()
+}
+
+// blockSize is Rex's answer to the method size.
+type blockSize struct {
+	Columns int     `json:"columns"`
+	Rows    int     `json:"rows"`
+	Owner   *string `json:"owner"`
+}
+
+func (r blockSize) paneSize() (PaneSize, error) {
 	if r.Columns <= 0 || r.Rows <= 0 {
 		return PaneSize{}, &Error{Command: "block call size", Err: errors.New("the answer has no size")}
 	}

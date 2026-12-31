@@ -3,7 +3,7 @@ BIN := bin/rex-tg
 INSTALL_DIR ?= $(HOME)/.local/bin
 TEST_PARALLEL ?= 4
 
-.PHONY: build test core check fmt install e2e clean formula-release
+.PHONY: build test core check fmt install e2e speed-miniapp clean formula-release
 
 build:
 	go build -o $(BIN) ./cmd/rex-tg
@@ -48,6 +48,11 @@ install: build
 
 e2e:
 	go test -tags e2e -count=1 ./e2e/...
+
+# speed-miniapp prints how long the Mini App takes on a slow phone (Chromium).
+# Run it before and after a change. REX_TG_SPEED_* change it (e2e/speed_test.go).
+speed-miniapp:
+	REX_TG_SPEED=1 go test -tags e2e -count=1 -v -run TestMiniAppSpeed ./e2e | grep -vE "^ +e2e_test.go"
 
 # formula-release prints the stable url lines of Formula/rex-tg.rb for a
 # pushed tag (git tag and revision). Usage: make formula-release TAG=v0.1.0

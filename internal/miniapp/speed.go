@@ -21,7 +21,8 @@ import (
 // script, and a page with an older one loads itself again.
 
 var (
-	appShell       = versioned(appHTML, map[string][]byte{"/app.js": appJS})
+	appShell       = versioned(appHTML, map[string][]byte{"/app.js": appJS, "/early.js": earlyJS})
+	lateUIShell    = lateUI(appShell)
 	dashboardPage  = versioned(dashboardHTML, map[string][]byte{"/dashboard.js": dashboardJS, "/dashboard-analysis.js": dashboardAnalysisJS, "/dashboard-auth.js": dashboardAuthJS})
 	gzipWriters    = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
 	timingViewName = regexp.MustCompile(`^[a-z]{1,16}$`)
@@ -39,6 +40,15 @@ func versioned(shell []byte, scripts map[string][]byte) []byte {
 		shell = bytes.Replace(shell, []byte(`src="`+path+`"`), []byte(`src="`+path+"?v="+version(js)+`"`), 1)
 	}
 	return shell
+}
+
+var uiScript = regexp.MustCompile(`<script src="(/ui-sdk-[^"]+)"></script>\n`)
+
+// lateUI is the shell of a Terminal or Annotate that a button opens. It shows
+// the content first and loads the components after it (loadUI in app.js): they
+// take longer to start than the page, and only menus and sheets need them.
+func lateUI(shell []byte) []byte {
+	return uiScript.ReplaceAll(shell, []byte(`<link rel="prefetch" href="$1" data-late-ui>`+"\n"))
 }
 
 // script serves a script of a page.
@@ -275,6 +285,11 @@ func (s *Server) open(handler http.Handler) http.HandlerFunc {
 			first = fmt.Sprintf(first, id)
 			if a := ask(r, first); a.code == http.StatusOK && json.Valid(a.body.Bytes()) {
 				out.Path, out.Data = first, a.body.Bytes()
+			}
+		}
+		if p.Kind == KindScreen {
+			if data := s.openTerminalWith(r, out.ID, q); data != nil {
+				out.Path, out.Data = "api/terminal?id="+id, data
 			}
 		}
 		_ = json.NewEncoder(w).Encode(out)

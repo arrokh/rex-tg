@@ -5,6 +5,7 @@ package miniapp
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -711,4 +713,104 @@ func TestAnnotateChanges(t *testing.T) {
 	if len(fc.did) != 1 || fc.did[0].Text != want {
 		t.Fatalf("sent %+v, want %q", fc.did, want)
 	}
+}
+
+// Pages of a keyboard button: the Terminal shows the screen of the first answer
+// and goes on with the same pane. Annotate shows its answers before the
+// components are there, and a press that comes too early is not lost.
+func TestTerminalAndAnnotateShowTheFirstAnswer(t *testing.T) {
+	turns := &terminalsInTurn{}
+	ft := turns.add()
+	fl := &fakeLogins{allow: map[string]bool{"me@example.com": true}}
+	fa := &fakeAnnotations{}
+	pages := map[string]Page{"sc": {Kind: KindScreen, Title: "api", Thread: 7}, "an1": {Kind: KindAnnotate, Title: "api", Thread: 7, Conv: 9}}
+	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) { p, ok := pages[id]; return p, ok }, nil).
+		WithLaunch(launchTo{ViewScreen: "sc", ViewAnnotate: "an1"}, func(k string) bool { return k == testKey }).
+		WithAnnotate(fa).WithTailnetOnly(true).WithLogins(fl).WithTerminal(turns, "")
+	handler := s.Handler()
+	components := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/ui-sdk-") && strings.HasSuffix(r.URL.Path, ".js") {
+			select {
+			case <-components:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		r.Header.Set("Tailscale-User-Login", "me@example.com")
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	b := newPhone(t)
+
+	b.ab("", "open", server.URL+"/app?go=annotate&t=7&k="+testKey)
+	b.wait(`!!document.querySelector(".ans [data-bk]")`)
+	b.check("the components are not there yet", `!customElements.get("ui-drawer")`)
+	b.eval(`document.querySelector(".ans [data-bk]").click(); true`)
+	b.check("nothing opens without them", `!document.getElementById("note-text")`)
+	close(components)
+	b.wait(`!!document.getElementById("note-text")`)
+	b.check("the theme control works", `document.querySelector("ui-segmented-control").value === "auto" && !Object.prototype.hasOwnProperty.call(document.querySelector("ui-segmented-control"), "value")`)
+
+	// The first time, the phone knows no size: the pane opens with the WebSocket.
+	b.ab("", "open", server.URL+"/app?go=screen&t=7&k="+testKey)
+	b.wait("!!window.rexTerminal")
+	ft.events <- TerminalEvent{Seed: []byte("one")}
+	b.wait(`document.querySelector(".xterm-rows").textContent.includes("one")`)
+	b.wait(`!!localStorage.getItem("rex-tg.term")`)
+	ft.mu.Lock()
+	cols, rows := ft.cols, ft.rows
+	ft.mu.Unlock()
+
+	// Then the answer has the screen, at that size.
+	ft = turns.add()
+	ft.events <- TerminalEvent{Seed: []byte("two")}
+	b.ab("", "open", server.URL+"/app?go=screen&t=7&from=panel&k="+testKey)
+	b.wait(`document.querySelector(".xterm-rows").textContent.includes("two")`)
+	b.wait(`document.body.textContent.includes("Live")`)
+	b.check("one terminal, in sight", `document.querySelectorAll(".xterm").length === 1 && !document.querySelector(".warm") && document.querySelector(".xterm-screen").getBoundingClientRect().height > 100`)
+	b.check("the address keeps the way back to the Panel", `/[?&]from=panel/.test(location.search) && /[?&]p=sc/.test(location.search)`)
+	ft.events <- TerminalEvent{Data: []byte(" more")}
+	b.wait(`/two.more/.test(document.querySelector(".xterm-rows").textContent)`)
+	ft.events <- TerminalEvent{Seed: []byte("three")}
+	b.wait(`document.querySelector(".xterm-rows").textContent.includes("three") && !document.querySelector(".xterm-rows").textContent.includes("two")`)
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	if n := turns.opened(); n != 2 || ft.cols != cols || ft.rows != rows {
+		t.Errorf("%d openings, the last at %dx%d; want one for each page, at %dx%d", n, ft.cols, ft.rows, cols, rows)
+	}
+}
+
+// launchTo opens a page for each view.
+type launchTo map[string]string
+
+func (l launchTo) Launch(_ context.Context, view string, _ int64) LaunchResult {
+	return LaunchResult{Page: l[view]}
+}
+
+// terminalsInTurn gives every page a terminal of its own.
+type terminalsInTurn struct {
+	mu   sync.Mutex
+	next []*fakeTerminal
+	n    int
+}
+
+func (x *terminalsInTurn) add() *fakeTerminal {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	ft := &fakeTerminal{events: make(chan TerminalEvent, 8)}
+	x.next = append(x.next, ft)
+	return ft
+}
+
+func (x *terminalsInTurn) opened() int { x.mu.Lock(); defer x.mu.Unlock(); return x.n }
+
+func (x *terminalsInTurn) OpenTerminal(ctx context.Context, p Page, cols, rows int) (Terminal, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.n >= len(x.next) {
+		return nil, errors.New("one page too many")
+	}
+	x.n++
+	return x.next[x.n-1].OpenTerminal(ctx, p, cols, rows)
 }

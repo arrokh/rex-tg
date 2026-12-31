@@ -306,6 +306,9 @@ var appHTML []byte
 //go:embed app.js
 var appJS []byte
 
+//go:embed early.js
+var earlyJS []byte
+
 // xterm.js draws the live screen; Mermaid renders fenced diagrams
 // (third_party/README.md).
 var (
@@ -360,12 +363,17 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
 			shell = bytes.Replace(appShell, []byte(telegramWebAppScript), nil, 1)
 		} else {
-			writeUnlessKnown(w, r, appShell, version(appShell), "private, max-age=86400")
+			shell = appShell
+			if v := r.URL.Query().Get("go"); v == ViewScreen || v == ViewAnnotate {
+				shell = lateUIShell
+			}
+			writeUnlessKnown(w, r, shell, version(shell), "private, max-age=86400")
 			return
 		}
 		_, _ = w.Write(shell)
 	})
 	mux.HandleFunc("GET /app.js", s.script(appJS))
+	mux.HandleFunc("GET /early.js", s.script(earlyJS))
 	mux.HandleFunc("POST /api/timing", s.timing)
 	mux.HandleFunc("GET /api/open", s.open(mux))
 	mux.HandleFunc("GET /dashboard", s.dashboardShell)

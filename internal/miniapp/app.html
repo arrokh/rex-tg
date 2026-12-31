@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rex-tg</title>
 <link rel="stylesheet" href="/ui-sdk-0.1.0-beta.24.css">
+<script src="/early.js"></script>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   /* Sizes are in rem: A− and A+ change the root size (--scale), and all
@@ -1098,6 +1099,10 @@
     }
     .toasts { left: 50%; right: auto; width: min(calc(100vw - 48px), 1180px); transform: translateX(-50%); }
   }
+  /* Answers out of sight are not laid out. */
+  .annot-page .ans-card { content-visibility: auto; contain-intrinsic-size: auto 500px; }
+  /* A Terminal that is made before the Mac answers. */
+  .terminal-box.warm { position: fixed; inset: 0; visibility: hidden; pointer-events: none; }
 </style>
 </head>
 <body>
