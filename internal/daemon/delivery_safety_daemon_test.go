@@ -19,12 +19,15 @@ func TestUnlinkCancelsAnInflightDelivery(t *testing.T) {
 func TestSendNowCannotForceAControlCommand(t *testing.T) {
 	e, p, thread := controlsTopic(t, "pi-control-send-now")
 	working(e, p, thread)
+	e.setScreen(permScreen)
+	e.setStatus("blocked", "permission")
+	e.waitText(thread, "Permission needed")
 	e.say(thread, "/model beta-1")
-	waiting := e.waitText(thread, "Waiting until the agent is idle")
+	waiting := e.waitText(thread, "Waiting until the prompt is answered")
 	if buttonData(waiting, "Send now") != "" {
-		t.Fatal("offered Send now for an idle-only control")
+		t.Fatal("offered Send now for a control")
 	}
-	e.never("a control typed into the running turn", 250*time.Millisecond, func() bool { return len(e.pastes()) != 0 })
+	e.never("a control typed into the prompt", 250*time.Millisecond, func() bool { return len(e.pastes()) != 0 })
 	if m, _ := e.message(waiting.ID); buttonData(m, "Cancel") == "" {
 		t.Fatal("the queued control lost its Cancel button")
 	}

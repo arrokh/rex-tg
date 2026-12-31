@@ -25,6 +25,11 @@ const (
 	maxImageBytes = 50 << 20
 )
 
+// videoExts are the videos that the Mini App plays (miniapp.MediaExts).
+var videoExts = map[string]bool{
+	".mp4": true, ".m4v": true, ".mov": true, ".webm": true, ".ogv": true, ".mpeg": true, ".mpg": true, ".3gp": true,
+}
+
 // readImage reads the file of an image part. The error text is the short
 // reason that the "could not be sent" notice shows.
 func readImage(path string) ([]byte, error) {
@@ -94,6 +99,10 @@ func (s *Sender) sendImage(ctx context.Context, p store.Part, silent bool) (int6
 	if err := s.token(ctx); err != nil {
 		return 0, vUnknown, err
 	}
-	m, err := s.tg.SendDocument(ctx, p.ChatID, p.MessageThreadID, name, data, name, silent)
+	send := s.tg.SendDocument
+	if videoExts[strings.ToLower(filepath.Ext(name))] {
+		send = s.tg.SendFile // else a video without sound arrives as a GIF
+	}
+	m, err := send(ctx, p.ChatID, p.MessageThreadID, name, data, name, silent)
 	return m.MessageID, s.judge(err, p.ThreadID), err
 }

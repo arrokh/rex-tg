@@ -305,7 +305,7 @@ func TestAnnotateKeyboardNavigationAndReviewShortcut(t *testing.T) {
 		`initialFocusAfterSheet = null;`,
 		`target.focus({ preventScroll: true });`,
 		`if (!again) { restorePagePosition(); focusInitialBlock(true); }`,
-		`}, function () { reviewUI = null; focusInitialBlock(true); });`,
+		`}, function () { voice.cancel(); reviewUI = null; focusInitialBlock(true); });`,
 		`more = !!r.more && !!(r.items && r.items.length);
           refreshBadges();
           focusInitialBlock();`,
@@ -505,6 +505,59 @@ func TestAnnotateSend(t *testing.T) {
 	}
 	if _, p := c.do("GET", "/api/page?id=f7", signed, ""); p["can_send_notes"] != nil {
 		t.Errorf("a files page without a session: %v", p)
+	}
+}
+
+// Notes on files and changes follow the topic: a page from an earlier session,
+// or from before pages knew their session, sends to the session of now. The
+// page shows the topic, and a session that it did not show gets nothing. An
+// answer stays with the session that wrote it.
+func TestFileNotesFollowTheTopic(t *testing.T) {
+	pages := map[string]Page{
+		"old":    {Kind: KindFiles, Thread: 7, Dir: "/repo"},
+		"moved":  {Kind: KindChanges, Thread: 7, Conv: 5, Dir: "/repo"},
+		"closed": {Kind: KindFiles, Thread: 8, Conv: 5, Dir: "/repo"},
+		"answer": {Kind: KindAnswer, Text: "x", Thread: 7, Conv: 5},
+	}
+	now := int64(6)
+	fc := &fakeControl{}
+	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) { p, ok := pages[id]; return p, ok }, nil).
+		WithControl(fc, t.TempDir()).
+		WithAnnotate(&fakeAnnotations{}).
+		WithSessionNow(func(thread int64) (int64, string, bool) { return now, "lgo", thread == 7 })
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	c := caller{t, srv.URL}
+	signed := map[string]string{"X-Telegram-Init-Data": sign(t, fakeToken, fields(42, time.Now())), "Content-Type": "application/json"}
+	send := func(id, conv string) int {
+		code, _ := c.do("POST", "/api/annotate/send?id="+id, signed, `{"act":"0123456789abcdef0123456789abcdef","text":"x"`+conv+`}`)
+		return code
+	}
+	for _, id := range []string{"old", "moved"} {
+		if _, p := c.do("GET", "/api/page?id="+id, signed, ""); p["conv"] != float64(6) || p["notes_to"] != "lgo" || p["can_send_notes"] != true {
+			t.Errorf("%s: %v", id, p)
+		}
+		if code := send(id, `,"conv":6`); code != http.StatusOK || fc.did[len(fc.did)-1].Conv != 6 {
+			t.Errorf("send from %s: %d %+v", id, code, fc.did)
+		}
+	}
+	now = 9 // the session changed while the page was open
+	for _, conv := range []string{`,"conv":6`, ""} {
+		if code := send("moved", conv); code != http.StatusConflict {
+			t.Errorf("send%s after a change: %d", conv, code)
+		}
+	}
+	if _, p := c.do("GET", "/api/page?id=closed", signed, ""); p["can_send_notes"] != nil {
+		t.Errorf("a closed topic: %v", p)
+	}
+	if code := send("closed", `,"conv":5`); code != http.StatusBadRequest {
+		t.Errorf("send to a closed topic: %d", code)
+	}
+	if _, p := c.do("GET", "/api/page?id=answer", signed, ""); p["conv"] != float64(5) || p["notes_to"] != nil {
+		t.Errorf("an answer: %v", p)
+	}
+	if len(fc.did) != 2 {
+		t.Errorf("actions ran: %+v", fc.did)
 	}
 }
 

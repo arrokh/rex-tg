@@ -2,6 +2,7 @@ package miniapp
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -438,6 +439,160 @@ func TestExternalVideoRequiresOwnerAndSupportsRangePreview(t *testing.T) {
 	} {
 		if code, _ := c.doText("GET", tc.path, tc.head); code != http.StatusNotFound {
 			t.Errorf("%s: status %d, want 404", tc.path, code)
+		}
+	}
+}
+
+// An answer opens the files that it names by their whole path, also when Git
+// ignores them, and plays audio. Its other ignored files and secrets stay shut.
+func TestAnswerOpensTheFilesItNames(t *testing.T) {
+	root, _ := newRepo(t)
+	write(t, filepath.Join(root, ".gitignore"), "results/\n")
+	write(t, filepath.Join(root, "results", "call.mp3"), "synthetic-audio")
+	write(t, filepath.Join(root, "results", "README.md"), "# Proof")
+	write(t, filepath.Join(root, "results", "other.md"), "not named")
+	write(t, filepath.Join(root, "results", ".env.mp3"), "hidden")
+	named := func(name string) string { return filepath.Join(root, "results", name) }
+	text := "Start at " + named("README.md") + ", then play `" + named("call.mp3") + "`. Not " + named(".env.mp3") + "."
+	page := Page{Kind: KindAnswer, Title: "Answer", Text: text, Dir: root}
+	s := New(fakeToken, func() int64 { return 42 }, func(string) (Page, bool) { return page, true }, nil).
+		WithFiles(func() bool { return true }, nil).
+		WithTailnetOnly(true).
+		WithLogins(&fakeLogins{allow: map[string]bool{"me@example.com": true}})
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	signed := map[string]string{
+		"Tailscale-User-Login": "me@example.com",
+		"X-Telegram-Init-Data": sign(t, fakeToken, fields(42, time.Now())),
+	}
+	owner := map[string]string{"Tailscale-User-Login": "me@example.com"}
+	c := caller{t, server.URL}
+	query := func(name string) string { return "?id=a&path=" + url.QueryEscape(named(name)) }
+
+	if code, p := c.do("GET", "/api/page?id=a", signed, ""); code != http.StatusOK || p["can_open_external_audio"] != true {
+		t.Fatalf("audio capability: %d %v", code, p)
+	}
+	if code, v := c.do("GET", "/api/files"+query("README.md"), signed, ""); code != http.StatusOK || v["path"] != "results/README.md" {
+		t.Errorf("named file: %d %v", code, v)
+	}
+	if code, v := c.do("GET", "/api/files"+query("call.mp3"), signed, ""); code != http.StatusOK || !strings.HasPrefix(fmt.Sprint(v["note"]), "Audio file") {
+		t.Errorf("named audio: %d %v", code, v)
+	}
+	res, err := http.DefaultClient.Do(func() *http.Request {
+		req, err := http.NewRequest("GET", server.URL+"/external/file"+query("call.mp3"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Tailscale-User-Login", "me@example.com")
+		req.Header.Set("Range", "bytes=0-8")
+		return req
+	}())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if body, _ := io.ReadAll(res.Body); res.StatusCode != http.StatusPartialContent || string(body) != "synthetic" || res.Header.Get("Content-Type") != "audio/mpeg" {
+		t.Errorf("audio stream: %d %q %q", res.StatusCode, body, res.Header.Get("Content-Type"))
+	}
+	for _, name := range []string{"other.md", ".env.mp3"} {
+		if code, _ := c.doText("GET", "/api/files"+query(name), signed); code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404", name, code)
+		}
+	}
+	if code, _ := c.doText("GET", "/external/file"+query(".env.mp3"), owner); code != http.StatusNotFound {
+		t.Errorf("hidden audio: status %d, want 404", code)
+	}
+}
+
+// A file outside the page's folder opens only when the answer names it and its
+// place is allowed. Its neighbours stay shut.
+func TestAnswerOpensNamedFilesOutsideItsFolder(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	for name, text := range map[string]string{"clip.mp4": "synthetic-video", "notes.md": "# Notes", "neighbour.md": "x", "id_rsa.md": "x", "denied.md": "x"} {
+		write(t, filepath.Join(outside, name), text)
+	}
+	at := func(name string) string { return filepath.Join(outside, name) }
+	pages := map[string]Page{
+		"answer": {Kind: KindAnswer, Dir: root, Text: "See " + at("clip.mp4") + ", " + at("notes.md") + ", " + at("id_rsa.md") + ", and " + at("denied.md") + "."},
+		"offer":  {Kind: KindFiles, Dir: root, InitialFile: at("notes.md")},
+		"files":  {Kind: KindFiles, Dir: root},
+	}
+	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) { p, ok := pages[id]; return p, ok }, nil).
+		WithFiles(func() bool { return true }, nil).
+		WithPlaces(func(path, dir string) (string, bool) {
+			real, err := filepath.EvalSymlinks(path)
+			return real, err == nil && dir == root && filepath.Base(path) != "denied.md"
+		}).
+		WithTailnetOnly(true).
+		WithLogins(&fakeLogins{allow: map[string]bool{"me@example.com": true}})
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	head := map[string]string{
+		"Tailscale-User-Login": "me@example.com",
+		"X-Telegram-Init-Data": sign(t, fakeToken, fields(42, time.Now())),
+	}
+	c := caller{t, server.URL}
+	for _, tc := range []struct {
+		page, name string
+		code       int
+	}{
+		{"answer", "notes.md", 200},
+		{"answer", "clip.mp4", 200},
+		{"answer", "neighbour.md", 404},
+		{"answer", "id_rsa.md", 404},
+		{"answer", "denied.md", 404},
+		{"offer", "notes.md", 200},
+		{"offer", "clip.mp4", 404},
+		{"files", "notes.md", 404},
+	} {
+		code, body := c.doText("GET", "/api/files?id="+tc.page+"&path="+url.QueryEscape(at(tc.name)), head)
+		if code != tc.code || code == 200 && !strings.Contains(body, at(tc.name)) {
+			t.Errorf("%s page, %s: %d %s, want %d and the whole path", tc.page, tc.name, code, body, tc.code)
+		}
+	}
+	owner := map[string]string{"Tailscale-User-Login": "me@example.com"}
+	for name, want := range map[string]int{"clip.mp4": 200, "neighbour.md": 404} {
+		if code, _ := c.doText("GET", "/external/file?id=answer&path="+url.QueryEscape(at(name)), owner); code != want {
+			t.Errorf("stream %s: %d, want %d", name, code, want)
+		}
+	}
+}
+
+type answersNaming struct {
+	fakeAnnotations
+	text string
+}
+
+func (f *answersNaming) Answers(_ context.Context, _, _, before int64, _ int) ([]AnswerItem, bool, error) {
+	if before == 0 {
+		return []AnswerItem{{ID: 9, Markdown: "newer, without a file"}}, true, nil
+	}
+	return []AnswerItem{{ID: 5, Markdown: f.text}}, false, nil
+}
+
+// Annotate opens the files that its answers name, like a whole answer.
+func TestAnnotateOpensTheFilesItsAnswersName(t *testing.T) {
+	root, _ := newRepo(t)
+	outside := t.TempDir()
+	write(t, filepath.Join(root, ".gitignore"), "results/\n")
+	for _, name := range []string{"named.md", "other.md"} {
+		write(t, filepath.Join(root, "results", name), "x")
+		write(t, filepath.Join(outside, name), "x")
+	}
+	fa := &answersNaming{text: "See results/named.md and " + filepath.Join(outside, "named.md")}
+	s := New(fakeToken, func() int64 { return 42 }, func(string) (Page, bool) {
+		return Page{Kind: KindAnnotate, Thread: 7, Conv: 5, Dir: root}, true
+	}, nil).WithFiles(func() bool { return true }, nil).WithAnnotate(fa).
+		WithPlaces(func(path, _ string) (string, bool) { return path, true })
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	head := map[string]string{"X-Telegram-Init-Data": sign(t, fakeToken, fields(42, time.Now()))}
+	for path, want := range map[string]int{
+		"results/named.md": 200, "results/other.md": 404,
+		filepath.Join(outside, "named.md"): 200, filepath.Join(outside, "other.md"): 404,
+	} {
+		if code, _ := (caller{t, server.URL}).doText("GET", "/api/files?id=a&path="+url.QueryEscape(path), head); code != want {
+			t.Errorf("%s: %d, want %d", path, code, want)
 		}
 	}
 }

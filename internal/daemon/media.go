@@ -21,10 +21,12 @@ const (
 	voiceFailText     = "❌ Could not turn the voice note into text."
 	voiceTooLargeText = "❌ This audio is too long to transcribe. Send a shorter clip."
 	fileFailText      = "❌ Could not download the file."
+	fileBusyText      = "❌ The Mac is busy with other files."
 	mediaTimeout      = 2 * time.Minute
 	defaultMaxMB      = 20
-	maxMediaWorkers   = 4 // downloads and local Hex transcriptions share this budget
 )
+
+var errMediaBusy = errors.New("too many files wait for a download")
 
 // media handles a topic message without text (flow 9). Photos and documents
 // are downloaded, and their path is typed like text. Voice notes are turned
@@ -54,12 +56,7 @@ func (d *daemon) media(u telegram.Update, m *telegram.Message, th store.Thread) 
 			return
 		}
 		dir := filepath.Join(d.cfg.UploadDir(), fmt.Sprint(th.ID))
-		if !d.tryMediaSlot() {
-			d.fileDownloadFailed(th, update, f, errors.New("media workers are busy"))
-			return
-		}
-		d.spawn(func() {
-			defer d.releaseMediaSlot()
+		started := d.startMedia("file", th.ID, func() {
 			path, err := d.download(fileID, dir, fmt.Sprintf("%d-%s", msg, name))
 			if err != nil {
 				if d.ctx.Err() == nil {
@@ -70,6 +67,9 @@ func (d *daemon) media(u telegram.Update, m *telegram.Message, th store.Thread) 
 			}
 			d.emit(evQueueText{threadID: th.ID, orig: update, tgMsg: msg, text: filePrompt(path, f), kind: "file", action: inbound.ActText})
 		})
+		if !started {
+			d.fileDownloadFailed(th, update, f, errMediaBusy)
+		}
 	case m.Voice != nil || m.Audio != nil:
 		fileID, size := voiceFile(m.Voice, m.Audio)
 		if !d.cfg.Voice.EnableSTT {
@@ -113,12 +113,7 @@ func (d *daemon) media(u telegram.Update, m *telegram.Message, th store.Thread) 
 		dir := filepath.Join(d.cfg.UploadDir(), fmt.Sprint(th.ID))
 		update, msg := u.UpdateID, m.MessageID
 		quoted := d.replyQuote(m, th)
-		if !d.tryMediaSlot() {
-			d.mediaWorkNotice(th, update, fmt.Sprintf("reply:voice:%d", update), "❌ The Mac is busy processing uploads. Send the voice note again shortly.")
-			return
-		}
-		d.spawn(func() {
-			defer d.releaseMediaSlot()
+		started := d.startMedia("voice", th.ID, func() {
 			text, err := d.transcribe(fileID, dir, fmt.Sprintf("%d-voice", msg), cli)
 			if err != nil || strings.TrimSpace(text) == "" {
 				if d.ctx.Err() == nil {
@@ -154,26 +149,15 @@ func (d *daemon) media(u telegram.Update, m *telegram.Message, th store.Thread) 
 			text = inbound.WithReply(text, agentQuote(text, quoted))
 			d.emit(evQueueText{threadID: th.ID, orig: update, tgMsg: msg, text: text, kind: "voice", action: inbound.ActText})
 		})
+		if !started {
+			d.mediaWorkNotice(th, update, fmt.Sprintf("reply:voice:%d", update), "❌ The Mac is busy processing uploads. Send the voice note again shortly.")
+		}
 	default:
 		if d.recorded(u, m, "other", "", th.ID, store.InboundDone) {
 			d.replyTopic(th, fmt.Sprintf("other:%d", u.UpdateID), onlyTextText)
 		}
 	}
 }
-
-// tryMediaSlot refuses excess work instead of starting goroutines that wait
-// indefinitely. Files keep their durable retry metadata; voice notes ask the
-// owner to try again. A slot is held until the real worker finishes.
-func (d *daemon) tryMediaSlot() bool {
-	select {
-	case d.mediaSlots <- struct{}{}:
-		return true
-	default:
-		return false
-	}
-}
-
-func (d *daemon) releaseMediaSlot() { <-d.mediaSlots }
 
 // maxUpload is the download limit in bytes.
 func (d *daemon) maxUpload() int64 {
@@ -272,6 +256,11 @@ func (d *daemon) transcribe(fileID, dir, name, cli string) (string, error) {
 	defer os.Remove(src)
 	ctx, cancel := context.WithTimeout(d.ctx, mediaTimeout)
 	defer cancel()
+	return d.speechToText(ctx, cli, src)
+}
+
+// speechToText turns an audio file into text with FFmpeg and Hex.
+func (d *daemon) speechToText(ctx context.Context, cli, src string) (string, error) {
 	if !executable(cli) {
 		return "", errHexUnavailable
 	}

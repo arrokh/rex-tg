@@ -8,14 +8,17 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -170,6 +173,151 @@ func cleanFilePath(rel string) string {
 	return strings.Trim(path.Clean("/"+filepath.ToSlash(rel)), "/")
 }
 
+// namingAnswer returns an Annotate page as the page of the answer that names the
+// file rel, so that the file opens as it does from a whole answer. It reads the
+// answers only for a file that needs a name: one that Git ignores, or one
+// outside the page's folder.
+func (s *Server) namingAnswer(ctx context.Context, p Page, rel string) Page {
+	if p.Kind != KindAnnotate || s.annot == nil {
+		return p
+	}
+	rel = pageFilePath(p.Dir, rel)
+	full, whole := wholePath(rel)
+	if !whole {
+		base, err := filepath.EvalSymlinks(p.Dir)
+		if clean := cleanFilePath(rel); err != nil || clean == "" || !inRepo(ctx, base) || !ignored(ctx, base, []string{clean})[clean] {
+			return p
+		}
+	}
+	for before, page := int64(0), 0; page < namingPages; page++ {
+		items, more, err := s.annot.Answers(ctx, p.Thread, p.Conv, before, namingAnswers)
+		if err != nil {
+			return p
+		}
+		for _, it := range items {
+			before = it.ID
+			if whole && namesWhole(it.Markdown, full) || !whole && namesFile(it.Markdown, p.Dir, rel) {
+				p.Kind, p.Text = KindAnswer, it.Markdown
+				return p
+			}
+		}
+		if !more || len(items) == 0 {
+			break
+		}
+	}
+	return p
+}
+
+// The newest answers that namingAnswer looks at.
+const (
+	namingAnswers = 50
+	namingPages   = 4
+)
+
+// linkedFile finds the file that a link on page p opens. Its path is relative
+// to the page's folder, or whole. A file outside that folder opens only when
+// the page's answer names it and the daemon allows its place (WithPlaces); in
+// is then a page of that one file, and shown is its whole path. The place is
+// checked at each read, because a link in the path can change.
+func (s *Server) linkedFile(p Page, rel string) (in Page, path, shown string) {
+	rel = pageFilePath(p.Dir, rel)
+	full, ok := wholePath(rel)
+	if !ok || s.places == nil {
+		return p, rel, ""
+	}
+	named := p.Kind == KindFiles && rel == p.InitialFile || p.Kind == KindAnswer && namesWhole(p.Text, full)
+	if !named {
+		return p, rel, ""
+	}
+	real, ok := s.places(full, p.Dir)
+	if !ok || secretName(filepath.Base(real)) {
+		return p, rel, ""
+	}
+	in = p
+	in.Kind, in.Dir, in.InitialFile = KindFiles, filepath.Dir(real), filepath.Base(real)
+	return in, in.InitialFile, filepath.ToSlash(full)
+}
+
+// wholePath reads "/…" and "~/…" as a clean path of this Mac.
+func wholePath(rel string) (string, bool) {
+	full := filepath.FromSlash(rel)
+	if rest, ok := strings.CutPrefix(rel, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", false
+		}
+		full = filepath.Join(home, filepath.FromSlash(rest))
+	}
+	return filepath.Clean(full), filepath.IsAbs(full)
+}
+
+// pageFilePath turns a path from a link into one relative to the page's folder.
+// An answer often names a file by its whole path ("/Users/me/project/a.md" or
+// "~/project/a.md"). A whole path outside the folder stays as it is; when it
+// names no file there, a leading "/" means the root of the folder, as in
+// Markdown.
+func pageFilePath(root, rel string) string {
+	full, ok := wholePath(rel)
+	if root == "" || !ok {
+		return rel
+	}
+	roots := []string{root}
+	if real, err := filepath.EvalSymlinks(root); err == nil && real != root {
+		roots = append(roots, real)
+	}
+	for _, r := range roots {
+		if in, err := filepath.Rel(r, full); err == nil && filepath.IsLocal(in) {
+			return filepath.ToSlash(in)
+		}
+	}
+	return rel
+}
+
+// namesFile tells whether an answer's text names the file rel of the folder
+// root: as a relative path, a whole path, or a path from the home folder.
+func namesFile(text, root, rel string) bool {
+	rel = cleanFilePath(rel)
+	return rel != "" && (namesAny(text, rel, "./"+rel) || namesWhole(text, filepath.Join(root, filepath.FromSlash(rel))))
+}
+
+// namesWhole tells whether text names the file full by its whole path or by
+// its path from the home folder.
+func namesWhole(text, full string) bool {
+	names := []string{filepath.ToSlash(full)}
+	if home, err := os.UserHomeDir(); err == nil {
+		if in, err := filepath.Rel(home, full); err == nil && filepath.IsLocal(in) {
+			names = append(names, "~/"+filepath.ToSlash(in))
+		}
+	}
+	return namesAny(text, names...)
+}
+
+// namesAny tells whether one of the names is in text and stands alone there,
+// so "ab.md" does not name "b.md".
+func namesAny(text string, names ...string) bool {
+	part := func(r rune) bool {
+		return r == '/' || r == '-' || r == '_' || r == '~' || unicode.IsLetter(r) || unicode.IsDigit(r)
+	}
+	for _, name := range names {
+		for at := 0; ; {
+			i := strings.Index(text[at:], name)
+			if i < 0 {
+				break
+			}
+			start, end := at+i, at+i+len(name)
+			before, _ := utf8.DecodeLastRuneInString(text[:start])
+			after, n := utf8.DecodeRuneInString(text[end:])
+			next, _ := utf8.DecodeRuneInString(text[end+n:])
+			longer := part(after) || after == '.' && part(next) // "a.md.bak"
+			if !(start > 0 && (part(before) || before == '.')) && !(end < len(text) && longer) {
+				return true
+			}
+			at = start + 1
+		}
+	}
+	return false
+}
+
 // regularNoSymlinkFile tells whether rel names a regular file whose path
 // components contain no symlinks. This keeps the explicit ignored-file
 // exception from following a path that changed after the offer was created.
@@ -294,15 +442,37 @@ var videoTypes = map[string]string{
 	".3gp": "video/3gpp",
 }
 
-// openExternalVideo opens a visible regular video under root. Unlike the
-// ordinary browser preview, this rejects symlink components so a later stream
-// request cannot use a link to redirect the file after validation.
-func openExternalVideo(ctx context.Context, root, rel, offeredFile string) (*os.File, os.FileInfo, error) {
-	return openExternalMedia(ctx, root, rel, offeredFile)
+// audioTypes are streamed like videoTypes.
+var audioTypes = map[string]string{
+	".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".wav": "audio/wav",
+	".flac": "audio/flac", ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg",
+	".aif": "audio/aiff", ".aiff": "audio/aiff",
+}
+
+// mediaType is the content type of a video or audio extension (".mp4").
+func mediaType(ext string) (string, bool) {
+	ext = strings.ToLower(ext)
+	if t, ok := videoTypes[ext]; ok {
+		return t, true
+	}
+	t, ok := audioTypes[ext]
+	return t, ok
+}
+
+// IsMedia tells whether the Mini App can play a file with this name.
+func IsMedia(name string) bool {
+	_, ok := mediaType(filepath.Ext(name))
+	return ok
+}
+
+// MediaExts lists the extensions of the video and audio files that the Mini
+// App can play, with the dot.
+func MediaExts() []string {
+	return append(slices.Collect(maps.Keys(videoTypes)), slices.Collect(maps.Keys(audioTypes))...)
 }
 
 // openExternalPDF opens only a PDF, using the same root, hidden-file, ignored-
-// file, and no-symlink checks as external video streams.
+// file, and no-symlink checks as external media streams.
 func openExternalPDF(ctx context.Context, root, rel, offeredFile string) (*os.File, os.FileInfo, error) {
 	rel = cleanFilePath(rel)
 	if rel == "" || !strings.EqualFold(path.Ext(rel), ".pdf") {
@@ -311,6 +481,9 @@ func openExternalPDF(ctx context.Context, root, rel, offeredFile string) (*os.Fi
 	return openExternalMedia(ctx, root, rel, offeredFile)
 }
 
+// openExternalMedia opens a visible regular file under root. Unlike the
+// ordinary browser preview, this rejects symlink components so a later stream
+// request cannot use a link to redirect the file after validation.
 func openExternalMedia(ctx context.Context, root, rel, offeredFile string) (*os.File, os.FileInfo, error) {
 	rel = cleanFilePath(rel)
 	if rel == "" {
@@ -405,6 +578,14 @@ func showFile(real, rel string, redact func(string) string, cache *viewCache) (V
 	ext := strings.ToLower(path.Ext(rel))
 	if ext == ".pdf" {
 		v.Note = fmt.Sprintf("PDF file, %s.", Size(size))
+		return v, nil
+	}
+	if t, ok := mediaType(ext); ok {
+		kind := "Video"
+		if strings.HasPrefix(t, "audio/") {
+			kind = "Audio"
+		}
+		v.Note = fmt.Sprintf("%s file, %s.", kind, Size(size))
 		return v, nil
 	}
 	if mime, ok := imageTypes[ext]; ok {

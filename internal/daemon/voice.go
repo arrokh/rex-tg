@@ -348,12 +348,9 @@ func hexStatusCode(out []byte) string {
 	return reply.Code
 }
 
-// waitForHexModel waits for a running Hex to finish preparing its model. If
-// Hex stops before confirming readiness, setup remains incomplete. When Hex
-// was stopped, model install runs synchronously and this check is not needed.
-func (d *daemon) waitForHexModel(ctx context.Context, cli string) error {
-	type status struct {
-		Code  string `json:"code"`
+// hexModelReady reads the answer of "hex status --json".
+func hexModelReady(out []byte) (bool, error) {
+	var reply struct {
 		Model struct {
 			Installed bool            `json:"installed"`
 			Preparing json.RawMessage `json:"preparing"`
@@ -362,6 +359,17 @@ func (d *daemon) waitForHexModel(ctx context.Context, cli string) error {
 			TranscriptionModel bool `json:"transcription_model"`
 		} `json:"permissions"`
 	}
+	if err := json.Unmarshal(out, &reply); err != nil {
+		return false, fmt.Errorf("decode hex status: %w", err)
+	}
+	preparing := len(reply.Model.Preparing) != 0 && string(reply.Model.Preparing) != "null"
+	return reply.Model.Installed && reply.Permissions.TranscriptionModel && !preparing, nil
+}
+
+// waitForHexModel waits for a running Hex to finish preparing its model. If
+// Hex stops before confirming readiness, setup remains incomplete. When Hex
+// was stopped, model install runs synchronously and this check is not needed.
+func (d *daemon) waitForHexModel(ctx context.Context, cli string) error {
 	ticker := time.NewTicker(d.timing.VoiceModelPoll)
 	defer ticker.Stop()
 	for {
@@ -372,13 +380,8 @@ func (d *daemon) waitForHexModel(ctx context.Context, cli string) error {
 			}
 			return fmt.Errorf("hex status: %w: %s", err, strings.TrimSpace(string(out)))
 		}
-		var reply status
-		if err := json.Unmarshal(out, &reply); err != nil {
-			return fmt.Errorf("decode hex status: %w", err)
-		}
-		preparing := len(reply.Model.Preparing) != 0 && string(reply.Model.Preparing) != "null"
-		if reply.Model.Installed && reply.Permissions.TranscriptionModel && !preparing {
-			return nil
+		if ready, err := hexModelReady(out); err != nil || ready {
+			return err
 		}
 		select {
 		case <-ctx.Done():

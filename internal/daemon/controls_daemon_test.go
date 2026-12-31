@@ -170,20 +170,102 @@ func TestEveryControlIsABotCommand(t *testing.T) {
 	}
 }
 
-// A control command that waits for a busy agent survives a restart of the
+// The model and the effort change at once, also while the agent works: ahead of
+// a message that waits. The running turn goes on with the old effort and names
+// it in its lines; that must not hide the new one.
+func TestSettingChangesWhileTheAgentWorks(t *testing.T) {
+	e, p, thread := piTopicCfg(t, "pi-setting-now", func(e *env) {
+		e.cfg.InputSettings.WhileBusy = "wait"
+		e.cfg.InputSettings.BusyAfterTyping.Duration = 50 * time.Millisecond
+	})
+	answer := func(effort string) {
+		p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","provider":"x","model":"m","thinkingLevel":%q,"content":[{"type":"toolCall","id":%q,"name":"bash","arguments":{"command":"ls"}}],"stopReason":"toolUse"}}`,
+			p.nextID(), p.now(), effort, p.nextID()))
+	}
+	p.User("busy work")
+	answer("low")
+	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏳ Working…") })
+	e.waitFor("the first effort", func() bool { return strings.Contains(e.controlsSeen(), `"effort":"low"`) })
+	e.say(thread, "a message that waits")
+	e.waitText(thread, "Waiting until the agent is idle")
+
+	e.say(thread, "/effort high")
+	e.waitFor("the command typed", func() bool { return len(e.pastes()) == 1 })
+	if got := e.pastes()[0]; got != "/thinking high" {
+		t.Fatalf("pasted %q", got)
+	}
+	p.write(fmt.Sprintf(`{"type":"thinking_level_change","id":"t1","timestamp":%q,"thinkingLevel":"high"}`, p.now()))
+	e.waitText(thread, "✅ Thinking level: <b>high</b>, for this session. The answer that is being written keeps the old value")
+	answer("low") // the same turn goes on
+	answer("low")
+	e.never("the old effort again", 300*time.Millisecond, func() bool { return !strings.Contains(e.controlsSeen(), `"effort":"high"`) })
+
+	// Back to the old effort in the same turn, and to the new one again.
+	for i, effort := range []string{"low", "high"} {
+		e.say(thread, "/effort "+effort)
+		e.waitFor("the command typed", func() bool { return len(e.pastes()) == 2+i })
+		p.write(fmt.Sprintf(`{"type":"thinking_level_change","id":"t%d","timestamp":%q,"thinkingLevel":%q}`, 2+i, p.now(), effort))
+		e.waitFor("the "+effort+" effort", func() bool { return strings.Contains(e.controlsSeen(), `"effort":"`+effort+`"`) })
+	}
+
+	// The next turn counts again, whatever it says.
+	p.Final("done")
+	e.waitFor("the waiting message", func() bool { return len(e.pastes()) == 4 })
+	p.User("a message that waits")
+	answer("low")
+	e.waitFor("the effort of the new turn", func() bool { return strings.Contains(e.controlsSeen(), `"effort":"low"`) })
+}
+
+// The effort changes on the Mac while the agent works. The running call still
+// names the old one, which was shown again: "low" became "minimal", and then
+// "medium" became "low".
+func TestSettingChangedOnTheMacDuringATurn(t *testing.T) {
+	e, p, _ := controlsTopic(t, "pi-setting-mac")
+	answer := func(effort string) {
+		p.write(fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","provider":"x","model":"m","thinkingLevel":%q,"content":[{"type":"toolCall","id":%q,"name":"bash","arguments":{"command":"ls"}}],"stopReason":"toolUse"}}`,
+			p.nextID(), p.now(), effort, p.nextID()))
+	}
+	shows := func(effort string) func() bool {
+		return func() bool { return strings.Contains(e.controlsSeen(), `"effort":"`+effort+`"`) }
+	}
+	p.User("busy work")
+	answer("minimal")
+	e.waitFor("the first effort", shows("minimal"))
+	running := "minimal"
+	for _, next := range []string{"low", "medium", "minimal", "high"} {
+		p.write(fmt.Sprintf(`{"type":"thinking_level_change","id":%q,"timestamp":%q,"thinkingLevel":%q}`, p.nextID(), p.now(), next))
+		e.waitFor("the change to "+next, shows(next))
+		answer(running)
+		e.never("the old effort instead of "+next, 200*time.Millisecond, func() bool { return !shows(next)() })
+		answer(next)
+		e.never("another effort than "+next, 100*time.Millisecond, func() bool { return !shows(next)() })
+		running = next
+	}
+	p.Final("done")
+	p.User("more work")
+	answer("low") // a new turn counts, whatever it says
+	e.waitFor("the effort of the new turn", shows("low"))
+}
+
+// A control command that waits for an open prompt survives a restart of the
 // daemon: once typed, its value counts, and its record goes.
 func TestQueuedControlSurvivesARestart(t *testing.T) {
 	e, p, thread := controlsTopic(t, "pi-ctl-restart")
 	p.User("busy work")
 	p.ToolCall("c1", "sleep 5")
 	e.waitFor("the progress message", func() bool { return e.hasText(thread, "⏳ Working…") })
+	e.setScreen(permScreen)
+	e.setStatus("blocked", "permission")
+	e.waitText(thread, "Permission needed")
 	cmd := e.say(thread, "/effort high")
-	e.waitText(thread, "Waiting until the agent is idle")
+	e.waitText(thread, "Waiting until the prompt is answered")
 	e.waitFor("the pending command kept", func() bool {
 		keys, _ := e.peek().KeysWithPrefix(context.Background(), "ctl_pending:")
 		return len(keys) == 1
 	})
 	e.stop()
+	e.setScreen("")
+	e.setStatus("working", "")
 	e.start()
 	p.ToolResult("c1")
 	p.Final("done with the work")

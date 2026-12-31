@@ -57,6 +57,15 @@ type Controller interface {
 	Seen(line []byte) map[string]string
 }
 
+// ChangeSeer is implemented by adapters whose transcript has lines for a change
+// of a setting itself, besides the lines that name the value an answer used. A
+// change during a turn does not count for the call that is running, so the next
+// answer line can still name the old value.
+type ChangeSeer interface {
+	// SeenChange tells whether the values of Seen for this line are a change.
+	SeenChange(line []byte) bool
+}
+
 // ChoiceSource is implemented by adapters that can list more choices from the
 // agent's own files (for example Codex's model cache). home is the user's
 // home folder. An empty answer means "use the adapter's own Choices".

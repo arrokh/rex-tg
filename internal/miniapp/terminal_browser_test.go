@@ -173,6 +173,106 @@ func TestTerminalTouchScroll(t *testing.T) {
 	wait("!window.rexTerminal") // a browser goes back to the page before
 }
 
+// The phone's keyboard stays when a key of the row is tapped, and does not make
+// the pane lower. A note of Claude Code gets the rows that it needs, and its
+// choices are buttons.
+func TestTerminalKeyboardAndNote(t *testing.T) {
+	ft := &fakeTerminal{events: make(chan TerminalEvent, 8)}
+	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) {
+		return Page{Kind: KindScreen, Title: "api", Thread: 7}, id == "sc"
+	}, nil).WithLaunch(&fakeLauncher{}, func(k string) bool { return k == testKey }).
+		WithTailnetOnly(true).WithLogins(&fakeLogins{allow: map[string]bool{"me@example.com": true}}).WithTerminal(ft, "mac.example.ts.net:8443")
+	handler := s.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Tailscale-User-Login", "me@example.com")
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	b := newPhone(t)
+	size := func() (cols, rows int) {
+		ft.mu.Lock()
+		defer ft.mu.Unlock()
+		return ft.cols, ft.rows
+	}
+	did := func() string { ft.mu.Lock(); defer ft.mu.Unlock(); return strings.Join(ft.did, "|") }
+	rule := strings.Repeat("─", 40)
+	// screen draws lines at the end of the pane, as Rex does after a new size.
+	screen := func(note ...string) {
+		cols, rows := size()
+		lines := append(note, "", rule, "❯ ", rule, "  ? for shortcuts")
+		ft.events <- TerminalEvent{Cols: cols, Rows: rows}
+		ft.events <- TerminalEvent{Data: []byte(fmt.Sprintf("\x1b[2J\x1b[%d;1H", rows-len(lines)+1) + strings.Join(lines, "\r\n") + "\x1b[2A\x1b[3G")}
+	}
+	b.ab("", "open", server.URL+"/app?p=sc&k="+testKey)
+	b.wait("!!window.rexTerminal")
+	ft.events <- TerminalEvent{Seed: []byte("ready\r\n")}
+	b.wait(`document.body.textContent.includes("Live")`)
+	_, high := size()
+	screen("\xe2\x8f\xba Fixed it")
+	b.wait(`document.querySelector(".xterm-rows").textContent.includes("● Fixed it")`)
+
+	const input = `document.querySelector(".terminal-box textarea")`
+	const box = `document.querySelector(".terminal-box")`
+	b.eval(`window.__tap = (b, dx) => { const r = b.getBoundingClientRect(), x = r.left + 9, y = r.top + 9;
+		const send = (type, x) => { const t = new Touch({ identifier: 1, target: b, clientX: x, clientY: y }); const e = new TouchEvent(type, { touches: type === "touchend" ? [] : [t], changedTouches: [t], bubbles: true, cancelable: true }); b.dispatchEvent(e); return e.defaultPrevented; };
+		send("touchstart", x); if (dx) { send("touchmove", x + dx); } return send("touchend", x + (dx || 0)); };
+		window.__key = l => document.querySelector('.terminal-keys button[aria-label="' + l + '"]'); true`)
+	b.eval(input + `.focus(); true`)
+	b.ab("", "set", "viewport", "390", "500") // the keyboard is there
+	b.wait(`document.querySelector(".terminal-bar").classList.contains("above-keyboard")`)
+	b.check("a tap on a key makes no click, so the keyboard stays", `__tap(__key("Escape")) && document.activeElement === `+input)
+	b.check("a finger that scrolls the keys types nothing", `!__tap(__key("Tab"), 40)`)
+	b.eval(`new Promise(r => setTimeout(() => r(true), 300))`)
+	if got := did(); !strings.HasSuffix(got, "type \x1b") {
+		t.Fatalf("keys: %q", got)
+	}
+	if _, rows := size(); rows != high {
+		t.Fatalf("the keyboard made the pane %d rows, want %d", rows, high)
+	}
+	b.check("the page shows the input above the keyboard", `(() => { const e = `+box+`; return e.scrollTop > 0 && e.scrollTop >= e.scrollHeight - e.clientHeight - 1 })()`)
+	helper, err := os.ReadFile("testdata/terminal-touch.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.eval(string(helper) + "\ntrue")
+	b.eval(`window.__was = ` + box + `.scrollTop; __touch(4, true).then(() => true)`)
+	b.check("a finger moves the page over the hidden rows", box+`.scrollTop < window.__was - 20`)
+	b.eval(`window.__below = ` + box + `.scrollHeight - ` + box + `.scrollTop; true`)
+
+	// A note that does not fit gets more rows, and then its choices are buttons.
+	const buttons = `[...document.querySelectorAll(".terminal-choices:not([hidden]) button")].map(b => b.textContent).join("|")`
+	screen("  Heads up · Old records go away.", "", "  - Refunds need them.", "↓ 13 more")
+	deadline := time.Now().Add(5 * time.Second)
+	for _, rows := size(); rows < high+13; _, rows = size() {
+		if time.Now().After(deadline) {
+			t.Fatalf("a cut note got %d rows, had %d", rows, high)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	b.check("no buttons for a cut note", buttons+` === ""`)
+	b.check("the place that the finger chose stays, counted from the end", `(() => { const e = `+box+`; return Math.abs(window.__below - (e.scrollHeight - e.scrollTop)) < 2 })()`)
+	b.eval(`__touch(-30, true).then(() => true)`) // back to the end
+	screen("  Heads up · Old records go away.", "", "  - Refunds need them.", "", "  1: Understood   2: Chat in main session", "  0: Dismiss")
+	b.wait(buttons + ` === "Understood|Chat in main session|Dismiss"`)
+	if shot := os.Getenv("TERMINAL_SHOT"); shot != "" {
+		b.ab("", "screenshot", shot)
+	}
+	b.check("the keyboard stays for a choice, too", `__tap(document.querySelectorAll(".terminal-choices button")[2]) && document.activeElement === `+input)
+	b.wait(`!document.querySelector(".terminal-choices button").disabled`)
+	if got := did(); !strings.Contains(got, "note 0 Dismiss") {
+		t.Fatalf("the choice did not arrive: %q", got)
+	}
+	screen("done")
+	b.wait(buttons + ` === ""`)
+	deadline = time.Now().Add(6 * time.Second)
+	for _, rows := size(); rows != high; _, rows = size() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the pane keeps %d rows after the note, want %d", rows, high)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // phone is Chromium with the size and the touch of a phone.
 type phone struct {
 	t       *testing.T
@@ -209,7 +309,13 @@ func (b *phone) ab(input string, args ...string) string {
 }
 
 func (b *phone) eval(js string) string { b.t.Helper(); return b.ab(js, "eval", "--stdin") }
-func (b *phone) wait(js string)        { b.t.Helper(); b.ab("", "wait", "--fn", js) }
+func (b *phone) wait(js string) {
+	b.t.Helper()
+	if out, err := b.run("", "wait", "--fn", js); err != nil {
+		state, _ := b.run(`JSON.stringify({text: document.body.innerText.slice(-900)})`, "eval", "--stdin")
+		b.t.Fatalf("waiting for %s: %v\n%s\n%s", js, err, out, state)
+	}
+}
 func (b *phone) check(what, js string) {
 	b.t.Helper()
 	if got := b.eval(js); got != "true" {
@@ -219,6 +325,95 @@ func (b *phone) check(what, js string) {
 
 // Press and hold on Review sends the notes at once and never opens the sheet; a
 // short press opens the sheet and sends nothing.
+// One tap records, the next one stops, and the text goes to the cursor in the
+// note. Nothing is saved or sent by itself, and the microphone goes off.
+func TestAnnotateDictation(t *testing.T) {
+	fd := &fakeDictation{ready: true, text: "tombolnya terlalu kecil"}
+	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) {
+		return Page{Kind: KindAnnotate, Title: "api", Thread: 7, Conv: 5}, id == "an1"
+	}, nil).WithControl(&fakeControl{}, t.TempDir()).
+		WithLaunch(&fakeLauncher{}, func(k string) bool { return k == testKey }).
+		WithAnnotate(&fakeAnnotations{}).WithTailnetOnly(true).
+		WithLogins(&fakeLogins{allow: map[string]bool{"me@example.com": true}}).
+		WithDictation(fd)
+	handler := s.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Tailscale-User-Login", "me@example.com")
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	b := newPhone(t)
+	const sheet = `document.querySelector(".drawer-sheet[data-open]")`
+	const mic = sheet + `.querySelector(".nrec")`
+	const note = sheet + `.querySelector("#note-text")`
+	b.ab("", "open", server.URL+"/app?p=an1&k="+testKey)
+	b.wait(`!!document.querySelector(".ans [data-bk]")`)
+	// A tone stands in for the voice. __live counts the open microphones.
+	b.eval(`window.__live = 0;
+		Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => {
+			const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination();
+			o.connect(d); o.start(); await c.resume(); window.__live++;
+			const t = d.stream.getTracks()[0], stop = t.stop.bind(t); t.stop = () => { window.__live--; stop(); };
+			return d.stream; } } });
+		window.MediaRecorder = class extends EventTarget {
+			static isTypeSupported(t) { return t.startsWith("audio/webm"); }
+			constructor() { super(); this.state = "inactive"; this.mimeType = "audio/webm"; }
+			start() { this.state = "recording"; }
+			stop() { this.state = "inactive"; const e = new Event("dataavailable"); e.data = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1])]); this.dispatchEvent(e); this.dispatchEvent(new Event("stop")); }
+		}; true`)
+	b.eval(`document.querySelector(".ans [data-bk]").click(); true`)
+	b.wait("!!" + sheet + " && !!" + mic)
+	b.eval("new Promise(r => setTimeout(() => r(true), 900))") // the sheet has come up
+	b.eval(note + `.focus(); ` + note + `.value = "Lihat: ini"; ` + note + `.dispatchEvent(new Event("input", { bubbles: true })); ` + note + `.setSelectionRange(6, 6); true`)
+	place := func() []string {
+		return strings.Split(strings.Trim(b.eval(`(() => { const r = `+mic+`.getBoundingClientRect(); return Math.round(r.x + r.width / 2) + " " + Math.round(r.y + r.height / 2) })()`), `"`), " ")
+	}
+	// press is a real press that lasts longer than a step of the clock.
+	press := func() {
+		at := place()
+		b.ab("", "mouse", "move", at[0], at[1])
+		b.ab("", "mouse", "down")
+		b.eval("new Promise(r => setTimeout(() => r(true), 700))")
+		b.ab("", "mouse", "up")
+	}
+	press()
+	b.wait(mic + `.classList.contains("on") && ` + sheet + `.textContent.includes("Listening")`)
+	b.wait(`document.querySelector(".nrecrow.heard") && Number(` + mic + `.style.getPropertyValue("--level")) > 0.3`)
+	if shot := os.Getenv("DICTATION_SHOT"); shot != "" {
+		b.eval("new Promise(r => setTimeout(() => r(true), 1500))")
+		b.ab("", "screenshot", shot)
+	}
+	b.check("the field keeps the focus, and so the keyboard", `document.activeElement === `+note)
+	b.ab("", "mouse", "move", "190", "60") // outside of the sheet
+	b.ab("", "mouse", "down")
+	b.ab("", "mouse", "up")
+	b.eval("new Promise(r => setTimeout(() => r(true), 500))")
+	b.check("a press outside does not drop a recording", "!!"+sheet+` && `+mic+`.classList.contains("on")`)
+	press()
+	b.wait(note + `.value === "Lihat: tombolnya terlalu kecil ini"`)
+	b.eval("new Promise(r => setTimeout(() => r(true), 500))")
+	b.check("the sheet stays open, the microphone is off, and the focus is kept", "!!"+sheet+" && window.__live === 0 && !"+mic+`.classList.contains("on") && document.activeElement === `+note)
+
+	// A finger: the end of the touch is the tap, and no click follows.
+	b.eval(`window.__tap = b => { const r = b.getBoundingClientRect(), x = r.left + 9, y = r.top + 9;
+		const send = type => { const t = new Touch({ identifier: 1, target: b, clientX: x, clientY: y }); const e = new TouchEvent(type, { touches: type === "touchend" ? [] : [t], changedTouches: [t], bubbles: true, cancelable: true }); b.dispatchEvent(e); return e.defaultPrevented; };
+		send("touchstart"); return send("touchend"); }; true`)
+	b.check("a touch makes no click", `__tap(`+mic+`) && document.activeElement === `+note)
+	b.wait(mic + `.classList.contains("on")`)
+	b.eval(sheet + `.querySelector(".nsave").click(); true`) // Save stops it, and does not save
+	b.wait(note + `.value === "Lihat: tombolnya terlalu kecil tombolnya terlalu kecil ini"`)
+	b.check("Save does not close the sheet while it records", "!!"+sheet)
+
+	b.eval(mic + `.click(); true`)
+	b.wait(mic + `.classList.contains("on")`)
+	b.eval(sheet + `.querySelector(".ncancel").click(); true`)
+	b.wait("!" + sheet)
+	b.check("a closed sheet drops the recording", "window.__live === 0")
+	if len(fd.got) != 2 {
+		t.Errorf("%d recordings were sent, want 2", len(fd.got))
+	}
+}
+
 func TestAnnotateHoldToSend(t *testing.T) {
 	fc := &fakeControl{}
 	var conv atomic.Int64
@@ -270,7 +465,7 @@ func TestAnnotateHoldToSend(t *testing.T) {
 	b.eval(`window.__sheets = 0; new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => { if (n.localName === "ui-drawer") { window.__sheets++; } }))).observe(document.body, { childList: true }); true`)
 	conv.Store(6) // the server refuses this page now
 	b.eval("__press(900)")
-	b.wait(`[...document.querySelectorAll(".toast")].some(e => e.textContent.includes("open for another session"))`)
+	b.wait(`[...document.querySelectorAll(".toast")].some(e => e.textContent.includes("another session now"))`)
 	b.check("a refused hold keeps the note", `document.querySelector(".acount").textContent === "1 note"`)
 	conv.Store(5)
 	b.eval("__press(900)")
@@ -395,7 +590,7 @@ func TestAnnotateFiles(t *testing.T) {
 	b.eval(bar + `.querySelector(".btn.primary").click(); true`)
 	b.wait("!!" + sheet)
 	b.eval(`document.querySelector('.drawer-sheet[data-open] button[aria-label="Send to agent"]').click(); true`)
-	b.wait(`document.body.textContent.includes("open for another session")`)
+	b.wait(`document.body.textContent.includes("another session now")`)
 	b.check("the earlier send is still known", `JSON.parse(localStorage.getItem("rex-tg.annotate.p1")).pend.act === "0123456789abcdef0123456789abcdef"`)
 	if len(fc.did) != 1 {
 		t.Fatalf("a refused send ran: %+v", fc.did)

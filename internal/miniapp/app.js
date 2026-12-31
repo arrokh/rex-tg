@@ -226,7 +226,7 @@
   var externalMode = externalBookmarksMode || externalAnswerMode || externalAnnotateMode;
   if (externalBookmarksMode) { document.body.classList.add("external-bookmarks"); }
   if (externalAnswerMode) { document.body.classList.add("external-answer"); }
-  var canOpenExternalHTML = false, canOpenExternalVideo = false, canOpenExternalPDF = false, canOpenExternalBookmarks = false, canOpenExternalAnswer = false;
+  var canOpenExternalHTML = false, canOpenExternalVideo = false, canOpenExternalAudio = false, canOpenExternalPDF = false, canOpenExternalBookmarks = false, canOpenExternalAnswer = false;
   var goView = params.get("go") || "";
   var initData = externalMode || localBrowserMode ? "" : (tg ? tg.initData : "");
   // The keyboard's buttons open this page with a key (k): it authorizes reads
@@ -361,8 +361,9 @@
     var timer = null;
     if (body !== undefined) {
       opt.method = "POST";
-      opt.headers["Content-Type"] = "application/json";
-      opt.body = JSON.stringify(body);
+      var raw = window.Blob && body instanceof Blob;
+      opt.headers["Content-Type"] = raw ? body.type : "application/json";
+      opt.body = raw ? body : JSON.stringify(body);
     } else if (wait && window.AbortController) {
       var ac = new AbortController();
       opt.signal = ac.signal;
@@ -405,6 +406,39 @@
   }
 
   function controlElement(component) { return component && component._nativeControl || component; }
+
+  // tapKeepsKeyboard runs a button and leaves the phone's keyboard as it is. iOS
+  // moves the focus with the click that it makes of a touch: the keyboard
+  // closes, the page moves, and the click can land next to the button. So the
+  // end of a touch is the tap here, and no click follows. A finger that moves is
+  // no tap. A mouse, a keyboard, and a screen reader click. field returns the
+  // text field that keeps the focus.
+  function tapKeepsKeyboard(b, field, run) {
+    var from = null;
+    function go() {
+      var typing = document.activeElement === field();
+      run();
+      if (typing && document.activeElement !== field()) { field().focus({ preventScroll: true }); }
+    }
+    b.addEventListener("pointerdown", function (e) { e.preventDefault(); });
+    b.addEventListener("mousedown", function (e) { e.preventDefault(); });
+    b.addEventListener("touchstart", function (e) {
+      var t = e.touches[0];
+      from = e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null;
+    }, { passive: true });
+    b.addEventListener("touchmove", function (e) {
+      var t = e.touches[0];
+      if (from && Math.abs(t.clientX - from.x) + Math.abs(t.clientY - from.y) > 10) { from = null; }
+    }, { passive: true });
+    b.addEventListener("touchcancel", function () { from = null; });
+    b.addEventListener("touchend", function (e) {
+      if (!from || !e.cancelable) { return; }
+      from = null;
+      e.preventDefault();
+      if (!b.disabled) { go(); }
+    }, { passive: false });
+    b.addEventListener("click", go);
+  }
 
   function bridgeControl(wrapper, control, tag) {
     wrapper._nativeControl = control;
@@ -891,7 +925,11 @@
     bar.classList.toggle("phone", touchOnly);
     bar.appendChild(keys);
     bar.appendChild(close);
-    [box, notice, bar].forEach(function (n) { page.appendChild(n); });
+    var choices = el("div", "terminal-choices");
+    choices.hidden = true;
+    choices.setAttribute("role", "group");
+    choices.setAttribute("aria-label", "Answers to the note");
+    [box, notice, choices, bar].forEach(function (n) { page.appendChild(n); });
 
     var ws = null, open = false, paused = false, ctrl = false, lock = "", pending = 0, wait = 700, timer = null, sent = "", shown = "";
     var seeded = false, failed = 0, dead = false;
@@ -933,11 +971,38 @@
       say("");
     }
 
-    // The pane takes the size of this page.
+    // The pane takes the size of this page. It can be higher than what the page
+    // shows: the phone's keyboard does not make it lower, because a program then
+    // hides lines, and a cut note gets the rows that it needs (watchNote). The
+    // finger moves the page over the rest.
+    var fullHeight = 0, tall = 0, follow = true;
+    function cellHeight() { return term._core._renderService.dimensions.css.cell.height; }
+    function inside() {
+      var style = getComputedStyle(box);
+      return box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    }
     function size() {
       var cell = term._core._renderService.dimensions.css.cell, style = getComputedStyle(box);
-      var w = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), h = box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-      return { cols: Math.min(400, Math.max(20, Math.floor(w / cell.width))), rows: Math.min(200, Math.max(4, Math.floor(h / cell.height))) };
+      var w = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), h = inside();
+      if (touchOnly) {
+        if (!lowered()) { fullHeight = Math.max(fullHeight, h + choices.offsetHeight); }
+        h = Math.max(h, fullHeight);
+      }
+      return { cols: Math.min(400, Math.max(20, Math.floor(w / cell.width))), rows: Math.min(200, Math.max(4, Math.floor(h / cell.height), tall)) };
+    }
+    // fit gives the terminal all of its rows, and shows its end. When the cursor
+    // is above that, it shows the cursor. A place that the finger chose stays.
+    function fit() {
+      var need = Math.ceil(term.rows * cellHeight()), over = need > inside(), height = over ? need + "px" : "";
+      if (term.element.style.height !== height) {
+        var below = box.scrollHeight - box.scrollTop; // new rows come at the top: the text stands at the end
+        term.element.style.height = height;
+        box.scrollTop = box.scrollHeight - below;
+      }
+      if (!over) { follow = true; }
+      if (!follow) { return; }
+      var end = box.scrollHeight - box.clientHeight, cursor = (term.buffer.active.cursorY - 1) * cellHeight();
+      box.scrollTop = Math.max(0, Math.min(end, cursor));
     }
     function sendSize(force) {
       if (!open || document.hidden) { return; }
@@ -955,7 +1020,11 @@
         d = String.fromCharCode(d.toUpperCase().charCodeAt(0) & 31);
         setCtrl(false);
       }
-      if (!report) { stopCoast(); }
+      if (!report) {
+        stopCoast();
+        follow = true;
+        fit();
+      }
       if (lock) { return; }
       if (d === "\x1a") { say("Ctrl+Z is off here: it would stop the agent."); return; }
       if (!open || ws.readyState !== 1) {
@@ -1009,6 +1078,7 @@
       dead = true;
       clearTimeout(timer);
       clearTimeout(settle);
+      clearTimeout(noteTimer);
       stopScroll();
       window.removeEventListener("resize", layout);
       if (window.visualViewport) {
@@ -1033,16 +1103,22 @@
       wait = Math.min(5000, wait * 1.6);
     }
     function message(data) {
-      if (typeof data !== "string") { term.write(new Uint8Array(data)); return; }
+      if (typeof data !== "string") { term.write(plainSymbols(new Uint8Array(data))); return; }
       var m = JSON.parse(data);
       if (m.type === "size") {
         shown = m.cols + "x" + m.rows;
         term.resize(m.cols, m.rows);
+        fit();
+      } else if (m.type === "note") {
+        noteBusy = false;
+        if (m.reason) { say(m.reason); }
+        watchNote();
       } else if (m.type === "seed") {
         if (viewKind) { shownSoon(); }
         wait = 700;
         seeded = true;
         stopCoast();
+        symbolRest = null;
         term.reset();
         setStatus("● Live");
       } else if (m.type === "lock") {
@@ -1064,10 +1140,10 @@
       ctrl = on;
       ctrlKey.setAttribute("aria-pressed", String(on));
     }
+    function onTap(b, run) { tapKeepsKeyboard(b, function () { return input; }, run); }
     function key(text, label, run) {
       var b = optionButton(text, label);
-      b.addEventListener("pointerdown", function (e) { e.preventDefault(); }); // keep the keyboard open
-      b.addEventListener("click", run);
+      onTap(b, run);
       keys.appendChild(b);
       return b;
     }
@@ -1093,7 +1169,10 @@
       keyboardKey.setAttribute("aria-pressed", String(up));
       keyboardKey.classList.toggle("up", up);
     }
-    var keyboardKey = key("", "Keyboard", function () {
+    // Only this key shows and hides the keyboard. It needs the click, not onTap.
+    var keyboardKey = optionButton("", "Keyboard");
+    keyboardKey.addEventListener("pointerdown", function (e) { e.preventDefault(); });
+    keyboardKey.addEventListener("click", function () {
       var up = wasUp === null ? keyboardUp() : wasUp; // a screen reader sends no pointerdown
       wasUp = null;
       if (up) {
@@ -1107,6 +1186,7 @@
       showKeyboardState();
       setTimeout(showKeyboardState, 750);
     });
+    keys.appendChild(keyboardKey);
     // The state when the finger lands: later, the tap itself can have changed it.
     keyboardKey.addEventListener("pointerdown", function () { wasUp = keyboardUp(); });
     keyboardKey.addEventListener("pointercancel", function () { wasUp = null; }); // the finger scrolls the keys
@@ -1126,6 +1206,99 @@
     ctrlKey = key("Ctrl", "Control, for the next key", function () { setCtrl(!ctrl); });
     ctrlKey.setAttribute("aria-pressed", "false");
     key("^C", "Control C", press("\x03"));
+
+    // iOS draws some symbols of Claude Code as wide color pictures, over the text
+    // next to them. The page shows plain ones. Each has as many bytes as the
+    // plain one, and a symbol can be cut between two messages.
+    var symbolRest = null, symbols = { 0xb8: [0x80, 0x96], 0xb9: [0x96, 0xa0], 0xba: [0x97, 0x8f] }; // ⏸ ‖, ⏹ ■, ⏺ ●
+    function plainSymbols(b) {
+      if (symbolRest) {
+        var whole = new Uint8Array(symbolRest.length + b.length);
+        whole.set(symbolRest);
+        whole.set(b, symbolRest.length);
+        b = whole;
+        symbolRest = null;
+      }
+      for (var i = b.indexOf(0xe2); i >= 0; i = b.indexOf(0xe2, i + 1)) {
+        if (i + 1 >= b.length || (b[i + 1] === 0x8f && i + 2 >= b.length)) {
+          symbolRest = b.slice(i);
+          return b.subarray(0, i);
+        }
+        if (b[i + 1] === 0x8f && symbols[b[i + 2]]) { b.set(symbols[b[i + 2]], i + 1); }
+      }
+      return b;
+    }
+
+    // Claude Code can show a note above its input ("Heads up", "You should
+    // know"). A digit answers it. On a phone its choices are buttons here. When
+    // the note does not fit, "↓ 13 more" stands in their place; then the pane
+    // gets more rows until the note is gone.
+    var noteBusy = false, noteTimer = null, noteShown = "", noteGone = 0;
+    function readNote() {
+      var at = term.buffer.active, lines = [], i;
+      for (i = 0; i < term.rows; i++) {
+        var row = at.getLine(at.baseY + i);
+        lines.push(row ? row.translateToString(true) : "");
+      }
+      while (lines.length && !lines[lines.length - 1].trim()) { lines.pop(); }
+      var end = -1;
+      for (i = lines.length - 1; i > 0 && lines.length - i <= 14; i--) {
+        if (lines[i].charAt(0) === "❯" && /─{20}/.test(lines[i - 1])) { end = i - 1; break; }
+      }
+      if (end < 0) { return null; }
+      function blanks() { while (end > 0 && !lines[end - 1].trim()) { end--; } }
+      blanks();
+      if (end > 0 && /^ {20}/.test(lines[end - 1])) { end--; blanks(); } // a hint at the right
+      var note = { cut: 0, choices: [] }, last = lines[end - 1] || "", cut = /^\s*↓ (\d+) more\s*$/.exec(last), counting = !cut;
+      if (cut) { note.cut = Number(cut[1]); }
+      for (i = end - 1; i >= 0; i--) {
+        if (/^ {2}(?:Heads up|You should know) · \S/.test(lines[i])) { return note; }
+        if (lines[i].trim() && !/^ {2}/.test(lines[i]) && !(cut && i === end - 1)) { return null; }
+        counting = counting && /^ {2}\d: \S/.test(lines[i]);
+        if (counting) {
+          note.choices = lines[i].trim().split(/\s{2,}/).map(function (c) { return /^(\d): (\S.*)$/.exec(c); }).filter(Boolean)
+            .map(function (c) { return { key: c[1], label: c[2] }; }).concat(note.choices);
+        }
+      }
+      return null;
+    }
+    function watchNote() {
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(function () {
+        if (dead) { return; }
+        var note = touchOnly && open && seeded ? readNote() : null;
+        if (note) { noteGone = 0; } else if (tall && !noteGone) { noteGone = Date.now(); }
+        if (note && note.cut && shown === sent && tall < 130) {
+          tall = Math.min(130, term.rows + note.cut + 3);
+          sendSize(false);
+        } else if (tall && noteGone) {
+          // The note leaves the screen for a moment when it is drawn again.
+          if (Date.now() - noteGone < 1500) { watchNote(); } else { tall = noteGone = 0; sendSize(false); }
+        }
+        drawChoices(note ? note.choices : []);
+      }, 200);
+    }
+    function drawChoices(list) {
+      var now = JSON.stringify([list, noteBusy, lock]);
+      if (now === noteShown) { return; }
+      noteShown = now;
+      choices.textContent = "";
+      list.forEach(function (c) {
+        var b = optionButton(c.label, c.label);
+        b.disabled = noteBusy || !!lock;
+        onTap(b, function () {
+          if (c.label === "Chat in main session") { type(c.key); return; } // it fills the input, which is in sight
+          if (noteBusy || !open) { return; }
+          noteBusy = true;
+          ws.send(JSON.stringify({ type: "note", key: c.key, label: c.label }));
+          drawChoices(list);
+        });
+        choices.appendChild(b);
+      });
+      choices.hidden = !list.length;
+      fit();
+    }
+    term.onWriteParsed(function () { fit(); watchNote(); });
 
     // A finger scrolls the history, and a flick goes on for a while. In a program
     // that takes the mouse it turns the wheel instead: such a program scrolls by
@@ -1151,6 +1324,21 @@
       }
       return px - lines * step;
     }
+    // move goes over the rows that the page does not show, and then scrolls.
+    function move(mode, px, touch) {
+      var at = term.buffer.active, was = box.scrollTop;
+      if (px < 0 ? was > 0 : mode !== "history" || at.viewportY >= at.baseY) {
+        box.scrollTop = was + px;
+        px -= box.scrollTop - was;
+        if (box.scrollTop !== was) { follow = box.scrollTop >= box.scrollHeight - box.clientHeight - 1; }
+      }
+      return scroll(mode, px, touch);
+    }
+    function atEnd(speed) {
+      var at = term.buffer.active;
+      return speed < 0 ? at.viewportY <= 0 && box.scrollTop <= 0
+        : at.viewportY >= at.baseY && box.scrollTop >= box.scrollHeight - box.clientHeight - 1;
+    }
     function stopCoast() {
       cancelAnimationFrame(coast);
       coast = 0;
@@ -1159,11 +1347,11 @@
     function startCoast(speed, rest) {
       var last = performance.now();
       coast = requestAnimationFrame(function frame(now) {
-        var at = term.buffer.active, dt = Math.min(50, Math.max(0, now - last));
+        var dt = Math.min(50, Math.max(0, now - last));
         coast = 0;
-        if (scrollMode() !== "history" || (speed < 0 ? at.viewportY <= 0 : at.viewportY >= at.baseY)) { return; }
+        if (scrollMode() !== "history" || atEnd(speed)) { return; }
         last = now;
-        rest = scroll("history", rest + speed * dt);
+        rest = move("history", rest + speed * dt);
         speed *= Math.pow(0.998, dt); // the slowing of an iOS list
         if (Math.abs(speed) >= 0.02) { coast = requestAnimationFrame(frame); }
       });
@@ -1189,7 +1377,7 @@
       e.preventDefault();
       if (e.touches.length !== 1 || scrollMode() !== drag.mode) { drag.mode = ""; }
       if (!drag.mode) { return; }
-      drag.rest = scroll(drag.mode, drag.rest + drag.last - y, t);
+      drag.rest = move(drag.mode, drag.rest + drag.last - y, t);
       drag.last = y;
       drag.trail.push({ time: e.timeStamp, y: y });
       while (drag.trail.length > 2 && e.timeStamp - drag.trail[0].time > 100) { drag.trail.shift(); }
@@ -1230,13 +1418,15 @@
     var settle = null, layoutEvents = ["viewportChanged", "safeAreaChanged", "contentSafeAreaChanged"];
     function layout() {
       var v = window.visualViewport, h = room();
-      if (window.innerWidth !== wide) { wide = window.innerWidth; tallest = 0; lowers = false; } // the phone was turned: learn both again
+      if (window.innerWidth !== wide) { wide = window.innerWidth; tallest = 0; lowers = false; fullHeight = 0; } // the phone was turned: learn both again
       tallest = Math.max(tallest, h);
       showKeyboardState();
       // Only the height counts here, not the focus: the keys must not move under a finger.
       bar.classList.toggle("above-keyboard", touchOnly && lowered());
       document.body.style.height = h + "px";
       document.body.style.top = (v ? v.offsetTop : 0) + "px";
+      follow = true;
+      fit();
       clearTimeout(settle);
       settle = setTimeout(function () { sendSize(false); }, 120);
     }
@@ -1246,7 +1436,7 @@
       window.visualViewport.addEventListener("scroll", layout);
     }
     if (tg && tg.onEvent) { layoutEvents.forEach(function (ev) { tg.onEvent(ev, layout); }); }
-    function rescale() { term.options.fontSize = Math.round(13 * scale); layout(); }
+    function rescale() { fullHeight = 0; term.options.fontSize = Math.round(13 * scale); layout(); }
     scaleHooks.push(rescale);
 
     // The Mac gets its own size back while nobody looks at this page.
@@ -1551,20 +1741,25 @@
     return b;
   }
 
-  var fileExtensions = /\.(?:md|markdown|html?|go|js|jsx|ts|tsx|css|scss|json|ya?ml|toml|txt|py|sh|rs|swift|kt|java|rb|php|sql|xml|csv|svg|png|jpe?g|gif|webp|pdf)$/i;
+  var videoExtensions = "mp4|m4v|mov|webm|ogv|mpeg|mpg|3gp", audioExtensions = "mp3|m4a|aac|wav|flac|ogg|oga|opus|aiff?";
+  var extensionList = "\\.(?:md|markdown|html?|go|js|jsx|ts|tsx|css|scss|json|ya?ml|toml|txt|py|sh|rs|swift|kt|java|rb|php|sql|xml|csv|svg|png|jpe?g|gif|webp|pdf|" + videoExtensions + "|" + audioExtensions + ")";
+  var fileExtensions = new RegExp(extensionList + "$", "i");
+  // fileTarget is the path that the Mac opens for a link. A whole path ("/…" or
+  // "~/…") stays whole: only the Mac knows whether it is in the page's folder.
   function fileTarget(raw, markdownPath) {
     if (typeof raw !== "string") { return ""; }
     try { raw = decodeURIComponent(raw); } catch (e) { return ""; }
     raw = raw.trim().split(/[?#]/)[0];
-    if (!raw || raw.indexOf("\\") >= 0 || raw.charAt(0) === "~" || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.slice(0, 2) === "//" || !fileExtensions.test(raw)) { return ""; }
-    var parts = raw.charAt(0) === "/" ? [] : (markdownPath ? markdownPath.split("/").slice(0, -1) : []);
+    if (!raw || raw.indexOf("\\") >= 0 || (raw.charAt(0) === "~" && raw.charAt(1) !== "/") || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.slice(0, 2) === "//" || !fileExtensions.test(raw)) { return ""; }
+    var whole = (/^~?\//.exec(raw) || [""])[0];
+    var parts = whole ? [] : (markdownPath ? markdownPath.split("/").slice(0, -1) : []);
     var escaped = false;
-    raw.replace(/^\//, "").split("/").forEach(function (part) {
+    raw.slice(whole.length).split("/").forEach(function (part) {
       if (!part || part === ".") { return; }
       if (part === "..") { if (parts.length) { parts.pop(); } else { escaped = true; } return; }
       parts.push(part);
     });
-    return escaped ? "" : parts.join("/");
+    return escaped ? "" : whole + parts.join("/");
   }
   function fileAnchor(text, target) {
     var a = el("a", "file-mention", text);
@@ -1590,16 +1785,20 @@
       var target = fileTarget(raw, markdownPath);
       if (target) { code.replaceWith(fileAnchor(raw, target)); }
     });
+    var fileMention = new RegExp(extensionList + "\\b", "i");
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), nodes = [], node;
     while ((node = walker.nextNode())) {
       var parent = node.parentElement;
       if (parent && parent.closest("a, code, pre, button, script, style")) { continue; }
-      if (fileExtensions.test(node.nodeValue)) { nodes.push(node); }
+      if (fileMention.test(node.nodeValue)) { nodes.push(node); }
     }
     nodes.forEach(function (textNode) {
-      var value = textNode.nodeValue, re = /(?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.(?:md|markdown|html?|go|js|jsx|ts|tsx|css|scss|json|ya?ml|toml|txt|py|sh|rs|swift|kt|java|rb|php|sql|xml|csv|svg|png|jpe?g|gif|webp|pdf)\b/gi;
+      var value = textNode.nodeValue, re = new RegExp("(?:~?/|\\.{1,2}/)?[\\w@.-]+(?:/[\\w@.-]+)*" + extensionList + "\\b", "gi");
       var fragment = document.createDocumentFragment(), at = 0, match, changed = false;
       while ((match = re.exec(value))) {
+        if (value.charAt(match.index - 1) === "/") { continue; } // a web address
+        // In a sentence a bare name can be a product, such as Node.js.
+        if (match[0].indexOf("/") < 0 && !fileExtensions.test(value) && !isVideoFile(match[0]) && !isAudioFile(match[0])) { continue; }
         var target = fileTarget(match[0], markdownPath);
         if (!target) { continue; }
         fragment.appendChild(document.createTextNode(value.slice(at, match.index)));
@@ -1646,7 +1845,9 @@
     });
   }
   function isHTMLFile(path) { return /\.html?$/i.test(path); }
-  function isVideoFile(path) { return /\.(?:mp4|m4v|mov|webm|ogv|mpeg|mpg|3gp)$/i.test(path); }
+  function isVideoFile(path) { return new RegExp("\\.(?:" + videoExtensions + ")$", "i").test(path); }
+  function isAudioFile(path) { return new RegExp("\\.(?:" + audioExtensions + ")$", "i").test(path); }
+  function playsMedia(path) { return (canOpenExternalVideo && isVideoFile(path)) || (canOpenExternalAudio && isAudioFile(path)); }
   function isPDFFile(path) { return /\.pdf$/i.test(path); }
   function externalFileURL(path) {
     return new URL("/external/file?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path), window.location.href).href;
@@ -1671,7 +1872,7 @@
     else { window.open(url, "_blank", "noopener,noreferrer"); }
   }
   function opensInBrowser(path) {
-    return (canOpenExternalHTML && isHTMLFile(path)) || (canOpenExternalVideo && isVideoFile(path)) || (canOpenExternalPDF && isPDFFile(path));
+    return (canOpenExternalHTML && isHTMLFile(path)) || playsMedia(path) || (canOpenExternalPDF && isPDFFile(path));
   }
   function addExternalFileButton(box, path) {
     if (!opensInBrowser(path)) { return null; }
@@ -1680,18 +1881,23 @@
     box.appendChild(open);
     return open;
   }
-  function addVideoPreview(box, path) {
-    if (!canOpenExternalVideo || !isVideoFile(path)) { return; }
-    var video = el("video", "video-preview");
-    video.controls = true;
-    video.playsInline = true;
-    video.preload = "metadata";
-    video.setAttribute("aria-label", "Video preview: " + path.split("/").pop());
-    video.addEventListener("error", function () {
-      if (video.parentNode) { video.parentNode.replaceChild(el("p", "note", "Video preview is unavailable."), video); }
+  function addMediaPreview(box, path) {
+    if (!isVideoFile(path) && !isAudioFile(path)) { return; }
+    if (!playsMedia(path)) {
+      box.appendChild(el("p", "note", "It plays here only when rex-tg knows this device's Tailscale login."));
+      return;
+    }
+    var name = isVideoFile(path) ? "Video" : "Audio";
+    var media = el(name.toLowerCase(), name.toLowerCase() + "-preview");
+    media.controls = true;
+    media.playsInline = true;
+    media.preload = "metadata";
+    media.setAttribute("aria-label", name + " preview: " + path.split("/").pop());
+    media.addEventListener("error", function () {
+      if (media.parentNode) { media.parentNode.replaceChild(el("p", "note", name + " preview is unavailable."), media); }
     });
-    video.src = externalFileURL(path);
-    box.appendChild(video);
+    media.src = externalFileURL(path);
+    box.appendChild(media);
   }
 
   function openMentionFile(path) {
@@ -1699,7 +1905,7 @@
       if (opensInBrowser(path)) {
         openExternalFile(path);
       } else {
-        toast({ ok: false, message: "Only HTML, video, and PDF files can open in the external browser." });
+        toast({ ok: false, message: "Only HTML, video, audio, and PDF files can open in the external browser." });
       }
       return;
     }
@@ -1723,8 +1929,9 @@
         body.appendChild(el("p", "note", "Loading…"));
         api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(next)).then(function (d) {
           body.textContent = "";
-          if (d.note && !(canOpenExternalVideo && isVideoFile(next))) { body.appendChild(el("p", "note", d.note)); }
-          addVideoPreview(body, next);
+          if (d.path) { next = current = d.path; pathLabel.textContent = next; } // a whole path becomes one in the folder
+          if (d.note) { body.appendChild(el("p", "note", d.note)); }
+          addMediaPreview(body, next);
           if (d.html) {
             var content = el("div", "content"); content.innerHTML = d.html; scrollTables(content); renderMermaid(content);
             wireFileMentions(content, next, function (target) { showFile(target, true); });
@@ -1939,8 +2146,8 @@
       return api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path))
         .then(function (data) {
           body.textContent = "";
-          if (data.note && !(canOpenExternalVideo && isVideoFile(path))) { body.appendChild(el("p", "note", data.note)); }
-          addVideoPreview(body, path);
+          if (data.note) { body.appendChild(el("p", "note", data.note)); }
+          addMediaPreview(body, path);
           if (data.html) {
             var content = el("div", "content");
             content.innerHTML = data.html;
@@ -5591,6 +5798,148 @@
       });
     }
 
+    // dictation adds a microphone to a sheet's icons. One tap starts it, and
+    // the next one stops it; the Mac's text then goes into the field, at the
+    // cursor. It never saves or sends anything. The microphone is off as soon
+    // as the recording stops, the page is hidden, or the sheet closes. Until the
+    // text is there, a press outside does not close the sheet.
+    var micIcon = '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>', stopIcon = '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>';
+    var maxRecordingSeconds = 120;
+    function dictation(box, head, field) {
+      var none = { busy: function () { return false; }, stop: function () {}, cancel: function () {} };
+      if (!pg || !pg.can_dictate || !window.MediaRecorder || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { return none; }
+      var state = "idle", recorder = null, stream = null, clock = null, over = false, drawer = box.closest("ui-drawer");
+      var row = el("div", "nrecrow"), wave = el("div", "nwave"), time = el("span", "nrectime", ""), line = el("span", "nrecline", "");
+      line.setAttribute("role", "status");
+      wave.setAttribute("aria-hidden", "true");
+      time.setAttribute("aria-hidden", "true");
+      for (var i = 0; i < 24; i++) { wave.appendChild(el("i", "")); }
+      [wave, time, line].forEach(function (e) { row.appendChild(e); });
+      box.parentNode.insertBefore(row, box);
+      var mic = head.icon("", "Record", "nrec", function () {});
+      // Both icons are there all the time: a touch on an icon that is taken away is lost.
+      mic.innerHTML = iconStart.replace("<svg", '<svg class="imic"') + micIcon + "</svg>" + iconStart.replace("<svg", '<svg class="istop"') + stopIcon + "</svg>";
+      tapKeepsKeyboard(mic, function () { return controlElement(field); }, function () {
+        if (state === "idle") { start(); } else if (state === "recording") { stop(); }
+      });
+      function show(next, text) {
+        state = next;
+        var on = next === "recording";
+        mic.setAttribute("aria-label", on ? "Stop recording" : "Record");
+        mic.title = on ? "Stop recording" : "Record";
+        mic.classList.toggle("on", on);
+        row.className = "nrecrow " + next;
+        mic.disabled = next === "asking" || next === "working";
+        line.textContent = text || "";
+        time.textContent = "";
+        if (drawer) { if (next === "idle") { drawer.removeAttribute("dismissible"); } else { drawer.setAttribute("dismissible", "false"); } }
+      }
+      show("idle", "");
+      // The bars and the ring of the button follow the loudness, so the user
+      // sees that the phone hears them.
+      var sound = null, frame = 0, still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      function openSound() { // inside the tap: iOS starts sound only there
+        var Sound = window.AudioContext || window.webkitAudioContext;
+        if (still || !Sound) { return; }
+        try { sound = new Sound(); if (sound.resume) { sound.resume(); } } catch (e) { sound = null; }
+      }
+      function showSound() {
+        if (!sound || !stream) { return; }
+        var ear, data, level = 0, last = 0, bars = wave.children;
+        try {
+          ear = sound.createAnalyser();
+          ear.fftSize = 512;
+          sound.createMediaStreamSource(stream).connect(ear);
+        } catch (e) { return; } // the recording works without it
+        data = new Uint8Array(ear.fftSize);
+        row.classList.add("heard");
+        (function draw(now) {
+          frame = requestAnimationFrame(draw);
+          ear.getByteTimeDomainData(data);
+          var sum = 0;
+          for (var i = 0; i < data.length; i++) { sum += (data[i] - 128) * (data[i] - 128); }
+          var loud = Math.min(1, Math.sqrt(Math.sqrt(sum / data.length) / 48));
+          level = Math.max(loud, level * 0.88);
+          mic.style.setProperty("--level", level.toFixed(3));
+          if (now - last < 70) { return; }
+          last = now;
+          for (i = 0; i < bars.length - 1; i++) { bars[i].style.transform = bars[i + 1].style.transform; }
+          bars[bars.length - 1].style.transform = "scaleY(" + Math.max(0.1, level).toFixed(3) + ")";
+        })(0);
+      }
+      function closeSound() {
+        cancelAnimationFrame(frame);
+        if (sound && sound.close) { try { sound.close().catch(function () {}); } catch (e) { /* closed already */ } }
+        sound = null;
+        mic.style.removeProperty("--level");
+        [].forEach.call(wave.children, function (b) { b.style.transform = ""; });
+      }
+      function release() {
+        clearInterval(clock);
+        closeSound();
+        document.removeEventListener("visibilitychange", hidden);
+        if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); }
+        stream = null;
+      }
+      function hidden() { if (document.hidden) { stop(); } }
+      function stop() { if (recorder && recorder.state !== "inactive") { recorder.stop(); } }
+      function start() {
+        hap("light");
+        show("asking", "Allow the microphone…");
+        openSound();
+        navigator.mediaDevices.getUserMedia({ audio: true }).then(function (got) {
+          stream = got;
+          if (over) { release(); return; }
+          var chunks = [], type = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"].filter(function (t) { return MediaRecorder.isTypeSupported(t); })[0];
+          recorder = new MediaRecorder(got, type ? { mimeType: type, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 });
+          recorder.addEventListener("dataavailable", function (e) { if (e.data && e.data.size) { chunks.push(e.data); } });
+          recorder.addEventListener("stop", function () {
+            release();
+            if (!over) { send(new Blob(chunks, { type: recorder.mimeType || type || "audio/webm" })); }
+          });
+          recorder.start(1000);
+          var from = Date.now();
+          function tick() {
+            var s = Math.floor((Date.now() - from) / 1000);
+            if (s >= maxRecordingSeconds) { stop(); return; }
+            time.textContent = Math.floor(s / 60) + ":" + ("0" + s % 60).slice(-2);
+          }
+          show("recording", "Listening…");
+          tick();
+          showSound();
+          clock = setInterval(tick, 500);
+          document.addEventListener("visibilitychange", hidden);
+        }).catch(function (e) {
+          release();
+          if (over) { return; }
+          show("idle", e && e.name === "NotAllowedError" ? "The microphone is not allowed. Allow it for Telegram in the phone's settings." : "The microphone does not work here.");
+        });
+      }
+      function send(audio) {
+        if (!audio.size) { show("idle", "Nothing was recorded."); return; }
+        show("working", "Turning it into text…");
+        api("api/dictate?id=" + encodeURIComponent(id), audio).then(function (r) {
+          if (over) { return; }
+          if (r.text) { insert(r.text); }
+          show("idle", r.text ? "" : "No speech was heard.");
+        }, function (e) {
+          if (!over) { show("idle", (e && e.message) || "The recording was not sent."); }
+        });
+      }
+      function insert(text) {
+        var native = controlElement(field), at = native.selectionStart, before = native.value.slice(0, at), after = native.value.slice(native.selectionEnd);
+        text = (before && !/\s$/.test(before) ? " " : "") + text + (after && !/^\s/.test(after) ? " " : "");
+        native.setRangeText(text, at, native.selectionEnd, "end");
+        native.dispatchEvent(new Event("input", { bubbles: true }));
+        hap("success");
+      }
+      return {
+        busy: function () { return state !== "idle"; },
+        stop: stop,
+        cancel: function () { over = true; stop(); release(); }
+      };
+    }
+
     function noteSheet(o, again, done) {
       var existing = find(o.id);
       function noteWith(text) {
@@ -5616,7 +5965,7 @@
         setTimeout(restore, 300);
       }
       hap("light");
-      var field = null;
+      var field = null, voice = null;
       sheetUI(existing ? "Edit note" : "Add a note", function (box, close, setShortcut) {
         var q = el("button", "aquote", o.quote);
         q.type = "button";
@@ -5642,7 +5991,9 @@
         controlElement(ta).setAttribute("autocapitalize", "sentences");
         box.appendChild(lab);
         var head = sheetHead(box, close, "Cancel");
+        voice = dictation(box, head, ta);
         function save() {
+          if (voice.busy()) { voice.stop(); return; } // read the text first
           var text = ta.value.trim();
           if (!text) { return; }
           setNote(noteWith(text));
@@ -5670,6 +6021,7 @@
         controlElement(ta).id = "note-text";
         content.setAttribute("initial-focus", "#note-text"); // the drawer must not take the focus away
       }, function () {
+        voice.cancel();
         if (!again) { restorePagePosition(); focusInitialBlock(true); }
         if (done) { done(); }
         if (again) { again(); }
@@ -5691,6 +6043,7 @@
           ["Answer fast", "Pick lines, then choose Yes or No in the menu next to them."],
           ["Change or delete a note", (touchOnly ? "Tap" : "Click") + " a numbered line, or open Review."]
         ];
+        if (pg && pg.can_dictate) { rows.splice(1, 0, ["Speak a note", "In a note or in Review, tap the microphone, speak, and tap it again. The text goes into the field."]); }
         if (!touchOnly) { rows.splice(1, 0, ["Note on a few words", "Select the text, then click Note on selection."]); }
         rows.push(externalAnnotateMode
           ? ["Copy your notes", "Open Review and copy them. Sending works in Telegram."]
@@ -5796,6 +6149,7 @@
 
     // --- the review sheet ---
     function reviewSheet() {
+      var voice = null;
       stopPicking();
       hap("light");
       sheetUI("Review", function (box, close, setShortcut) {
@@ -5844,6 +6198,7 @@
         box.appendChild(mlab);
 
         var head = sheetHead(box, close, "Close"), sd = null;
+        voice = dictation(box, head, mta);
         head.icon('<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M5.5 15.5A1.5 1.5 0 0 1 4 14V6.5A2.5 2.5 0 0 1 6.5 4H14a1.5 1.5 0 0 1 1.5 1.5"/>', "Copy notes", "ncopy", function () {
           var text = taken();
           if (text) { copyText(text); }
@@ -5859,6 +6214,7 @@
         reviewUI = { sync: sync, close: close };
 
         function submit() {
+          if (voice.busy()) { voice.stop(); return; } // read the text first
           var text = taken();
           if (text) { sendNow(text); }
         }
@@ -5872,7 +6228,7 @@
           var empty = !sorted().length && !mta.value.trim();
           head.actions.querySelector(".ncopy").disabled = empty;
           if (sd) { sd.disabled = busy || empty || !sendPath(); }
-          hint.textContent = busy ? "Sending…" : sd && !sendPath() ? noSendText() : "";
+          hint.textContent = busy ? "Sending…" : sd && !sendPath() ? noSendText() : sd && pg.notes_to ? "To: " + pg.notes_to : "";
         }
         mta.addEventListener("input", function () { msg = mta.value; persist(); sync(); });
 
@@ -5881,12 +6237,13 @@
         setShortcut(function (e) {
           var key = e.key.toLowerCase();
           if (key !== "enter" && key !== "y") { return false; }
+          if (key === "enter") { submit(); return true; }
           var text = taken();
-          if (text && key === "enter") { sendNow(text); } else if (text) { copyText(text); }
+          if (text) { copyText(text); }
           return true;
         });
         setTimeout(function () { try { mta.focus(); } catch (e) { /* none */ } }, 30);
-      }, function () { reviewUI = null; focusInitialBlock(true); });
+      }, function () { voice.cancel(); reviewUI = null; focusInitialBlock(true); });
     }
     var shortcutAPI = window.rexTgShortcuts;
     if (shortcutAPI) {
@@ -5955,8 +6312,8 @@
       return "";
     }
     function noSendText() {
-      if (pg && pg.kind === "changes" && !(pg.thread && pg.conv)) { return "This page does not know its session. Send /changes again and open the new one, or use Copy."; }
-      if (files && !(pg.thread && pg.conv)) { return "This page does not know its session. Open the file from a newer message or from Project, or use Copy."; }
+      if (pg && pg.kind === "changes" && !(pg.thread && pg.conv)) { return "The topic of this page is closed or has no agent session. Use Copy."; }
+      if (files && !(pg.thread && pg.conv)) { return "The topic of this page is closed or has no agent session. Use Copy."; }
       if (pg && pg.kind === "answer" && !pg.thread) { return "This answer is from before Annotate; use Copy."; }
       if (keyMode && pg && pg.thread) { return "Sending notes needs your verified Tailscale login. Turn on Tailscale and reopen this page, or use Copy."; }
       if (!keyMode && initData && pg && pg.thread) { return "This page cannot send notes now. Close it and reopen it from Telegram, or use Copy."; }
@@ -7435,6 +7792,7 @@
   function setLinks(p) {
     canOpenExternalHTML = p.can_open_external_html === true;
     canOpenExternalVideo = p.can_open_external_video === true;
+    canOpenExternalAudio = p.can_open_external_audio === true;
     canOpenExternalPDF = p.can_open_external_pdf === true;
     canOpenExternalBookmarks = p.can_open_external_bookmarks === true;
     canOpenExternalAnswer = p.can_open_external_answer === true;

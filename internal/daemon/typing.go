@@ -50,11 +50,14 @@ type prepResult struct {
 	guard         bool
 	errorRecovery bool // recheck Rex status before paste and Enter
 	steered       bool
+	midTurn       bool // a setting change that goes in while a turn runs
 }
 
-// Kinds of queued rows that wait until the agent is idle even when
-// input.while_busy is "steer": an agent's setting command (/model), and the
-// note of a prompt answer, which belongs after the answer's turn.
+// Kinds of queued rows that never join a run, even when input.while_busy is
+// "steer": an agent's setting command, and the note of a prompt answer, which
+// belongs after the answer's turn. Both wait until the agent is idle, except a
+// change of the model or the effort (isSetting): every agent takes that while
+// it works, without touching the turn.
 const (
 	kindControl = "control"
 	kindNote    = "note"
@@ -136,7 +139,7 @@ func waitNoticeFor(what string, queued []store.Inbound) string {
 	} else {
 		what = "⏳ Waiting " + what
 	}
-	if n > 0 && agentCommand(queued[0]) && !isSessionRename(queued[0]) && strings.HasPrefix(strings.TrimSpace(queued[0].Body), "/") {
+	if n > 0 && agentCommand(queued[0]) && queued[0].Kind != kindControl && strings.HasPrefix(strings.TrimSpace(queued[0].Body), "/") {
 		what += "\nThis command needs an idle agent. Do not enter it again while queued."
 		if n > 1 {
 			what += " Cancel all cancels every waiting message in this topic."
@@ -330,7 +333,7 @@ func (d *daemon) pump(now time.Time) {
 		if err != nil {
 			continue
 		}
-		var pick *store.Inbound
+		var pick, setting *store.Inbound
 		for i := range qs {
 			if _, wait := d.joining[qs[i].UpdateID]; wait {
 				continue
@@ -341,6 +344,14 @@ func (d *daemon) pump(now time.Time) {
 			}
 			if pick == nil {
 				pick = &qs[i]
+			}
+			if setting == nil && d.isSetting(qs[i]) {
+				setting = &qs[i]
+			}
+		}
+		if pick != nil && setting != nil {
+			if _, forced := d.actions[pick.UpdateID]; !forced {
+				pick = setting // it does not wait behind messages
 			}
 		}
 		if pick == nil {
@@ -374,16 +385,26 @@ func (d *daemon) pump(now time.Time) {
 		}
 		d.busy[tid] = true
 		d.nextPrep[tid] = now.Add(d.timing.Prep)
+		isSetting := d.isSetting(in)
 		d.spawn(func() {
-			res := d.prepare(th, in, act)
+			res := d.prepare(th, in, act, isSetting)
 			d.emit(evPrepared{thread: tid, in: in, res: res})
 		})
 	}
 }
 
+// isSetting tells whether a row changes the model or the effort (core).
+func (d *daemon) isSetting(in store.Inbound) bool {
+	if in.Kind != kindControl {
+		return false
+	}
+	values := d.ctlPending[in.UpdateID].all()
+	return values["model"] != "" || values["effort"] != ""
+}
+
 // prepare runs the readiness and safety checks for one queued message. It
-// runs in a worker: it calls Rex.
-func (d *daemon) prepare(th store.Thread, in store.Inbound, act inbound.Action) prepResult {
+// runs in a worker: it calls Rex. setting is isSetting of the message.
+func (d *daemon) prepare(th store.Thread, in store.Inbound, act inbound.Action, setting bool) prepResult {
 	ctx := d.ctx
 	var canSteer bool // set once the agent is known
 	wait := func(reason string) prepResult {
@@ -408,7 +429,10 @@ func (d *daemon) prepare(th store.Thread, in store.Inbound, act inbound.Action) 
 	if conv, err := d.st.Conversation(ctx, th.CurrentConversationID); err == nil {
 		rt = conv.Runtime
 	}
-	canSteer = steerable(in) && d.steers(rt)
+	if setting {
+		_, setting = d.adapters[rt].(agents.Switcher)
+	}
+	canSteer = steerable(in) && d.steers(rt) || setting
 	steer := false
 	errorRecovery := false
 	if act == inbound.ActText || act == inbound.ActSendNow && !steerable(in) {
@@ -439,10 +463,12 @@ func (d *daemon) prepare(th store.Thread, in store.Inbound, act inbound.Action) 
 		if !ready && !(why == registry.ReasonWorking && canSteer) && !errorRecovery {
 			return wait(why)
 		}
-		if !ready && f.PromptOpen {
+		if f.PromptOpen && (!ready || act == inbound.ActText) {
 			// A prompt may be on its way while the state still says working
 			// or error: wait for it to end, as a message sent then would
-			// answer the prompt instead.
+			// answer the prompt instead. With an idle agent, the prompt was
+			// answered on the Mac, such as during a restart of rex-tg, and
+			// its alert closes in a moment.
 			return wait(reasonPromptShown)
 		}
 		steer = !ready && !errorRecovery
@@ -457,7 +483,7 @@ func (d *daemon) prepare(th store.Thread, in store.Inbound, act inbound.Action) 
 		return refuse(reason)
 	}
 	return prepResult{kind: prepGo, pane: pane, rt: rt, conv: th.CurrentConversationID,
-		guard: steer || errorRecovery || act == inbound.ActSendNow, errorRecovery: errorRecovery, steered: steer}
+		guard: steer || errorRecovery || act == inbound.ActSendNow, errorRecovery: errorRecovery, steered: steer && !setting, midTurn: steer && setting}
 }
 
 // steers reports whether a message sent while an agent of runtime rt works
@@ -674,8 +700,13 @@ func (d *daemon) startTyping(th store.Thread, in store.Inbound, res prepResult) 
 	pane, text, piVim, claudeVim, guard, errorRecovery, steered := res.pane, in.Body, res.rt == agents.Pi, res.rt == agents.Claude, res.guard, res.errorRecovery, res.steered
 	renames := isSessionRename(in)
 	switcher, sw := d.switchOf(res.rt, in)
+	midTurn := res.midTurn
 	var confirmed func() bool
 	if sw != nil {
+		if midTurn {
+			p := d.ctlPending[in.UpdateID]
+			d.holdValues(p.conv, p.all())
+		}
 		text = switcher.SwitchText(in.Body)
 		if p := d.ctlPending[in.UpdateID]; text == in.Body {
 			confirmed = func() bool {
@@ -723,8 +754,8 @@ func (d *daemon) startTyping(th store.Thread, in store.Inbound, res prepResult) 
 		}
 		err := d.typeInto(ctx, th.ID, in.UpdateID, pane, text, delay, submit, piVim, claudeVim, guard, errorRecovery)
 		if err == nil && sw != nil {
-			step := d.followSwitch(ctx, th.ID, in.UpdateID, pane, sw, confirmed)
-			d.emit(evTyped{thread: th.ID, in: in, steered: steered, rt: res.rt, setting: &step})
+			step := d.followSwitch(ctx, th.ID, in.UpdateID, pane, sw, confirmed, midTurn)
+			d.emit(evTyped{thread: th.ID, in: in, steered: steered, rt: res.rt, setting: &step, midTurn: midTurn})
 			return
 		}
 		d.emit(evTyped{thread: th.ID, in: in, steered: steered, err: err})
@@ -1147,7 +1178,7 @@ func (d *daemon) onTyped(e evTyped) {
 		return
 	}
 	d.forget(e.in.UpdateID)
-	if e.setting != nil && !d.settingTyped(e.thread, e.in, e.rt, *e.setting) {
+	if e.setting != nil && !d.settingTyped(e.thread, e.in, e.rt, *e.setting, e.midTurn) {
 		d.settingFailed(e.in)
 		return
 	}

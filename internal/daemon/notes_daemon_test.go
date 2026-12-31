@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,6 +67,63 @@ func TestNoteOfClaudeCode(t *testing.T) {
 		t.Errorf("keys %q", k)
 	}
 	e.never("the note again", 300*time.Millisecond, func() bool { return e.countText(thread, noteAsked) > 1 })
+}
+
+// The explanation after "Learn more" can take a minute, and the note can be off
+// the screen meanwhile. It comes to the same message, also when rex-tg closed
+// the message first. A dismissed note stays closed.
+func TestNoteExplanationThatComesLate(t *testing.T) {
+	var skew atomic.Int64
+	e, thread := claudeTopicWith(t, func(opt *daemon.Options) {
+		opt.Now = func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
+	})
+	e.fake.SetScreenMachine("ask", map[string]string{
+		"ask": noteScreen(noteAsk, ""), "loading": noteScreen("", ""), "said": noteScreen(noteSaid, ""), "gone": noteScreen("", ""),
+	}, map[string]map[string]string{"ask": {"1": "loading"}, "said": {"0": "gone"}})
+	e.setStatus("working", "")
+	note := e.waitText(thread, noteAsked)
+	msg := func() tgtest.Message { m, _ := e.message(note.ID); return m }
+	explained := func() bool {
+		return strings.Contains(msg().Text, "• Refunds need them.") && buttonData(msg(), "Understood") != ""
+	}
+	captures := func() (n int) {
+		for _, c := range e.fake.Calls() {
+			if slices.Contains(c.Args, "capture") {
+				n++
+			}
+		}
+		return n
+	}
+	e.pressButton(note, buttonData(note, "Learn more"))
+	e.waitFor("the tap", func() bool { return strings.Contains(msg().Text, "✅ Learn more") })
+	from := captures()
+	e.waitFor("more reads than close a note", func() bool { return captures() >= from+6 })
+	e.fake.SetScreenState("said")
+	e.waitFor("the explanation", explained)
+
+	// It stays away for longer than that: the message closes, and opens again.
+	e.fake.SetScreenState("ask")
+	e.waitFor("the first choices again", func() bool { return buttonData(msg(), "Learn more") != "" })
+	e.pressButton(msg(), buttonData(msg(), "Learn more"))
+	e.waitFor("the second tap", func() bool { return strings.Contains(msg().Text, "✅ Learn more") })
+	skew.Store(int64(3 * time.Minute))
+	closed := func() bool {
+		keys, _ := e.peek().KeysWithPrefix(context.Background(), "note:")
+		if len(keys) != 1 {
+			return false
+		}
+		v, _, _ := e.peek().Get(context.Background(), keys[0])
+		return strings.Contains(v, `"closed":true`)
+	}
+	e.waitFor("the message to close", closed)
+	e.fake.SetScreenState("said")
+	e.setStatus("working", "")
+	e.waitFor("the late explanation", explained)
+	e.pressButton(msg(), buttonData(msg(), "Dismiss"))
+	e.waitFor("the end", func() bool { return strings.Contains(msg().Text, "✅ Dismiss") && closed() })
+	e.fake.SetScreenState("said")
+	e.setStatus("working", "")
+	e.never("a dismissed note opens again", 300*time.Millisecond, func() bool { return msg().Markup != nil })
 }
 
 // With text in the input on the Mac, no digit is pressed.

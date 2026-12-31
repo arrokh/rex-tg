@@ -186,6 +186,8 @@
     font: 14px/1.35 -apple-system, system-ui, sans-serif;
   }
   .terminal-note[hidden] { display: none; }
+  .terminal-choices { flex: none; display: flex; gap: 6px; margin: 0 -16px; padding: 6px 12px 0; overflow-x: auto; scrollbar-width: none; }
+  .terminal-choices[hidden] { display: none; }
   .terminal-keys .hide, .terminal-keys .up .keys { display: none; }
   .terminal-keys .up .hide { display: inline; }
   .terminal-bar {
@@ -200,14 +202,16 @@
   .terminal-close { margin: 0 12px 0 8px; }
   .terminal-close[hidden] { display: none; }
   .terminal-keys::-webkit-scrollbar { display: none; }
-  .terminal-keys button, .terminal-close {
+  .terminal-keys button, .terminal-choices button, .terminal-close {
     flex: none; min-width: 44px; height: 44px; padding: 0 11px; border: none; border-radius: 10px; background: var(--code); color: var(--fg);
     font: 600 15px/1 -apple-system, system-ui, sans-serif; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
   }
+  .terminal-choices::-webkit-scrollbar { display: none; }
+  .terminal-choices button { padding: 0 14px; white-space: nowrap; color: var(--link); }
   .terminal-keys button svg, .terminal-close svg { display: block; width: 22px; height: 22px; }
   .terminal-keys button[aria-pressed="true"] { background: var(--btn); color: var(--btn-fg); }
-  .terminal-keys button:active, .terminal-close:active { opacity: 0.55; }
-  .terminal-keys button:disabled { opacity: 0.4; }
+  .terminal-keys button:active, .terminal-choices button:active, .terminal-close:active { opacity: 0.55; }
+  .terminal-keys button:disabled, .terminal-choices button:disabled { opacity: 0.4; }
   .terminal-keys button:focus-visible, .terminal-close:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
   .jump {
     position: absolute; right: 26px; bottom: 26px; z-index: 2; width: 40px; height: 40px; border-radius: 20px;
@@ -945,6 +949,20 @@
   .nbtn.ndelete { color: var(--danger); }
   .nbtn.nsave { color: var(--link); }
   .nbtn.ncopy { color: var(--fg); }
+  .nbtn.nrec { color: var(--fg); }
+  .nbtn.nrec .istop, .nbtn.nrec.on .imic { display: none; }
+  .nbtn.nrec.on .istop { display: block; }
+  .nbtn.nrec svg { pointer-events: none; }
+  .nbtn.nrec.on { color: #fff; background: #c4271b; box-shadow: 0 0 0 calc(var(--level, 0) * 11px) color-mix(in srgb, #c4271b 26%, transparent); }
+  .nrecrow { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 30px; margin: 0 0 8px; color: var(--hint); font-size: 0.8125rem; }
+  .nrecrow.idle:has(.nrecline:empty) { display: none; }
+  .nrectime { color: var(--fg); font-variant-numeric: tabular-nums; }
+  .nrectime:empty, .nwave { display: none; }
+  .nrecrow.heard .nwave { display: flex; align-items: center; gap: 2px; height: 26px; }
+  .nwave i { width: 3px; height: 100%; border-radius: 2px; background: #c4271b; transform: scaleY(0.1); }
+  .nrecrow.working .nrecline { animation: nrecwork 1.1s ease-in-out infinite alternate; }
+  @keyframes nrecwork { from { opacity: 0.45; } to { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .nrecrow.working .nrecline { animation: none; } }
   .nbtn.nsave svg { stroke-width: 2.6; }
   .nbtn:disabled, .nbtn.nsave:disabled { background: none; transform: none; color: color-mix(in srgb, var(--fg) 38%, transparent); cursor: default; }
   .nsheet .aquote { -webkit-line-clamp: 3; margin: 0 0 14px; padding: 1px 0 1px 12px; border-left-color: var(--annot-comment); border-radius: 0; background: none; }
@@ -991,6 +1009,7 @@
   .config-model-options { width: 100%; flex-direction: column; align-items: stretch; gap: 8px; }
   .config-model-options .config-input { width: 100%; min-width: 0; flex: none; }
   .video-preview { display: block; width: 100%; max-height: 65vh; margin: 8px 0; border-radius: 10px; background: #000; }
+  .audio-preview { display: block; width: 100%; margin: 12px 0; }
 
   /* global saved messages */
   body.bookmark-body {

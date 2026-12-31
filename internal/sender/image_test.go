@@ -2,6 +2,7 @@ package sender_test
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/png"
 	"log/slog"
@@ -102,6 +103,27 @@ func TestImageThatIsNoPhotoGoesAsDocument(t *testing.T) {
 
 // Telegram answers 400 to a photo: nothing was posted, so the same file goes
 // out as a document in the same attempt, with no notice.
+// Telegram shows a video without sound as a GIF, unless it is told not to look
+// at the type of the file. An audio file keeps Telegram's player.
+func TestVideoGoesAsAPlainFile(t *testing.T) {
+	e := newEnv(t, sender.Options{})
+	th := e.topic(1)
+	video := e.enqueueImage(th, "video", writeImage(t, "CLIP.MP4", []byte("fake video")))
+	audio := e.enqueueImage(th, "audio", writeImage(t, "call.mp3", []byte("fake audio")))
+	e.start()
+	e.waitState(video, store.OutboxSent)
+	e.waitState(audio, store.OutboxSent)
+	calls := e.srv.Calls("sendDocument")
+	if len(calls) != 2 {
+		t.Fatalf("%d uploads, want 2", len(calls))
+	}
+	for i, want := range []bool{true, false} {
+		if got := fmt.Sprint(calls[i].Params["disable_content_type_detection"]) == "true"; got != want {
+			t.Errorf("upload %d: plain file %v, want %v", i+1, got, want)
+		}
+	}
+}
+
 func TestPhotoRefusedFallsBackToDocument(t *testing.T) {
 	e := newEnv(t, sender.Options{})
 	th := e.topic(1)
