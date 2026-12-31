@@ -211,7 +211,12 @@ func (n sideNote) text() string {
 const (
 	noteChatLabel    = "Chat in main session"
 	noteDismissLabel = "Dismiss"
+	noteMoreLabel    = "Learn more"
 )
+
+// noteExplainWait is how long the explanation after "Learn more" can take. The
+// note can be off the screen meanwhile (seen live: about a minute).
+const noteExplainWait = 2 * time.Minute
 
 // noteBodyRunes is the longest text of a note in its message.
 const noteBodyRunes = 3000
@@ -255,6 +260,8 @@ type noteRecord struct {
 	Closed bool     `json:"closed,omitempty"`
 	Missed int      `json:"missed,omitempty"` // reads in a row without the note
 	Answer string   `json:"answer,omitempty"` // the choice that was pressed last
+	// AnswerAt is when it was pressed, in Unix seconds.
+	AnswerAt int64 `json:"answer_at,omitempty"`
 	// Replied: the agent got a reply to the note, so rex-tg closes the note on
 	// the Mac. Tries counts the times that this did not work.
 	Replied bool `json:"replied,omitempty"`
@@ -369,7 +376,8 @@ func (d *daemon) checkNote(th store.Thread, conv store.Conversation, pane store.
 			return false
 		}
 	}
-	if ok && n.Cut > 0 && (!same || !r.Closed || r.Answer == "") {
+	explained := r.Answer == noteMoreLabel && (len(n.Choices) > 0 || n.Cut > 0)
+	if ok && n.Cut > 0 && (!same || !r.Closed || r.Answer == "" || explained) {
 		if same && r.Note.covers(n) {
 			n = r.Note
 		} else if !d.ownerTopic(d.ctx, th) {
@@ -381,7 +389,12 @@ func (d *daemon) checkNote(th store.Thread, conv store.Conversation, pane store.
 	switch {
 	case !ok && open:
 		// The screen is redrawn often: one read without the note is not its end.
-		if r.Missed++; r.Missed >= 3 {
+		r.Missed++
+		waits := r.Answer == noteMoreLabel && d.now().Sub(time.Unix(r.AnswerAt, 0)) < noteExplainWait
+		if waits && r.Missed == 3 {
+			d.log.Info("note: off the screen after Learn more", "thread", th.ID, "screen", noteScreenShape(screen))
+		}
+		if r.Missed >= 3 && !waits {
 			d.closeNote(th, r)
 			return false
 		}
@@ -392,7 +405,7 @@ func (d *daemon) checkNote(th store.Thread, conv store.Conversation, pane store.
 	case same && r.Closed:
 		// It was closed here, but it still stands on the screen.
 		waits := r.Replied && n.Cut > 0 && r.Tries < noteTries // for the Terminal page to close
-		if r.Answer != "" || len(n.Choices) == 0 && !waits {
+		if r.Answer != "" && !explained || len(n.Choices) == 0 && !waits && !explained {
 			return false
 		}
 		r.Closed = false
@@ -441,6 +454,34 @@ const (
 	noteTries    = 3
 	noteTryAfter = 20 * time.Second
 )
+
+// noteScreenShape describes the lines above the input without their text, for
+// the log: the indent and the length of each, or "rule", "cut", and "head".
+func noteScreenShape(vt string) string {
+	text, _ := styledText(vt)
+	lines := strings.Split(strings.TrimRight(string(text), " \t\n"), "\n")
+	in := noteInput(lines)
+	if in < 0 {
+		return fmt.Sprintf("no input line in %d lines", len(lines))
+	}
+	var out []string
+	for i := in - 2; i >= 0 && len(out) < 12; i-- {
+		l := lines[i]
+		switch {
+		case strings.TrimSpace(l) == "":
+			out = append(out, "blank")
+		case noteHeadRe.MatchString(l):
+			out = append(out, "head")
+		case noteCutRe.MatchString(l):
+			out = append(out, "cut")
+		case strings.Count(l, "─") >= 20:
+			out = append(out, "rule")
+		default:
+			out = append(out, fmt.Sprintf("%d+%d", indent(l), utf8.RuneCountInString(strings.TrimSpace(l))))
+		}
+	}
+	return "from the input up: " + strings.Join(out, " ")
+}
 
 // wholeNote reads a cut note in a taller pane. A note that stays cut is tried a
 // few times only, because the user can see the pane change on the Mac.
@@ -596,7 +637,7 @@ func (d *daemon) answerNote(th store.Thread, msg int64, key, hash string) (text 
 	if out != noteTaken {
 		return text, true
 	}
-	r.Answer, r.Replied = label, false
+	r.Answer, r.AnswerAt, r.Replied, r.Missed = label, d.now().Unix(), false, 0
 	r.Note.Choices = nil      // its buttons are used
 	d.noteWhole.Delete(th.ID) // what comes next can look the same in a low pane
 	_ = d.saveNote(th.ID, r)

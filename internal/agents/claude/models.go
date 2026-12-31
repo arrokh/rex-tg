@@ -17,7 +17,10 @@ import (
 // account can lack some of these; the picker then has no such row.
 var (
 	allEfforts = []string{"low", "medium", "high", "xhigh", "max"}
-	noXHigh    = []string{"low", "medium", "high", "max"}
+	// The /effort slider shows xhigh for these too, and says that it is set, but
+	// Claude Code then works with high. The slider also shows for Haiku 4.5,
+	// which has no effort. (Seen in the header of 2.1.358 on 2026-12-31.)
+	noXHigh = []string{"low", "medium", "high", "max"}
 
 	models = []agents.Model{
 		{ID: "claude-opus-5-6", Name: "Opus 5.6", Efforts: allEfforts},

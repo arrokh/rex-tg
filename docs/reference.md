@@ -218,7 +218,7 @@ Save any message by replying to it with `/bookmark` or `/b`, in the main chat or
   - The notes stay while you open other files of the same page. Files and Changes of Project share their notes. In both lists, `Review 3 notes` opens Review.
   - The message names each file, and the lines for a text file (`Lines 4–6`). For a diff, it says what the file was compared with (`uncommitted`, `this branch`, `last turn`), quotes each line with its `+` or `-`, and names the lines of the new file; for removed lines only, it names the old ones (`Old line 3`). It has no line numbers for Markdown, or when the removal of a secret changed the lines.
   - A note does not change the file. The agent gets the notes and can edit the file.
-  - The notes go to the session that the page was opened for. When you opened the same folder for a newer session meanwhile, the old page refuses to send; open it again. A `👁` message from before this version does not know its session; use `Copy` there, or open the file from Project. The same goes for an old `📝 View changes` button: send `/changes` again.
+  - The notes go to the session that the topic has now, also from an old `👁` or `📝 View changes` button. Review names the topic, as `To: <topic>`. When the topic gets another session while the page is open, such as after `/clear`, the page does not send; your notes stay, so close the page, open it again, and send. Notes on an answer go only to the session that wrote it.
   - Line numbers are from the last time that you opened the file. When the file changed since then, open it again before you send: the numbers follow. A note whose text is not at its place any more stays in Review without a line number, and marks no line.
 - Notes that you have not sent stay on the phone, also when you close the page. Once sent, they are removed from this page, the Mini App closes, and no restore copy is kept. If the result is uncertain, rex-tg keeps the notes and same action ID. After ten minutes, it asks you to check the topic before starting another send.
 
@@ -300,7 +300,7 @@ The topic gets one message with the result: `✅` when the agent confirmed the c
 | Agent | A new model | A new effort | Effort levels |
 | --- | --- | --- | --- |
 | Claude Code | opens `/model`, goes to the model, and presses the key for "this session only" | the same in `/effort` | `low`, `medium`, `high`, `xhigh`, `max` |
-| Codex | `/model <v> --reasoning=<effort>` | `/model <model> --reasoning=<v>` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
+| Codex | `/model <v> --reasoning=<effort>` | `/model <model> --reasoning=<v>` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent` (only the levels of the model) |
 | pi | `/model <v>` | `/thinking <v>` | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
 
 - Claude Code can ask "Switch model?" when the session has a warm cache. Your Save is the answer, so rex-tg confirms it, but only when the question names the model you chose. For any other question it presses Escape and tells you.
@@ -362,7 +362,7 @@ The topic gets one message with the result: `✅` when the agent confirmed the c
 Claude Code can show a short note above the input while it works: `Heads up · …` or `You should know · …`. It comes from the built-in plugin `cc-plugin-you-should-know`. Claude Code does not wait for an answer, so this is not a permission prompt.
 
 - The linked topic gets the note, with sound, and with the same choices as buttons: **Learn more**, **Knew this already**, and **Dismiss**.
-- After **Learn more**, the same message gets the explanation and the next choices.
+- After **Learn more**, the same message gets the explanation and the next choices. Claude can take a minute for it; rex-tg waits, and a late explanation opens the message again.
 - The message shows the note as Claude Code draws it: each point on its own line, with its bold text and inline code.
 - To ask about a note, reply to its message with your question. rex-tg types your question together with the whole note, or with the part that you quote. This also works for an old note. The button **Chat in main session** only tells you this; it does not touch the input on the Mac.
 - After Claude Code gets your reply, rex-tg closes that note on the Mac with its **Dismiss** choice. The message then ends with `✅ Chat in main session`. If the input on the Mac has text in it, or the Terminal page shows a note that does not fit, rex-tg waits and closes the note later. A newer note stays open.
@@ -426,7 +426,7 @@ rex-tg reads the screen every three seconds while Claude Code works, for one min
 ### Files and photos
 
 - Photos and files are downloaded up to `max_upload_mb` (20 MB). They are saved under the state folder, and their path is typed into the pane with your caption. If a download fails, or a restart interrupts it, tap **↻ Retry download** on the error message. A failed retry offers the button again; a successful retry queues the file once.
-- At most four uploads are processed at once, including voice transcription and retry downloads. When busy, files keep a retry button; voice notes ask you to send them again shortly. If a restart interrupts transcription before it is queued, rex-tg posts one notice asking you to resend the voice note. It does not type it automatically.
+- At most four uploads are processed at once, including voice transcription and retry downloads. Up to 20 more wait for their turn, so an album arrives whole. Beyond that, a file gets the notice `The Mac is busy with other files` with a retry button, and a voice note asks you to send it again. If a restart interrupts transcription before it is queued, rex-tg posts one notice asking you to resend the voice note. It does not type it automatically.
 - Claude Code turns the path of an image into an attached image.
 - Stickers, videos, and other kinds get the reply `Only text is supported for now.`
 - Edited messages are not sent to the agent. The bot says so.

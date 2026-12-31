@@ -145,6 +145,9 @@ func (d *daemon) settingTyped(thread int64, in store.Inbound, rt agents.Runtime,
 	values := p.all()
 	key := fmt.Sprintf("setting:%d", in.UpdateID)
 	names := d.settingText(rt, values)
+	// Asked, and what the agent said: a value that differs can be traced.
+	d.log.Info("setting change", "thread", thread, "runtime", rt, "asked", values,
+		"confirmed", step.Done, "values", step.Values, "failed", step.Fail != "", "missing", step.Missing)
 	switch {
 	case step.Fail != "":
 		if step.Missing {

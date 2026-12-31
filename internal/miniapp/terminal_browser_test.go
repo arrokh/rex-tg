@@ -270,7 +270,7 @@ func TestAnnotateHoldToSend(t *testing.T) {
 	b.eval(`window.__sheets = 0; new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => { if (n.localName === "ui-drawer") { window.__sheets++; } }))).observe(document.body, { childList: true }); true`)
 	conv.Store(6) // the server refuses this page now
 	b.eval("__press(900)")
-	b.wait(`[...document.querySelectorAll(".toast")].some(e => e.textContent.includes("open for another session"))`)
+	b.wait(`[...document.querySelectorAll(".toast")].some(e => e.textContent.includes("another session now"))`)
 	b.check("a refused hold keeps the note", `document.querySelector(".acount").textContent === "1 note"`)
 	conv.Store(5)
 	b.eval("__press(900)")
@@ -395,7 +395,7 @@ func TestAnnotateFiles(t *testing.T) {
 	b.eval(bar + `.querySelector(".btn.primary").click(); true`)
 	b.wait("!!" + sheet)
 	b.eval(`document.querySelector('.drawer-sheet[data-open] button[aria-label="Send to agent"]').click(); true`)
-	b.wait(`document.body.textContent.includes("open for another session")`)
+	b.wait(`document.body.textContent.includes("another session now")`)
 	b.check("the earlier send is still known", `JSON.parse(localStorage.getItem("rex-tg.annotate.p1")).pend.act === "0123456789abcdef0123456789abcdef"`)
 	if len(fc.did) != 1 {
 		t.Fatalf("a refused send ran: %+v", fc.did)

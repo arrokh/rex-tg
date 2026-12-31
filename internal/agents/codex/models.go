@@ -9,24 +9,25 @@ import (
 
 // The models and reasoning levels of Codex.
 //
-// Sources, checked on 2026-12-29 with Codex 0.172.0:
+// Sources, checked on 2026-12-31 with Codex 0.180.0:
 //   - https://developers.openai.com/codex/models
 //   - https://developers.openai.com/codex/cli/slash-commands (/model)
 //   - ~/.codex/models_cache.json, the list that Codex gets for the account
 //
 // Config offers a model only when it is here and in the account's list.
 var (
-	allEfforts = []string{"low", "medium", "high", "xhigh", "max", "ultra"}
-	noUltra    = []string{"low", "medium", "high", "xhigh", "max"}
+	allEfforts = []string{"low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
+	upToUltra  = allEfforts[:6]
+	noUltra    = allEfforts[:5]
 
 	models = []agents.Model{
 		{ID: "gpt-6.3-astra", Name: "GPT-6.3-Astra", Efforts: allEfforts},
-		{ID: "gpt-6.2-astra", Name: "GPT-6.2-Astra", Efforts: allEfforts},
-		{ID: "gpt-6.2-sol", Name: "GPT-6.2-Sol", Efforts: allEfforts},
-		{ID: "gpt-6.1-terra", Name: "GPT-6.1 Terra", Efforts: allEfforts},
-		{ID: "gpt-6.1-sol", Name: "GPT-6.1-Sol", Efforts: allEfforts},
-		{ID: "gpt-6-astra", Name: "GPT-6-Astra", Efforts: allEfforts},
-		{ID: "gpt-6-sol", Name: "GPT-6-Sol", Efforts: allEfforts},
+		{ID: "gpt-6.2-astra", Name: "GPT-6.2-Astra", Efforts: upToUltra},
+		{ID: "gpt-6.2-sol", Name: "GPT-6.2-Sol", Efforts: upToUltra},
+		{ID: "gpt-6.1-terra", Name: "GPT-6.1 Terra", Efforts: upToUltra},
+		{ID: "gpt-6.1-sol", Name: "GPT-6.1-Sol", Efforts: upToUltra},
+		{ID: "gpt-6-astra", Name: "GPT-6-Astra", Efforts: upToUltra},
+		{ID: "gpt-6-sol", Name: "GPT-6-Sol", Efforts: upToUltra},
 		{ID: "gpt-6-luna", Name: "GPT-6-Luna", Efforts: noUltra},
 		{ID: "gpt-5.6-luna", Name: "GPT-5.6-Luna", Efforts: noUltra},
 	}

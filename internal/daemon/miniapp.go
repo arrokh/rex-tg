@@ -141,6 +141,15 @@ func loadPage(st *store.Store, id string) (miniapp.Page, bool) {
 	return p, true
 }
 
+// sessionNow is miniapp.SessionNow: a closed topic has no session.
+func (d *daemon) sessionNow(thread int64) (conv int64, topic string, ok bool) {
+	th, err := d.st.Thread(d.ctx, thread)
+	if err != nil || th.Status == store.ThreadClosed || th.CurrentConversationID <= 0 {
+		return 0, "", false
+	}
+	return th.CurrentConversationID, format.Redact(strings.TrimPrefix(th.Name, offlineMark)), true
+}
+
 // serveMiniApp runs the Mini App's server until ctx ends (a worker). The
 // server checks Telegram's signature (or the buttons' key) on every page
 // request, with the key derived from the token at the start. With
@@ -160,6 +169,7 @@ func (d *daemon) serveMiniApp(ctx context.Context) {
 		WithLaunch(d, d.keyOK).
 		WithAttach(d.attachBlock).
 		WithAnnotate(d).
+		WithSessionNow(d.sessionNow).
 		WithTailnetOnly(d.cfg.MiniApp.TailnetOnly).
 		WithLogins(d.logins)
 	if d.dashboard != nil {

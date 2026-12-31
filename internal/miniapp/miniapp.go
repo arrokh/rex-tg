@@ -96,6 +96,7 @@ type Server struct {
 	owner         func() int64 // the paired owner's user id (0: none)
 	load          func(id string) (Page, bool)
 	screen        func(Page) Screen                     // nil: no live screen
+	sessionNow    SessionNow                            // the session of a topic now (nil: pages keep their own)
 	files         func() bool                           // whether the file browser is on (nil: off)
 	places        func(path, dir string) (string, bool) // where a named file outside a page's folder may be (nil: nowhere)
 	changes       func() bool                           // whether the changes view is on (nil: off)
@@ -606,8 +607,14 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	out["can_open_external_answer"] = p.Kind == KindAnswer && s.externalAnswerAvailable(tailnetLogin(r))
 	out["can_open_external_annotate"] = p.Kind == KindAnnotate && s.externalAnnotateAvailable(tailnetLogin(r))
 
-	if s.annot != nil && s.control != nil && takesNotes(p) {
-		out["can_send_notes"] = s.canSendBoundMessage(r)
+	if conv, topic := s.notesTo(p); conv > 0 {
+		out["conv"] = conv // what the page shows, and sends back with its notes
+		if topic != "" {
+			out["notes_to"] = topic
+		}
+		if s.annot != nil && s.control != nil {
+			out["can_send_notes"] = s.canSendBoundMessage(r)
+		}
 	}
 	if p.Kind == KindTemplates {
 		if s.templates != nil {

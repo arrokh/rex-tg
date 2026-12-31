@@ -121,3 +121,33 @@ func TestFailedPhotoCanBeRetried(t *testing.T) {
 		t.Fatalf("stale retry caused %d downloads and %d pastes", got, len(e.pastes()))
 	}
 }
+
+// Six photos at once are more than the workers. All of them arrive, once each,
+// and nothing says that a download failed.
+func TestMorePhotosThanWorkersAllArrive(t *testing.T) {
+	e, _, thread := piTopic(t, "pi-many-photos")
+	e.tg.Delay("getFile", 100*time.Millisecond)
+	const photos = 6
+	for i := range photos {
+		id := fmt.Sprintf("album-%d", i)
+		e.tg.AddFile(id, "photos/"+id+".jpg", []byte("synthetic photo "+id))
+		e.tg.PushUpdate(telegram.Update{Message: &telegram.Message{
+			MessageID: int64(9400 + i), MessageThreadID: thread, IsTopicMessage: true,
+			From: &telegram.User{ID: ownerID}, Chat: telegram.Chat{ID: chatID, Type: "private"},
+			Photo: []telegram.PhotoSize{{FileID: id, FileSize: 20}}, Caption: "caption of " + id,
+		}})
+	}
+	typed := func() string { return strings.Join(e.pastes(), "\n") }
+	e.waitFor("all photos", func() bool {
+		e.setStatus("idle", "")
+		return strings.Count(typed(), "caption of album-") >= photos
+	})
+	for i := range photos {
+		if n := strings.Count(typed()+"\n", fmt.Sprintf("caption of album-%d\n", i)); n != 1 {
+			t.Errorf("photo %d was typed %d times", i, n)
+		}
+	}
+	if n := e.countText(thread, "❌"); n != 0 {
+		t.Errorf("%d error messages", n)
+	}
+}
