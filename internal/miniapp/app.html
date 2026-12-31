@@ -950,8 +950,19 @@
   .nbtn.nsave { color: var(--link); }
   .nbtn.ncopy { color: var(--fg); }
   .nbtn.nrec { color: var(--fg); }
-  .nbtn.nrec.on { color: #fff; background: #c4271b; }
-  .nrecline { text-align: center; }
+  .nbtn.nrec .istop, .nbtn.nrec.on .imic { display: none; }
+  .nbtn.nrec.on .istop { display: block; }
+  .nbtn.nrec svg { pointer-events: none; }
+  .nbtn.nrec.on { color: #fff; background: #c4271b; box-shadow: 0 0 0 calc(var(--level, 0) * 11px) color-mix(in srgb, #c4271b 26%, transparent); }
+  .nrecrow { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 30px; margin: 0 0 8px; color: var(--hint); font-size: 0.8125rem; }
+  .nrecrow.idle:has(.nrecline:empty) { display: none; }
+  .nrectime { color: var(--fg); font-variant-numeric: tabular-nums; }
+  .nrectime:empty, .nwave { display: none; }
+  .nrecrow.heard .nwave { display: flex; align-items: center; gap: 2px; height: 26px; }
+  .nwave i { width: 3px; height: 100%; border-radius: 2px; background: #c4271b; transform: scaleY(0.1); }
+  .nrecrow.working .nrecline { animation: nrecwork 1.1s ease-in-out infinite alternate; }
+  @keyframes nrecwork { from { opacity: 0.45; } to { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .nrecrow.working .nrecline { animation: none; } }
   .nbtn.nsave svg { stroke-width: 2.6; }
   .nbtn:disabled, .nbtn.nsave:disabled { background: none; transform: none; color: color-mix(in srgb, var(--fg) 38%, transparent); cursor: default; }
   .nsheet .aquote { -webkit-line-clamp: 3; margin: 0 0 14px; padding: 1px 0 1px 12px; border-left-color: var(--annot-comment); border-radius: 0; background: none; }

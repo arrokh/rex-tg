@@ -587,7 +587,7 @@ func (d *daemon) onBatch(ev evBatch) {
 	}
 
 	for _, ln := range ev.b.Lines {
-		d.noteSeen(conv.ID, a, ln.Data) // model and effort, see controls.go
+		d.noteSeen(conv.ID, a, ln.Data, tr.Running()) // model and effort, see controls.go
 		evs, err := a.ParseLine(ln.Data, agents.LineContext{SessionID: conv.NativeID, Offset: ln.Offset, CWD: conv.CWD})
 		if err != nil {
 			d.log.Debug("skipping a transcript line", "conversation", conv.ID, "offset", ln.Offset, "err", err)

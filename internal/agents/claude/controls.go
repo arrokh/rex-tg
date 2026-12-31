@@ -61,6 +61,11 @@ func (adapter) Seen(line []byte) map[string]string {
 	return out
 }
 
+// SeenChange: a change writes a line with the output of its command.
+func (adapter) SeenChange(line []byte) bool {
+	return bytes.Contains(line, []byte(`<local-command-stdout>Set `)) && len(seenCommand(line)) > 0
+}
+
 // seenCommand reads a change from the output of /model or /effort.
 func seenCommand(line []byte) map[string]string {
 	var l struct {
