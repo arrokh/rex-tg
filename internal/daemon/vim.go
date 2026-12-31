@@ -130,8 +130,9 @@ type vimStuckMark struct {
 // It returns nil when pi-vim shows want, when the pane has no pi-vim label,
 // or when the screen cannot be read at the start (then typing goes on as
 // without pi-vim). It returns errPausedBefore or errGoneBefore from the
-// check, errVimStuck when a key shows no effect, and errRetryBefore or a
-// context error when a call fails on the way.
+// check (errOwnerChanged when the stored owner changed, for the live
+// settle), errVimStuck when a key shows no effect, and errRetryBefore or
+// a context error when a call fails on the way.
 func (d *daemon) settlePiVim(ctx context.Context, pane store.Pane, want vimMode) (pressed bool, err error) {
 	return d.settlePiVimChecked(ctx, pane, want, func() error { return d.safeKey(ctx, pane) })
 }

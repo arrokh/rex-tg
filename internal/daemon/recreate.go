@@ -211,24 +211,7 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 		fail("This " + name + " pane is not proven to stay open after exit. Nothing was sent; start " + name + " with the current rex-tg workflow before using /recreate.")
 		return
 	}
-	check := func() error {
-		if err := d.checkRecreateTarget(ctx, op); err != nil {
-			return err
-		}
-		if op.Runtime == agents.Claude {
-			if !op.ExpiresAt.IsZero() && !d.now().Before(op.ExpiresAt) {
-				return errors.New("the Claude exit intent expired")
-			}
-			return d.checkClaudeRecreateIdle(ctx, op)
-		}
-		if op.Runtime == agents.Codex {
-			if !op.ExpiresAt.IsZero() && !d.now().Before(op.ExpiresAt) {
-				return errors.New("the Codex exit intent expired")
-			}
-			return d.checkCodexRecreateIdle(ctx, op)
-		}
-		return nil
-	}
+	check := func() error { return d.recreateCheck(ctx, op) }
 	if runtime.settle != nil {
 		if _, err := runtime.settle(d, ctx, binding.pane, check); err != nil {
 			fail("The " + name + " input editor could not be safely settled; nothing was sent.")
@@ -320,9 +303,9 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 		}
 		return check()
 	}); err != nil {
-		if errors.Is(err, errClaudeNeutralBeforeExit) || errors.Is(err, errCodexNeutralBeforeExit) {
+		if msg, neutral := recreateExitRefusal(err, name); neutral {
 			_ = d.completeRecreateOperation(op)
-			fail("Could not verify " + name + "'s neutral empty idle prompt; nothing was sent.")
+			fail(msg)
 			return
 		}
 		d.log.Warn("recreate: exit input outcome unknown", "thread", th.ID, "runtime", op.Runtime, "err", err)
@@ -408,6 +391,54 @@ func (d *daemon) runRecreate(th store.Thread, updateID int64) {
 	reply("♻️ " + name + " resumed the same session in a new tab. This topic and its history were kept.")
 }
 
+// recreateCheck is the check run before each recreate input, settle keys
+// included: the exact idle process, the exit intent's expiry, and the
+// stored owner still paired. Folding the owner in here guards the Pi
+// vim-settle Escape keys, which press before the exit guard would stop
+// Ctrl+D, as well as the Claude/Codex idle checks.
+func (d *daemon) recreateCheck(ctx context.Context, op recreateOperation) error {
+	if err := d.checkRecreateTarget(ctx, op); err != nil {
+		return err
+	}
+	switch op.Runtime {
+	case agents.Claude:
+		if !op.ExpiresAt.IsZero() && !d.now().Before(op.ExpiresAt) {
+			return errors.New("the Claude exit intent expired")
+		}
+		if err := d.checkClaudeRecreateIdle(ctx, op); err != nil {
+			return err
+		}
+	case agents.Codex:
+		if !op.ExpiresAt.IsZero() && !d.now().Before(op.ExpiresAt) {
+			return errors.New("the Codex exit intent expired")
+		}
+		if err := d.checkCodexRecreateIdle(ctx, op); err != nil {
+			return err
+		}
+	}
+	return d.ownerGuardCheck(ctx)
+}
+
+// recreateExitRefusal classifies a triggerExit error that proves the exit
+// was not submitted: the neutral-prompt sentinels, and the owner guard
+// (changed, or could not be checked on a store read error). Those complete
+// the operation instead of leaving the exit_sent record wedging every
+// later /recreate behind a false "may have reached" alarm. For Claude and
+// Codex the exit text may already sit in the field; Enter provably was
+// not pressed, so the message says the agent was not stopped, not that
+// nothing was sent.
+func recreateExitRefusal(err error, name string) (string, bool) {
+	switch {
+	case errors.Is(err, errClaudeNeutralBeforeExit), errors.Is(err, errCodexNeutralBeforeExit):
+		return "Could not verify " + name + "'s neutral empty idle prompt; nothing was sent.", true
+	case errors.Is(err, errOwnerChanged):
+		return "The paired owner changed, so " + name + " was not stopped or relaunched. Check the pane before trying again.", true
+	case errors.Is(err, errOwnerCheck):
+		return "The paired owner could not be checked, so " + name + " was not stopped or relaunched. Check the pane and try again.", true
+	}
+	return "", false
+}
+
 type recreateRuntime struct {
 	name          string
 	adapter       agents.Adapter
@@ -427,6 +458,9 @@ func recreateRuntimeFor(rt agents.Runtime) (recreateRuntime, bool) {
 				return d.settlePiVimChecked(ctx, pane, vimNormal, check)
 			},
 			triggerExit: func(d *daemon, ctx context.Context, _ recreateOperation, pane store.Pane, _ func() error) error {
+				if err := d.ownerGuardCheck(ctx); err != nil {
+					return err
+				}
 				return d.rx.SendKeys(ctx, pane.Session, pane.Block, "ctrl+d")
 			},
 			exitAction: "Ctrl+D",

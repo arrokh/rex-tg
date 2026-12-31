@@ -805,6 +805,11 @@ func (d *daemon) openTopic(paneID, replyThread int64, source string, answer func
 		var ft telegram.ForumTopic
 		attempt := 0
 		err = d.snd.Call(sender.PriorityAlert, func(ctx context.Context, tg *telegram.Client) error {
+			if ok, err := d.ownerStillPaired(ctx); err != nil {
+				return errOwnerCheck
+			} else if !ok {
+				return errOwnerChanged
+			}
 			attempt++
 			started := time.Now()
 			t, err := tg.CreateForumTopic(ctx, chat, name)
@@ -814,6 +819,12 @@ func (d *daemon) openTopic(paneID, replyThread int64, source string, answer func
 			return err
 		})
 		if err != nil {
+			if errors.Is(err, errOwnerChanged) || errors.Is(err, errOwnerCheck) {
+				// Still answer, so rex-tg attach gets an error on the Mac;
+				// nothing is said in the old owner's chat.
+				answer("The paired owner changed or could not be checked, so no topic was made.", true)
+				return
+			}
 			d.log.Warn("topic open failed", "source", source, "runtime", string(conv.Runtime), "result", telegram.Classify(err).String())
 			switch telegram.Classify(err) {
 			case telegram.ClassUnknownOutcome:
@@ -1035,6 +1046,21 @@ func linkMarkup(label, url string) *telegram.InlineKeyboardMarkup {
 	return &telegram.InlineKeyboardMarkup{InlineKeyboard: [][]telegram.InlineKeyboardButton{{{Text: "↗ " + label, URL: url}}}}
 }
 
+// deleteUnlinkedTopic deletes a just-created topic that will not be linked
+// because the paired owner changed. A bot cannot close a private-chat
+// topic, so deletion is the close. Best effort: a failed delete leaves an
+// empty unlinked topic, logged.
+func (d *daemon) deleteUnlinkedTopic(chatID, threadID int64) {
+	d.spawn(func() {
+		err := d.snd.Call(sender.PriorityEdit, func(ctx context.Context, tg *telegram.Client) error {
+			return tg.DeleteForumTopic(ctx, chatID, threadID)
+		})
+		if err != nil && d.ctx.Err() == nil {
+			d.log.Warn("delete unlinked topic after owner change", "result", telegram.Classify(err).String())
+		}
+	})
+}
+
 // onTopicCreated links the new topic and posts the intro card and backfill.
 // It acknowledges setup only after the intro is durably in the outbox, so the
 // sender cannot publish the source-chat link before the topic is initialized.
@@ -1049,7 +1075,27 @@ func (d *daemon) onTopicCreated(e evTopicCreated) {
 		d.log.Warn("link topic: conversation", "err", err)
 		return
 	}
-	th, err := d.st.LinkTopic(ctx, e.chatID, e.threadID, conv.ID, e.name, d.now())
+	if ok, err := d.ownerStillPaired(ctx); err != nil || !ok {
+		// The owner changed between creating the topic and linking it.
+		// Do not link it to the old owner's chat; delete the empty topic
+		// instead. ready stays false, so openTopic still answers.
+		if err != nil {
+			d.log.Warn("link topic: the paired owner could not be checked; deleting the new topic", "err", err)
+		} else {
+			d.log.Warn("link topic: the paired owner changed; deleting the new topic")
+		}
+		d.deleteUnlinkedTopic(e.chatID, e.threadID)
+		return
+	}
+	// Conditional on the owner in the link transaction itself, so an
+	// unpair committing after the check above still links nothing; the
+	// empty topic is deleted the same way.
+	th, err := d.st.LinkTopicIfOwnerChat(ctx, d.kb.ownerChat.Load(), e.chatID, e.threadID, conv.ID, e.name, d.now())
+	if errors.Is(err, store.ErrOwnerNotPaired) {
+		d.log.Warn("link topic: the paired owner changed; deleting the new topic")
+		d.deleteUnlinkedTopic(e.chatID, e.threadID)
+		return
+	}
 	if err != nil {
 		d.log.Warn("link topic", "err", err)
 		return

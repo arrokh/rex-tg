@@ -174,10 +174,20 @@ func (d *daemon) onAttachAgent(e evAttachAgent) {
 		d.say(e.chatID, e.threadID, "That agent session is no longer available. Run /attach again.", nil)
 		return
 	}
+	if ok, err := d.ownerStillPaired(d.ctx); err != nil || !ok {
+		// The tap raced an unpair: do not bind the pane to the old
+		// owner's topic, and say nothing in that chat.
+		d.log.Warn("attach: the paired owner changed; not attaching", "err", err)
+		return
+	}
 	name := topicName("", conv.Runtime, conv.CWD, d.convTitle(conv))
-	th, err := d.st.AttachToTopic(d.ctx, e.paneID, e.chatID, e.threadID, conv.ID, name, d.now())
+	// Conditional on the owner in the bind transaction itself, so an
+	// unpair committing after the check above still binds nothing.
+	th, err := d.st.AttachToTopicIfOwnerChat(d.ctx, d.kb.ownerChat.Load(), e.paneID, e.chatID, e.threadID, conv.ID, name, d.now())
 	if err != nil {
 		switch {
+		case errors.Is(err, store.ErrOwnerNotPaired):
+			d.log.Warn("attach: the paired owner changed; not attaching")
 		case errors.Is(err, store.ErrTopicActive):
 			d.say(e.chatID, e.threadID, "This topic is already linked. Use /unlink first.", nil)
 		case errors.Is(err, store.ErrTopicTaken):

@@ -34,7 +34,13 @@ func (d *daemon) tickAutomations(now time.Time) {
 			d.tickEventAutomation(def, now)
 			continue
 		}
-		run, claimed, err := d.st.ClaimClockRun(d.ctx, d.ownerUser, def.ID, def.Revision, now)
+		if ok, err := d.ownerStillPaired(d.ctx); err != nil {
+			d.log.Warn("automations: check the paired owner", "id", def.ID, "err", err)
+			continue
+		} else if !ok {
+			continue
+		}
+		run, claimed, err := d.st.ClaimClockRunIfOwnerChat(d.ctx, d.kb.ownerChat.Load(), d.ownerUser, def.ID, def.Revision, now)
 		if err != nil {
 			d.log.Warn("automations: claim", "id", def.ID, "err", err)
 			continue
@@ -55,19 +61,27 @@ func (d *daemon) tickAutomations(now time.Time) {
 }
 
 func (d *daemon) tickEventAutomation(def automation.Definition, now time.Time) {
+	// Before the watched file is read or the poll deferred: after unpair
+	// the old daemon must not keep reading it or mutating poll state.
+	if ok, err := d.ownerStillPaired(d.ctx); err != nil {
+		d.log.Warn("automations: check the paired owner", "id", def.ID, "err", err)
+		return
+	} else if !ok {
+		return
+	}
 	path := def.WatchPath
 	if strings.HasPrefix(path, "~/") {
 		path = filepath.Join(d.home, path[2:])
 	}
 	sample, err := automation.ReadFileObservation(path, d.home)
 	if err != nil {
-		if deferErr := d.st.DeferAutomationPoll(d.ctx, d.ownerUser, def.ID, def.Revision, now); deferErr != nil {
+		if deferErr := d.st.DeferAutomationPollIfOwnerChat(d.ctx, d.kb.ownerChat.Load(), d.ownerUser, def.ID, def.Revision, now); deferErr != nil {
 			d.log.Warn("automations: defer event poll", "id", def.ID, "err", deferErr)
 		}
 		d.log.Warn("automations: event source unavailable", "id", def.ID, "err", err)
 		return
 	}
-	run, claimed, err := d.st.ObserveAutomation(d.ctx, d.ownerUser, def.ID, def.Revision, sample, now)
+	run, claimed, err := d.st.ObserveAutomationIfOwnerChat(d.ctx, d.kb.ownerChat.Load(), d.ownerUser, def.ID, def.Revision, sample, now)
 	if err != nil {
 		d.log.Warn("automations: observe event", "id", def.ID, "err", err)
 		return
@@ -94,6 +108,19 @@ func (d *daemon) startAutomationRun(def automation.Definition, run automation.Ru
 	}
 	d.spawn(func() {
 		defer func() { <-d.automationSlots }()
+		if ok, err := d.ownerStillPaired(d.ctx); err != nil || !ok {
+			// Claimed before unpair, not yet dispatched: skip it, so the
+			// run does not become unknown after the restart. The recorded
+			// reason tells a revocation from a store read error.
+			reason := "Skipped because the paired owner changed."
+			if err != nil {
+				reason = "Skipped because the paired owner could not be checked."
+			}
+			if _, err := d.st.SkipAutomationRun(d.ctx, run.ID, reason); err != nil {
+				d.log.Warn("automations: record owner-change skip", "id", def.ID, "err", err)
+			}
+			return
+		}
 		ctx, cancel := context.WithTimeout(d.ctx, automation.PiTextTimeout)
 		defer cancel()
 		runner := d.automationRun

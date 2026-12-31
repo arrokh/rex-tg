@@ -141,6 +141,24 @@ func switchStop(err error) string {
 	return "a key could not be sent"
 }
 
+// settingNotice queues a setting: notice only while the stored owner is
+// still the paired one: the typed row was authorized by that pairing, and
+// its result must not post to the old owner's topic after unpair. The
+// insert is conditional on the owner in its own transaction, like
+// replyTopic, so an unpair committing between a check and a plain enqueue
+// cannot leave a fresh notice behind its sweep of pending notices.
+func (d *daemon) settingNotice(thread int64, key, html string) {
+	it := store.OutboxItem{
+		ThreadID: thread, Key: key, Kind: "notice", Silent: true,
+		Parts: []store.PartContent{{Content: html, Format: store.FormatHTML}},
+	}
+	if _, _, owner, err := d.st.EnqueueIfOwnerChat(d.ctx, it, d.kb.ownerChat.Load()); err != nil {
+		d.log.Warn("enqueue setting notice", "thread", thread, "err", err)
+	} else if owner {
+		d.snd.Wake()
+	}
+}
+
 // settingTyped ends a setting change that was typed (core). It reports whether
 // the change is fine so far.
 func (d *daemon) settingTyped(thread int64, in store.Inbound, rt agents.Runtime, step agents.SwitchStep, midTurn bool) bool {
@@ -161,7 +179,7 @@ func (d *daemon) settingTyped(thread int64, in store.Inbound, rt agents.Runtime,
 		if step.Missing {
 			d.noteMissingModel(p.conv, values["model"])
 		}
-		d.notice(thread, key, "⚠️ Not changed to "+names+": "+format.Escape(format.Redact(step.Fail))+".")
+		d.settingNotice(thread, key, "⚠️ Not changed to "+names+": "+format.Escape(format.Redact(step.Fail))+".")
 		return false
 	case step.Done:
 		if len(step.Values) > 0 {
@@ -173,7 +191,7 @@ func (d *daemon) settingTyped(thread int64, in store.Inbound, rt agents.Runtime,
 				d.log.Warn("setting: end the busy window", "err", err)
 			}
 		}
-		d.notice(thread, key, done)
+		d.settingNotice(thread, key, done)
 	default:
 		cur, typed := d.controlValues(p.conv), map[string]string{}
 		for k, v := range values {
@@ -182,11 +200,11 @@ func (d *daemon) settingTyped(thread int64, in store.Inbound, rt agents.Runtime,
 			}
 		}
 		if len(typed) == 0 { // the transcript was faster
-			d.notice(thread, key, done)
+			d.settingNotice(thread, key, done)
 			return true
 		}
 		d.ctlMerge(p.conv, typed, false)
-		d.notice(thread, key, "⚙️ Typed "+names+". The agent has not confirmed it yet; Config shows it when it does.")
+		d.settingNotice(thread, key, "⚙️ Typed "+names+". The agent has not confirmed it yet; Config shows it when it does.")
 	}
 	return true
 }

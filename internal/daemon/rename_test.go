@@ -85,7 +85,15 @@ func newRenameFixture(t *testing.T, own, shared bool) *renameFixture {
 	cfg := config.Default(t.TempDir())
 	d := &daemon{st: st, ctx: ctx, rx: rx, cfg: cfg, now: time.Now, events: make(chan any, 16), regq: newJobQueue(),
 		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
-		timing: Timing{}.withDefaults()}
+		timing: Timing{}.withDefaults(), kb: &keyboardSource{}}
+	// The topic below is in chat 1; seed that paired owner, as pairing
+	// writes it, so the live-path owner recheck passes.
+	for k, v := range map[string]string{"owner_user_id": "1", "owner_chat_id": "1"} {
+		if err := st.Set(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.kb.ownerChat.Store(1)
 	go func() { // a scan that finds nothing new
 		for {
 			j, ok := d.regq.pop(ctx)

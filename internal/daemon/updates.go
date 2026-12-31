@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -59,6 +60,34 @@ func (d *daemon) fromOwner(from *telegram.User, chatID int64) bool {
 	return d.ownerUser != 0 && from != nil && from.ID == d.ownerUser && chatID == d.ownerChat
 }
 
+// intakeOwner rechecks the stored owner at intake, after fromOwner matched
+// the cached owner: unpair deletes the stored owner, but this daemon keeps
+// the old one in memory until it restarts, and its live paths must not act
+// for the revoked account in between. A read error sets d.storeErr, so the
+// update is fetched again instead of being dropped or acted on.
+func (d *daemon) intakeOwner(u telegram.Update) bool {
+	ok, err := d.ownerStillPaired(d.ctx)
+	if errors.Is(err, errCorruptOwnerChat) {
+		// A corrupt stored owner can never pass this check, so refetching
+		// would wedge intake on this update and starve every later one.
+		// Drop it instead: still fail closed (nothing acts for the cached
+		// owner), but the offset moves and each later update is dropped
+		// the same way until the store is fixed or the daemon restarts.
+		// A transient read error below keeps the refetch behavior.
+		d.log.Error("update dropped: the stored owner is corrupt; fix or unpair, then restart", "update", u.UpdateID, "err", err)
+		return false
+	}
+	if err != nil {
+		d.storeErr = fmt.Errorf("check the paired owner for update %d: %w", u.UpdateID, err)
+		return false
+	}
+	if !ok {
+		d.log.Info("update dropped: the paired owner changed", "update", u.UpdateID)
+		return false
+	}
+	return true
+}
+
 // record stores an update before it is handled. inserted is false when the
 // update was stored before (a repeat after a restart); err is a store error.
 func (d *daemon) record(u telegram.Update, m *telegram.Message, kind, body string, threadID int64, state string) (inserted bool, err error) {
@@ -114,6 +143,9 @@ func (d *daemon) onMessage(u telegram.Update) {
 			return
 		}
 		d.log.Info("update dropped: not the owner", "update", u.UpdateID, "from", m.From.ID)
+		return
+	}
+	if !d.intakeOwner(u) {
 		return
 	}
 	if m.WebAppData != nil {
@@ -214,6 +246,9 @@ func (d *daemon) onEdited(u telegram.Update) {
 	if m.From == nil || !d.fromOwner(m.From, m.Chat.ID) {
 		return
 	}
+	if !d.intakeOwner(u) {
+		return
+	}
 	if !d.recorded(u, m, "other", "", 0, store.InboundDone) {
 		return
 	}
@@ -228,6 +263,10 @@ func (d *daemon) onEdited(u telegram.Update) {
 func (d *daemon) onCallback(u telegram.Update) {
 	cb := u.CallbackQuery
 	if cb.Message == nil || !d.fromOwner(&cb.From, cb.Message.Chat.ID) {
+		d.answerCallback(cb.ID, "", false)
+		return
+	}
+	if !d.intakeOwner(u) {
 		d.answerCallback(cb.ID, "", false)
 		return
 	}

@@ -130,6 +130,11 @@ var ErrAgentNotRunning = errors.New("store: agent is no longer running in that p
 // ErrTopicOutboxSending is returned when a topic has a message already in flight.
 var ErrTopicOutboxSending = errors.New("store: topic has a message in flight")
 
+// ErrOwnerNotPaired is returned by the IfOwnerChat writes when the chat is
+// no longer the paired owner's chat in the store (unpaired, or a different
+// account paired since): nothing was written.
+var ErrOwnerNotPaired = errors.New("store: chat is not the paired owner")
+
 const kvSchemaVersion = "schema_version"
 
 type migration struct {
