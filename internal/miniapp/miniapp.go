@@ -6,7 +6,7 @@
 // checks who asks and renders them.
 //
 // Mini App API requests carry either Telegram-signed init data or the current
-// keyboard key. External Bookmarks, Whole answers, and HTML, video, and PDF
+// keyboard key. External Bookmarks, Whole answers, and HTML, video, audio, and PDF
 // previews instead check the owner's Tailscale login and never accept the Mini
 // App key in their URLs. Keyboard-key Annotate sends and bookmark writes
 // additionally require the owner's verified Tailscale login. The page shell
@@ -44,7 +44,7 @@ import (
 
 // Page is what the Mini App shows.
 type Page struct {
-	InitialFile string `json:"initial_file,omitempty"` // a path relative to the Files browser root
+	InitialFile string `json:"initial_file,omitempty"` // a path relative to the Files browser root, or a whole path outside it
 	Kind        string `json:"kind"`                   // answer, diff, screen, files, changes, project, control, config, annotate, templates, or bookmarks
 	Title       string `json:"title"`                  // a short title
 	Text        string `json:"text"`                   // Markdown (an answer) or a unified diff
@@ -95,21 +95,22 @@ type Server struct {
 	secret        []byte       // HMAC key from the bot token
 	owner         func() int64 // the paired owner's user id (0: none)
 	load          func(id string) (Page, bool)
-	screen        func(Page) Screen    // nil: no live screen
-	files         func() bool          // whether the file browser is on (nil: off)
-	changes       func() bool          // whether the changes view is on (nil: off)
-	turn          func(Page) TurnRange // the last turn of a changes page's topic (nil: none)
-	redact        func(string) string  // cleans a file's text before it is shown
-	views         viewCache            // the redacted views of the files shown last
-	control       Control              // the control panel (nil: off)
-	home          string               // where the control panel's folder explorer starts
-	attach        Attacher             // rex-tg attach (nil: off)
-	launch        Launcher             // the keyboard buttons' pages (nil: off)
-	keyOK         func(string) bool    // checks the keyboard's key (nil: no key works)
-	annot         Annotations          // the Annotate page (nil: off)
-	config        Configurator         // topic/session settings (nil: off)
-	templates     TemplateRepository   // shared message templates (nil: off)
-	bookmarks     Bookmarks            // global saved messages (nil: off)
+	screen        func(Page) Screen                     // nil: no live screen
+	files         func() bool                           // whether the file browser is on (nil: off)
+	places        func(path, dir string) (string, bool) // where a named file outside a page's folder may be (nil: nowhere)
+	changes       func() bool                           // whether the changes view is on (nil: off)
+	turn          func(Page) TurnRange                  // the last turn of a changes page's topic (nil: none)
+	redact        func(string) string                   // cleans a file's text before it is shown
+	views         viewCache                             // the redacted views of the files shown last
+	control       Control                               // the control panel (nil: off)
+	home          string                                // where the control panel's folder explorer starts
+	attach        Attacher                              // rex-tg attach (nil: off)
+	launch        Launcher                              // the keyboard buttons' pages (nil: off)
+	keyOK         func(string) bool                     // checks the keyboard's key (nil: no key works)
+	annot         Annotations                           // the Annotate page (nil: off)
+	config        Configurator                          // topic/session settings (nil: off)
+	templates     TemplateRepository                    // shared message templates (nil: off)
+	bookmarks     Bookmarks                             // global saved messages (nil: off)
 	dashboard     func(context.Context, string, string) (metrics.Report, error)
 	analysis      func(context.Context, metrics.AnalysisQuery) (metrics.Analysis, error)
 	tailnet       bool          // refuse a request that did not come from the tailnet
@@ -163,6 +164,14 @@ func (s *Server) WithFiles(on func() bool, redact func(string) string) *Server {
 	return s
 }
 
+// WithPlaces lets a page open a file outside its folder when the page's answer
+// names it. place returns where the file really is, when that is a place that
+// rex-tg may show files from; dir is the page's folder.
+func (s *Server) WithPlaces(place func(path, dir string) (real string, ok bool)) *Server {
+	s.places = place
+	return s
+}
+
 // WithChanges turns on the changes view while on() is true. redact cleans
 // a diff before it is shown. turn returns the last turn of a page's topic
 // (nil: no BaseTurn).
@@ -199,7 +208,7 @@ func (s *Server) WithTailnetOnly(on bool) *Server {
 // Logins decides which Tailscale logins may open pages with the buttons'
 // key, so that in a shared tailnet another person's device cannot use a key
 // that leaked (the daemon keeps them). It also authorizes external bookmarks,
-// Whole answers, HTML, video, and PDF previews without putting the key in the URL.
+// Whole answers, HTML, video, audio, and PDF previews without putting the key in the URL.
 // Used with WithTailnetOnly.
 type Logins interface {
 	// Owner notes a login whose request carried the owner's own Telegram
@@ -215,7 +224,7 @@ type Logins interface {
 }
 
 // WithLogins checks owner Tailscale identities for button-key requests and
-// external bookmarks, Whole answers, HTML, video, and PDF previews.
+// external bookmarks, Whole answers, HTML, video, audio, and PDF previews.
 func (s *Server) WithLogins(l Logins) *Server {
 	s.logins = l
 	return s
@@ -314,7 +323,7 @@ var (
 // /api/page?id=…, /api/screen?id=…, /api/files?id=…&path=…,
 // /external/bookmarks (owner-authenticated Bookmarks page),
 // /external/answer?id=… (owner-authenticated Whole answer page),
-// /external/file?id=…&path=… (owner-authenticated HTML, video, or PDF),
+// /external/file?id=…&path=… (owner-authenticated HTML, video, audio, or PDF),
 // POST /api/terminal?id=… and /api/terminal/ws (terminal.go),
 // /api/changes?id=…&base=…[&path=…][&new=1], /api/bookmarks?id=…&topic=…&before=…,
 // GET and POST /api/bookmark?id=…&bookmark=…, local browser bootstrap at
@@ -591,6 +600,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	}
 	out["can_open_external_html"] = s.externalFileAvailable(p)
 	out["can_open_external_video"] = s.externalFileAvailable(p)
+	out["can_open_external_audio"] = s.externalFileAvailable(p)
 	out["can_open_external_pdf"] = s.externalFileAvailable(p)
 	out["can_open_external_bookmarks"] = p.Kind == KindBookmarks && s.externalBookmarksAvailable(tailnetLogin(r))
 	out["can_open_external_answer"] = p.Kind == KindAnswer && s.externalAnswerAvailable(tailnetLogin(r))
@@ -639,6 +649,9 @@ func offeredFileForPage(p Page, rel string) string {
 	if p.Kind == KindFiles && p.InitialFile != "" && cleanFilePath(rel) == cleanFilePath(p.InitialFile) {
 		return p.InitialFile
 	}
+	if p.Kind == KindAnswer && namesFile(p.Text, p.Dir, rel) {
+		return cleanFilePath(rel)
+	}
 	return ""
 }
 
@@ -662,7 +675,8 @@ func (s *Server) fileView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"This file link is not valid."}`, http.StatusNotFound)
 		return
 	}
-	v, err := s.readFile(r, p.Dir, rel, offeredFileForPage(p, rel))
+	in, rel, shown := s.linkedFile(p, rel)
+	v, err := s.readFile(r, in.Dir, rel, offeredFileForPage(in, rel))
 	if errors.Is(err, errSlowRead) {
 		http.Error(w, slowReadText("this file or folder"), http.StatusServiceUnavailable)
 		return
@@ -674,6 +688,13 @@ func (s *Server) fileView(w http.ResponseWriter, r *http.Request) {
 	if err != nil || (linkedPage && v.Dir) {
 		http.Error(w, `{"error":"This file is not there, or it is hidden."}`, http.StatusNotFound)
 		return
+	}
+	if shown != "" {
+		if v.Dir { // only a file can be named
+			http.Error(w, `{"error":"This file is not there, or it is hidden."}`, http.StatusNotFound)
+			return
+		}
+		v.Path = shown
 	}
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -805,7 +826,7 @@ func (s *Server) externalFileAvailable(p Page) bool {
 	return p.Kind == KindFiles || p.Kind == KindProject || p.Kind == KindAnswer || p.Kind == KindAnnotate
 }
 
-// externalFile opens one HTML, video, or PDF file for an authenticated owner
+// externalFile opens one HTML, video, audio, or PDF file for an authenticated owner
 // device. It deliberately does not accept the Mini App key or Telegram init
 // data in the URL; Tailscale Serve supplies the login identity.
 func (s *Server) externalFile(w http.ResponseWriter, r *http.Request) {
@@ -826,6 +847,7 @@ func (s *Server) externalFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	p, rel, _ = s.linkedFile(p, rel)
 	if ext == ".html" || ext == ".htm" {
 		externalHTMLHeaders(w)
 		s.externalHTMLFile(w, r, p, rel)
@@ -835,18 +857,21 @@ func (s *Server) externalFile(w http.ResponseWriter, r *http.Request) {
 		s.externalPDFFile(w, r, p, rel)
 		return
 	}
-	if _, ok := videoTypes[ext]; !ok {
+	media, ok := mediaType(ext)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	f, info, err := openExternalVideo(r.Context(), p.Dir, rel, offeredFileForPage(p, rel))
+	f, info, err := openExternalMedia(r.Context(), p.Dir, rel, offeredFileForPage(p, rel))
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
 	h := w.Header()
-	h.Set("Content-Type", videoTypes[ext])
+	h.Set("Content-Type", media)
+	// A long video on a slow phone takes longer than the server's usual limit.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Minute))
 	h.Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": filepath.Base(rel)}))
 	h.Set("Accept-Ranges", "bytes")
 	h.Set("Cache-Control", "no-store")

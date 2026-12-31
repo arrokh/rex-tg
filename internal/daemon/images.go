@@ -142,6 +142,11 @@ func findImages(md, home, cwd string) []string { return findFiles(md, home, cwd,
 
 // findFiles is findImages for the files with the extensions exts.
 func findFiles(md, home, cwd string, exts map[string]bool) []string {
+	return findFilesThat(md, home, cwd, exts, func(_ string, size int64) bool { return size <= maxImageBytes })
+}
+
+// findFilesThat is findFiles with a check of its own for the size.
+func findFilesThat(md, home, cwd string, exts map[string]bool, fits func(path string, size int64) bool) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, c := range imageCandidates(md) {
@@ -155,7 +160,7 @@ func findFiles(md, home, cwd string, exts map[string]bool) []string {
 		}
 		seen[real] = true
 		fi, err := os.Stat(real)
-		if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.Size() > maxImageBytes {
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || !fits(p, fi.Size()) {
 			continue
 		}
 		out = append(out, p)

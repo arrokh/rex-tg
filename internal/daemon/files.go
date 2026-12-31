@@ -41,14 +41,27 @@ func fileOfferKey(thread int64, key string) string { return fmt.Sprintf("files:%
 type fileOffer struct {
 	At       int64    `json:"at"` // unix seconds
 	Paths    []string `json:"paths"`
-	CWD      string   `json:"cwd,omitempty"`      // the agent's folder, for the check at the tap
-	Previews []string `json:"previews,omitempty"` // private Mini App file pages, by path index
+	CWD      string   `json:"cwd,omitempty"`       // the agent's folder, for the check at the tap
+	Previews []string `json:"previews,omitempty"`  // private Mini App file pages, by path index
+	TooLarge []bool   `json:"too_large,omitempty"` // over Telegram's upload limit, by path index: preview only
+}
+
+// offerExts returns the extensions of the files that an answer offers: the
+// types in send_files, and the video and audio types when send_media is on.
+func (d *daemon) offerExts() map[string]bool {
+	exts := sendExts(false, d.cfg.Display.SendFiles)
+	if len(exts) > 0 && d.cfg.Display.SendMedia { // an empty send_files turns the offers off
+		for _, x := range miniapp.MediaExts() {
+			exts[x] = true
+		}
+	}
+	return exts
 }
 
 // fileOfferItem makes the offer of the files a final answer names, or
 // reports that there is none (core). It keeps the paths in the store first.
 func (d *daemon) fileOfferItem(th store.Thread, a turn.Post) (store.OutboxItem, bool) {
-	exts := sendExts(false, d.cfg.Display.SendFiles)
+	exts := d.offerExts()
 	if len(exts) == 0 || th.CurrentConversationID == 0 {
 		return store.OutboxItem{}, false
 	}
@@ -57,23 +70,33 @@ func (d *daemon) fileOfferItem(th store.Thread, a turn.Post) (store.OutboxItem, 
 		return store.OutboxItem{}, false
 	}
 	home, _ := os.UserHomeDir()
-	paths := groupFileOfferPaths(findFiles(a.Markdown, home, conv.CWD, exts))
+	browse := d.miniAppReady() && d.cfg.MiniApp.Files && filepath.IsAbs(conv.CWD) && filepath.Clean(conv.CWD) != string(filepath.Separator)
+	// The Files page has the agent's folder as its root. A file outside it
+	// opens by its whole path, and only that file.
+	pagePath := func(path string) string {
+		if rel, err := filepath.Rel(conv.CWD, path); err == nil && filepath.IsLocal(rel) {
+			return filepath.ToSlash(rel)
+		}
+		return path
+	}
+	paths := groupFileOfferPaths(findFilesThat(a.Markdown, home, conv.CWD, exts, func(path string, size int64) bool {
+		return size <= maxImageBytes || browse && miniapp.IsMedia(path) // the Mini App streams media of any size
+	}))
 	if len(paths) == 0 {
 		return store.OutboxItem{}, false
 	}
 	key := a.Key + ":files"
-	o := fileOffer{At: d.now().Unix(), Paths: paths, CWD: conv.CWD}
-	if d.miniAppReady() && d.cfg.MiniApp.Files && filepath.IsAbs(conv.CWD) && filepath.Clean(conv.CWD) != string(filepath.Separator) {
-		o.Previews = make([]string, len(paths))
-		for i, path := range paths {
-			rel, err := filepath.Rel(conv.CWD, path)
-			if err != nil || !filepath.IsLocal(rel) {
-				continue // outside the Files browser root; attachment only
-			}
-			id, err := d.savePageOf(miniapp.Page{Kind: miniapp.KindFiles, Title: "📂 " + filepath.Base(conv.CWD), Thread: th.ID, Conv: conv.ID, Dir: conv.CWD, InitialFile: filepath.ToSlash(rel)})
-			if err == nil {
-				o.Previews[i] = id
-			}
+	o := fileOffer{At: d.now().Unix(), Paths: paths, CWD: conv.CWD, Previews: make([]string, len(paths)), TooLarge: make([]bool, len(paths))}
+	for i, path := range paths {
+		if fi, err := os.Stat(path); err == nil {
+			o.TooLarge[i] = fi.Size() > maxImageBytes
+		}
+		if !browse {
+			continue // attachment only
+		}
+		id, err := d.savePageOf(miniapp.Page{Kind: miniapp.KindFiles, Title: "📂 " + filepath.Base(conv.CWD), Thread: th.ID, Conv: conv.ID, Dir: conv.CWD, InitialFile: pagePath(path)})
+		if err == nil {
+			o.Previews[i] = id
 		}
 	}
 	b, _ := json.Marshal(o)
@@ -94,6 +117,9 @@ func (d *daemon) fileOfferItem(th store.Thread, a turn.Post) (store.OutboxItem, 
 		sb.WriteString(strconv.Itoa(i+1) + ". <code>" + esc(format.Truncate(filepath.Base(p), maxShownPath)) + "</code>")
 		if fi, err := os.Stat(p); err == nil {
 			sb.WriteString("\n   " + sizeText(fi.Size()))
+			if o.TooLarge[i] {
+				sb.WriteString(", preview only: too large to send")
+			}
 		}
 		lastDir = dir
 	}
@@ -165,10 +191,12 @@ func fileOfferMarkup(st *store.Store, base string) func(store.Part) *telegram.In
 					Text: "👁 " + number, WebApp: &telegram.WebAppInfo{URL: miniAppURL(base, o.Previews[i])},
 				})
 			}
-			row = append(row, telegram.InlineKeyboardButton{
-				Text:         "📎 " + number,
-				CallbackData: fmt.Sprintf("%s:%d:%d", fileOfferData, p.OutboxID, i),
-			})
+			if i >= len(o.TooLarge) || !o.TooLarge[i] {
+				row = append(row, telegram.InlineKeyboardButton{
+					Text:         "📎 " + number,
+					CallbackData: fmt.Sprintf("%s:%d:%d", fileOfferData, p.OutboxID, i),
+				})
+			}
 			// Telegram limits copied text to 256 UTF-16 characters. Do not
 			// let a long path make the entire offer keyboard invalid.
 			if format.UTF16Len(o.Paths[i]) <= 256 {
