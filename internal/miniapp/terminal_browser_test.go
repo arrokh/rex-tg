@@ -173,6 +173,106 @@ func TestTerminalTouchScroll(t *testing.T) {
 	wait("!window.rexTerminal") // a browser goes back to the page before
 }
 
+// The phone's keyboard stays when a key of the row is tapped, and does not make
+// the pane lower. A note of Claude Code gets the rows that it needs, and its
+// choices are buttons.
+func TestTerminalKeyboardAndNote(t *testing.T) {
+	ft := &fakeTerminal{events: make(chan TerminalEvent, 8)}
+	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) {
+		return Page{Kind: KindScreen, Title: "api", Thread: 7}, id == "sc"
+	}, nil).WithLaunch(&fakeLauncher{}, func(k string) bool { return k == testKey }).
+		WithTailnetOnly(true).WithLogins(&fakeLogins{allow: map[string]bool{"me@example.com": true}}).WithTerminal(ft, "mac.example.ts.net:8443")
+	handler := s.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Tailscale-User-Login", "me@example.com")
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	b := newPhone(t)
+	size := func() (cols, rows int) {
+		ft.mu.Lock()
+		defer ft.mu.Unlock()
+		return ft.cols, ft.rows
+	}
+	did := func() string { ft.mu.Lock(); defer ft.mu.Unlock(); return strings.Join(ft.did, "|") }
+	rule := strings.Repeat("─", 40)
+	// screen draws lines at the end of the pane, as Rex does after a new size.
+	screen := func(note ...string) {
+		cols, rows := size()
+		lines := append(note, "", rule, "❯ ", rule, "  ? for shortcuts")
+		ft.events <- TerminalEvent{Cols: cols, Rows: rows}
+		ft.events <- TerminalEvent{Data: []byte(fmt.Sprintf("\x1b[2J\x1b[%d;1H", rows-len(lines)+1) + strings.Join(lines, "\r\n") + "\x1b[2A\x1b[3G")}
+	}
+	b.ab("", "open", server.URL+"/app?p=sc&k="+testKey)
+	b.wait("!!window.rexTerminal")
+	ft.events <- TerminalEvent{Seed: []byte("ready\r\n")}
+	b.wait(`document.body.textContent.includes("Live")`)
+	_, high := size()
+	screen("\xe2\x8f\xba Fixed it")
+	b.wait(`document.querySelector(".xterm-rows").textContent.includes("● Fixed it")`)
+
+	const input = `document.querySelector(".terminal-box textarea")`
+	const box = `document.querySelector(".terminal-box")`
+	b.eval(`window.__tap = (b, dx) => { const r = b.getBoundingClientRect(), x = r.left + 9, y = r.top + 9;
+		const send = (type, x) => { const t = new Touch({ identifier: 1, target: b, clientX: x, clientY: y }); const e = new TouchEvent(type, { touches: type === "touchend" ? [] : [t], changedTouches: [t], bubbles: true, cancelable: true }); b.dispatchEvent(e); return e.defaultPrevented; };
+		send("touchstart", x); if (dx) { send("touchmove", x + dx); } return send("touchend", x + (dx || 0)); };
+		window.__key = l => document.querySelector('.terminal-keys button[aria-label="' + l + '"]'); true`)
+	b.eval(input + `.focus(); true`)
+	b.ab("", "set", "viewport", "390", "500") // the keyboard is there
+	b.wait(`document.querySelector(".terminal-bar").classList.contains("above-keyboard")`)
+	b.check("a tap on a key makes no click, so the keyboard stays", `__tap(__key("Escape")) && document.activeElement === `+input)
+	b.check("a finger that scrolls the keys types nothing", `!__tap(__key("Tab"), 40)`)
+	b.eval(`new Promise(r => setTimeout(() => r(true), 300))`)
+	if got := did(); !strings.HasSuffix(got, "type \x1b") {
+		t.Fatalf("keys: %q", got)
+	}
+	if _, rows := size(); rows != high {
+		t.Fatalf("the keyboard made the pane %d rows, want %d", rows, high)
+	}
+	b.check("the page shows the input above the keyboard", `(() => { const e = `+box+`; return e.scrollTop > 0 && e.scrollTop >= e.scrollHeight - e.clientHeight - 1 })()`)
+	helper, err := os.ReadFile("testdata/terminal-touch.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.eval(string(helper) + "\ntrue")
+	b.eval(`window.__was = ` + box + `.scrollTop; __touch(4, true).then(() => true)`)
+	b.check("a finger moves the page over the hidden rows", box+`.scrollTop < window.__was - 20`)
+	b.eval(`window.__below = ` + box + `.scrollHeight - ` + box + `.scrollTop; true`)
+
+	// A note that does not fit gets more rows, and then its choices are buttons.
+	const buttons = `[...document.querySelectorAll(".terminal-choices:not([hidden]) button")].map(b => b.textContent).join("|")`
+	screen("  Heads up · Old records go away.", "", "  - Refunds need them.", "↓ 13 more")
+	deadline := time.Now().Add(5 * time.Second)
+	for _, rows := size(); rows < high+13; _, rows = size() {
+		if time.Now().After(deadline) {
+			t.Fatalf("a cut note got %d rows, had %d", rows, high)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	b.check("no buttons for a cut note", buttons+` === ""`)
+	b.check("the place that the finger chose stays, counted from the end", `(() => { const e = `+box+`; return Math.abs(window.__below - (e.scrollHeight - e.scrollTop)) < 2 })()`)
+	b.eval(`__touch(-30, true).then(() => true)`) // back to the end
+	screen("  Heads up · Old records go away.", "", "  - Refunds need them.", "", "  1: Understood   2: Chat in main session", "  0: Dismiss")
+	b.wait(buttons + ` === "Understood|Chat in main session|Dismiss"`)
+	if shot := os.Getenv("TERMINAL_SHOT"); shot != "" {
+		b.ab("", "screenshot", shot)
+	}
+	b.check("the keyboard stays for a choice, too", `__tap(document.querySelectorAll(".terminal-choices button")[2]) && document.activeElement === `+input)
+	b.wait(`!document.querySelector(".terminal-choices button").disabled`)
+	if got := did(); !strings.Contains(got, "note 0 Dismiss") {
+		t.Fatalf("the choice did not arrive: %q", got)
+	}
+	screen("done")
+	b.wait(buttons + ` === ""`)
+	deadline = time.Now().Add(6 * time.Second)
+	for _, rows := size(); rows != high; _, rows = size() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the pane keeps %d rows after the note, want %d", rows, high)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // phone is Chromium with the size and the touch of a phone.
 type phone struct {
 	t       *testing.T
@@ -209,7 +309,13 @@ func (b *phone) ab(input string, args ...string) string {
 }
 
 func (b *phone) eval(js string) string { b.t.Helper(); return b.ab(js, "eval", "--stdin") }
-func (b *phone) wait(js string)        { b.t.Helper(); b.ab("", "wait", "--fn", js) }
+func (b *phone) wait(js string) {
+	b.t.Helper()
+	if out, err := b.run("", "wait", "--fn", js); err != nil {
+		state, _ := b.run(`JSON.stringify({text: document.body.innerText.slice(-900)})`, "eval", "--stdin")
+		b.t.Fatalf("waiting for %s: %v\n%s\n%s", js, err, out, state)
+	}
+}
 func (b *phone) check(what, js string) {
 	b.t.Helper()
 	if got := b.eval(js); got != "true" {

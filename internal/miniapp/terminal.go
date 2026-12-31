@@ -33,6 +33,9 @@ type Terminal interface {
 	Release()                     // gives the pane back to the Mac
 	Lock() string                 // why typing is off now; "" when it is on
 	Input(data string) InputResult
+	// AnswerNote answers Claude Code's note on the screen with the choice of
+	// this key and label. It returns why it did not, or "".
+	AnswerNote(key, label string) string
 	Close()
 }
 
@@ -140,19 +143,21 @@ func (s *Server) redeemTerminal(ticket string) (terminalTicket, bool) {
 // terminalIn is a text message from the page. Typed data comes as binary
 // messages, one answer each.
 type terminalIn struct {
-	Type   string `json:"type"` // "", size, or release
+	Type   string `json:"type"` // "", size, release, or note
 	Ticket string `json:"ticket"`
 	Cols   int    `json:"cols"`
 	Rows   int    `json:"rows"`
+	Key    string `json:"key"`   // note: the digit
+	Label  string `json:"label"` // note: the words of the choice
 }
 
 // terminalOut is a text message to the page. The seed and the output are
 // binary messages; a seed message comes before the seed.
 type terminalOut struct {
-	Type   string `json:"type"` // size, seed, exit, lock, input, or error
+	Type   string `json:"type"` // size, seed, exit, lock, input, note, or error
 	Cols   int    `json:"cols,omitempty"`
 	Rows   int    `json:"rows,omitempty"`
-	Reason string `json:"reason,omitempty"` // lock: "" when typing is on
+	Reason string `json:"reason,omitempty"` // lock: "" when typing is on; note: "" when it was answered
 	Result string `json:"result,omitempty"` // input: typed, refused, or unknown
 }
 
@@ -310,6 +315,12 @@ func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request) {
 				_ = t.Resize(c.Cols, c.Rows)
 			case "release":
 				t.Release()
+			case "note":
+				reason := "This page may not type any more."
+				if ticket.ok() {
+					reason = t.AnswerNote(c.Key, c.Label)
+				}
+				say(terminalOut{Type: "note", Reason: reason})
 			}
 		}
 	}

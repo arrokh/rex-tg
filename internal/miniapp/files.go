@@ -173,6 +173,47 @@ func cleanFilePath(rel string) string {
 	return strings.Trim(path.Clean("/"+filepath.ToSlash(rel)), "/")
 }
 
+// namingAnswer returns an Annotate page as the page of the answer that names the
+// file rel, so that the file opens as it does from a whole answer. It reads the
+// answers only for a file that needs a name: one that Git ignores, or one
+// outside the page's folder.
+func (s *Server) namingAnswer(ctx context.Context, p Page, rel string) Page {
+	if p.Kind != KindAnnotate || s.annot == nil {
+		return p
+	}
+	rel = pageFilePath(p.Dir, rel)
+	full, whole := wholePath(rel)
+	if !whole {
+		base, err := filepath.EvalSymlinks(p.Dir)
+		if clean := cleanFilePath(rel); err != nil || clean == "" || !inRepo(ctx, base) || !ignored(ctx, base, []string{clean})[clean] {
+			return p
+		}
+	}
+	for before, page := int64(0), 0; page < namingPages; page++ {
+		items, more, err := s.annot.Answers(ctx, p.Thread, p.Conv, before, namingAnswers)
+		if err != nil {
+			return p
+		}
+		for _, it := range items {
+			before = it.ID
+			if whole && namesWhole(it.Markdown, full) || !whole && namesFile(it.Markdown, p.Dir, rel) {
+				p.Kind, p.Text = KindAnswer, it.Markdown
+				return p
+			}
+		}
+		if !more || len(items) == 0 {
+			break
+		}
+	}
+	return p
+}
+
+// The newest answers that namingAnswer looks at.
+const (
+	namingAnswers = 50
+	namingPages   = 4
+)
+
 // linkedFile finds the file that a link on page p opens. Its path is relative
 // to the page's folder, or whole. A file outside that folder opens only when
 // the page's answer names it and the daemon allows its place (WithPlaces); in

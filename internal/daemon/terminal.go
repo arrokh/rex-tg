@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"rex-tg/internal/agents"
 	"rex-tg/internal/miniapp"
 	"rex-tg/internal/registry"
 	"rex-tg/internal/rex"
@@ -225,6 +226,26 @@ func (t *paneTerminal) Input(data string) miniapp.InputResult {
 	default:
 		return miniapp.InputUnknown
 	}
+}
+
+// AnswerNote reads the screen first, so that the topic's message knows this very
+// note, and then does what the button under that message does.
+func (t *paneTerminal) AnswerNote(key, label string) string {
+	d := t.d
+	th, err := d.st.Thread(d.ctx, t.thread)
+	if err != nil {
+		return "Not sent: this topic is gone."
+	}
+	conv, err := d.st.Conversation(d.ctx, th.CurrentConversationID)
+	if err != nil || conv.Runtime != agents.Claude || conv.ID != t.pane.ConversationID {
+		return "Not sent: the agent session changed."
+	}
+	d.checkNote(th, conv, t.pane, true)
+	r := d.noteRecord(th.ID)
+	if text, failed := d.answerNote(th, r.Msg, key, choiceHash(r.Note.Head+label)); failed {
+		return text
+	}
+	return ""
 }
 
 // typedInTerminal tells whether a prompt that rex-tg did not type itself came

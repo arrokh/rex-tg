@@ -892,7 +892,11 @@
     bar.classList.toggle("phone", touchOnly);
     bar.appendChild(keys);
     bar.appendChild(close);
-    [box, notice, bar].forEach(function (n) { page.appendChild(n); });
+    var choices = el("div", "terminal-choices");
+    choices.hidden = true;
+    choices.setAttribute("role", "group");
+    choices.setAttribute("aria-label", "Answers to the note");
+    [box, notice, choices, bar].forEach(function (n) { page.appendChild(n); });
 
     var ws = null, open = false, paused = false, ctrl = false, lock = "", pending = 0, wait = 700, timer = null, sent = "", shown = "";
     var seeded = false, failed = 0, dead = false;
@@ -934,11 +938,38 @@
       say("");
     }
 
-    // The pane takes the size of this page.
+    // The pane takes the size of this page. It can be higher than what the page
+    // shows: the phone's keyboard does not make it lower, because a program then
+    // hides lines, and a cut note gets the rows that it needs (watchNote). The
+    // finger moves the page over the rest.
+    var fullHeight = 0, tall = 0, follow = true;
+    function cellHeight() { return term._core._renderService.dimensions.css.cell.height; }
+    function inside() {
+      var style = getComputedStyle(box);
+      return box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    }
     function size() {
       var cell = term._core._renderService.dimensions.css.cell, style = getComputedStyle(box);
-      var w = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), h = box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-      return { cols: Math.min(400, Math.max(20, Math.floor(w / cell.width))), rows: Math.min(200, Math.max(4, Math.floor(h / cell.height))) };
+      var w = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), h = inside();
+      if (touchOnly) {
+        if (!lowered()) { fullHeight = Math.max(fullHeight, h + choices.offsetHeight); }
+        h = Math.max(h, fullHeight);
+      }
+      return { cols: Math.min(400, Math.max(20, Math.floor(w / cell.width))), rows: Math.min(200, Math.max(4, Math.floor(h / cell.height), tall)) };
+    }
+    // fit gives the terminal all of its rows, and shows its end. When the cursor
+    // is above that, it shows the cursor. A place that the finger chose stays.
+    function fit() {
+      var need = Math.ceil(term.rows * cellHeight()), over = need > inside(), height = over ? need + "px" : "";
+      if (term.element.style.height !== height) {
+        var below = box.scrollHeight - box.scrollTop; // new rows come at the top: the text stands at the end
+        term.element.style.height = height;
+        box.scrollTop = box.scrollHeight - below;
+      }
+      if (!over) { follow = true; }
+      if (!follow) { return; }
+      var end = box.scrollHeight - box.clientHeight, cursor = (term.buffer.active.cursorY - 1) * cellHeight();
+      box.scrollTop = Math.max(0, Math.min(end, cursor));
     }
     function sendSize(force) {
       if (!open || document.hidden) { return; }
@@ -956,7 +987,11 @@
         d = String.fromCharCode(d.toUpperCase().charCodeAt(0) & 31);
         setCtrl(false);
       }
-      if (!report) { stopCoast(); }
+      if (!report) {
+        stopCoast();
+        follow = true;
+        fit();
+      }
       if (lock) { return; }
       if (d === "\x1a") { say("Ctrl+Z is off here: it would stop the agent."); return; }
       if (!open || ws.readyState !== 1) {
@@ -1010,6 +1045,7 @@
       dead = true;
       clearTimeout(timer);
       clearTimeout(settle);
+      clearTimeout(noteTimer);
       stopScroll();
       window.removeEventListener("resize", layout);
       if (window.visualViewport) {
@@ -1034,16 +1070,22 @@
       wait = Math.min(5000, wait * 1.6);
     }
     function message(data) {
-      if (typeof data !== "string") { term.write(new Uint8Array(data)); return; }
+      if (typeof data !== "string") { term.write(plainSymbols(new Uint8Array(data))); return; }
       var m = JSON.parse(data);
       if (m.type === "size") {
         shown = m.cols + "x" + m.rows;
         term.resize(m.cols, m.rows);
+        fit();
+      } else if (m.type === "note") {
+        noteBusy = false;
+        if (m.reason) { say(m.reason); }
+        watchNote();
       } else if (m.type === "seed") {
         if (viewKind) { shownSoon(); }
         wait = 700;
         seeded = true;
         stopCoast();
+        symbolRest = null;
         term.reset();
         setStatus("● Live");
       } else if (m.type === "lock") {
@@ -1065,10 +1107,39 @@
       ctrl = on;
       ctrlKey.setAttribute("aria-pressed", String(on));
     }
+    // onTap runs a button and leaves the phone's keyboard as it is. iOS moves the
+    // focus with the click that it makes of a touch, and the keyboard closes. So
+    // the end of a touch is the tap here, and no click follows. A finger that
+    // moves scrolls the keys. A mouse, a keyboard, and a screen reader click.
+    function onTap(b, run) {
+      var from = null;
+      function go() {
+        var typing = document.activeElement === input;
+        run();
+        if (typing && document.activeElement !== input) { input.focus({ preventScroll: true }); }
+      }
+      b.addEventListener("pointerdown", function (e) { e.preventDefault(); });
+      b.addEventListener("mousedown", function (e) { e.preventDefault(); });
+      b.addEventListener("touchstart", function (e) {
+        var t = e.touches[0];
+        from = e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null;
+      }, { passive: true });
+      b.addEventListener("touchmove", function (e) {
+        var t = e.touches[0];
+        if (from && Math.abs(t.clientX - from.x) + Math.abs(t.clientY - from.y) > 10) { from = null; }
+      }, { passive: true });
+      b.addEventListener("touchcancel", function () { from = null; });
+      b.addEventListener("touchend", function (e) {
+        if (!from || !e.cancelable) { return; }
+        from = null;
+        e.preventDefault();
+        if (!b.disabled) { go(); }
+      }, { passive: false });
+      b.addEventListener("click", go);
+    }
     function key(text, label, run) {
       var b = optionButton(text, label);
-      b.addEventListener("pointerdown", function (e) { e.preventDefault(); }); // keep the keyboard open
-      b.addEventListener("click", run);
+      onTap(b, run);
       keys.appendChild(b);
       return b;
     }
@@ -1094,7 +1165,10 @@
       keyboardKey.setAttribute("aria-pressed", String(up));
       keyboardKey.classList.toggle("up", up);
     }
-    var keyboardKey = key("", "Keyboard", function () {
+    // Only this key shows and hides the keyboard. It needs the click, not onTap.
+    var keyboardKey = optionButton("", "Keyboard");
+    keyboardKey.addEventListener("pointerdown", function (e) { e.preventDefault(); });
+    keyboardKey.addEventListener("click", function () {
       var up = wasUp === null ? keyboardUp() : wasUp; // a screen reader sends no pointerdown
       wasUp = null;
       if (up) {
@@ -1108,6 +1182,7 @@
       showKeyboardState();
       setTimeout(showKeyboardState, 750);
     });
+    keys.appendChild(keyboardKey);
     // The state when the finger lands: later, the tap itself can have changed it.
     keyboardKey.addEventListener("pointerdown", function () { wasUp = keyboardUp(); });
     keyboardKey.addEventListener("pointercancel", function () { wasUp = null; }); // the finger scrolls the keys
@@ -1127,6 +1202,99 @@
     ctrlKey = key("Ctrl", "Control, for the next key", function () { setCtrl(!ctrl); });
     ctrlKey.setAttribute("aria-pressed", "false");
     key("^C", "Control C", press("\x03"));
+
+    // iOS draws some symbols of Claude Code as wide color pictures, over the text
+    // next to them. The page shows plain ones. Each has as many bytes as the
+    // plain one, and a symbol can be cut between two messages.
+    var symbolRest = null, symbols = { 0xb8: [0x80, 0x96], 0xb9: [0x96, 0xa0], 0xba: [0x97, 0x8f] }; // ⏸ ‖, ⏹ ■, ⏺ ●
+    function plainSymbols(b) {
+      if (symbolRest) {
+        var whole = new Uint8Array(symbolRest.length + b.length);
+        whole.set(symbolRest);
+        whole.set(b, symbolRest.length);
+        b = whole;
+        symbolRest = null;
+      }
+      for (var i = b.indexOf(0xe2); i >= 0; i = b.indexOf(0xe2, i + 1)) {
+        if (i + 1 >= b.length || (b[i + 1] === 0x8f && i + 2 >= b.length)) {
+          symbolRest = b.slice(i);
+          return b.subarray(0, i);
+        }
+        if (b[i + 1] === 0x8f && symbols[b[i + 2]]) { b.set(symbols[b[i + 2]], i + 1); }
+      }
+      return b;
+    }
+
+    // Claude Code can show a note above its input ("Heads up", "You should
+    // know"). A digit answers it. On a phone its choices are buttons here. When
+    // the note does not fit, "↓ 13 more" stands in their place; then the pane
+    // gets more rows until the note is gone.
+    var noteBusy = false, noteTimer = null, noteShown = "", noteGone = 0;
+    function readNote() {
+      var at = term.buffer.active, lines = [], i;
+      for (i = 0; i < term.rows; i++) {
+        var row = at.getLine(at.baseY + i);
+        lines.push(row ? row.translateToString(true) : "");
+      }
+      while (lines.length && !lines[lines.length - 1].trim()) { lines.pop(); }
+      var end = -1;
+      for (i = lines.length - 1; i > 0 && lines.length - i <= 14; i--) {
+        if (lines[i].charAt(0) === "❯" && /─{20}/.test(lines[i - 1])) { end = i - 1; break; }
+      }
+      if (end < 0) { return null; }
+      function blanks() { while (end > 0 && !lines[end - 1].trim()) { end--; } }
+      blanks();
+      if (end > 0 && /^ {20}/.test(lines[end - 1])) { end--; blanks(); } // a hint at the right
+      var note = { cut: 0, choices: [] }, last = lines[end - 1] || "", cut = /^\s*↓ (\d+) more\s*$/.exec(last), counting = !cut;
+      if (cut) { note.cut = Number(cut[1]); }
+      for (i = end - 1; i >= 0; i--) {
+        if (/^ {2}(?:Heads up|You should know) · \S/.test(lines[i])) { return note; }
+        if (lines[i].trim() && !/^ {2}/.test(lines[i]) && !(cut && i === end - 1)) { return null; }
+        counting = counting && /^ {2}\d: \S/.test(lines[i]);
+        if (counting) {
+          note.choices = lines[i].trim().split(/\s{2,}/).map(function (c) { return /^(\d): (\S.*)$/.exec(c); }).filter(Boolean)
+            .map(function (c) { return { key: c[1], label: c[2] }; }).concat(note.choices);
+        }
+      }
+      return null;
+    }
+    function watchNote() {
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(function () {
+        if (dead) { return; }
+        var note = touchOnly && open && seeded ? readNote() : null;
+        if (note) { noteGone = 0; } else if (tall && !noteGone) { noteGone = Date.now(); }
+        if (note && note.cut && shown === sent && tall < 130) {
+          tall = Math.min(130, term.rows + note.cut + 3);
+          sendSize(false);
+        } else if (tall && noteGone) {
+          // The note leaves the screen for a moment when it is drawn again.
+          if (Date.now() - noteGone < 1500) { watchNote(); } else { tall = noteGone = 0; sendSize(false); }
+        }
+        drawChoices(note ? note.choices : []);
+      }, 200);
+    }
+    function drawChoices(list) {
+      var now = JSON.stringify([list, noteBusy, lock]);
+      if (now === noteShown) { return; }
+      noteShown = now;
+      choices.textContent = "";
+      list.forEach(function (c) {
+        var b = optionButton(c.label, c.label);
+        b.disabled = noteBusy || !!lock;
+        onTap(b, function () {
+          if (c.label === "Chat in main session") { type(c.key); return; } // it fills the input, which is in sight
+          if (noteBusy || !open) { return; }
+          noteBusy = true;
+          ws.send(JSON.stringify({ type: "note", key: c.key, label: c.label }));
+          drawChoices(list);
+        });
+        choices.appendChild(b);
+      });
+      choices.hidden = !list.length;
+      fit();
+    }
+    term.onWriteParsed(function () { fit(); watchNote(); });
 
     // A finger scrolls the history, and a flick goes on for a while. In a program
     // that takes the mouse it turns the wheel instead: such a program scrolls by
@@ -1152,6 +1320,21 @@
       }
       return px - lines * step;
     }
+    // move goes over the rows that the page does not show, and then scrolls.
+    function move(mode, px, touch) {
+      var at = term.buffer.active, was = box.scrollTop;
+      if (px < 0 ? was > 0 : mode !== "history" || at.viewportY >= at.baseY) {
+        box.scrollTop = was + px;
+        px -= box.scrollTop - was;
+        if (box.scrollTop !== was) { follow = box.scrollTop >= box.scrollHeight - box.clientHeight - 1; }
+      }
+      return scroll(mode, px, touch);
+    }
+    function atEnd(speed) {
+      var at = term.buffer.active;
+      return speed < 0 ? at.viewportY <= 0 && box.scrollTop <= 0
+        : at.viewportY >= at.baseY && box.scrollTop >= box.scrollHeight - box.clientHeight - 1;
+    }
     function stopCoast() {
       cancelAnimationFrame(coast);
       coast = 0;
@@ -1160,11 +1343,11 @@
     function startCoast(speed, rest) {
       var last = performance.now();
       coast = requestAnimationFrame(function frame(now) {
-        var at = term.buffer.active, dt = Math.min(50, Math.max(0, now - last));
+        var dt = Math.min(50, Math.max(0, now - last));
         coast = 0;
-        if (scrollMode() !== "history" || (speed < 0 ? at.viewportY <= 0 : at.viewportY >= at.baseY)) { return; }
+        if (scrollMode() !== "history" || atEnd(speed)) { return; }
         last = now;
-        rest = scroll("history", rest + speed * dt);
+        rest = move("history", rest + speed * dt);
         speed *= Math.pow(0.998, dt); // the slowing of an iOS list
         if (Math.abs(speed) >= 0.02) { coast = requestAnimationFrame(frame); }
       });
@@ -1190,7 +1373,7 @@
       e.preventDefault();
       if (e.touches.length !== 1 || scrollMode() !== drag.mode) { drag.mode = ""; }
       if (!drag.mode) { return; }
-      drag.rest = scroll(drag.mode, drag.rest + drag.last - y, t);
+      drag.rest = move(drag.mode, drag.rest + drag.last - y, t);
       drag.last = y;
       drag.trail.push({ time: e.timeStamp, y: y });
       while (drag.trail.length > 2 && e.timeStamp - drag.trail[0].time > 100) { drag.trail.shift(); }
@@ -1231,13 +1414,15 @@
     var settle = null, layoutEvents = ["viewportChanged", "safeAreaChanged", "contentSafeAreaChanged"];
     function layout() {
       var v = window.visualViewport, h = room();
-      if (window.innerWidth !== wide) { wide = window.innerWidth; tallest = 0; lowers = false; } // the phone was turned: learn both again
+      if (window.innerWidth !== wide) { wide = window.innerWidth; tallest = 0; lowers = false; fullHeight = 0; } // the phone was turned: learn both again
       tallest = Math.max(tallest, h);
       showKeyboardState();
       // Only the height counts here, not the focus: the keys must not move under a finger.
       bar.classList.toggle("above-keyboard", touchOnly && lowered());
       document.body.style.height = h + "px";
       document.body.style.top = (v ? v.offsetTop : 0) + "px";
+      follow = true;
+      fit();
       clearTimeout(settle);
       settle = setTimeout(function () { sendSize(false); }, 120);
     }
@@ -1247,7 +1432,7 @@
       window.visualViewport.addEventListener("scroll", layout);
     }
     if (tg && tg.onEvent) { layoutEvents.forEach(function (ev) { tg.onEvent(ev, layout); }); }
-    function rescale() { term.options.fontSize = Math.round(13 * scale); layout(); }
+    function rescale() { fullHeight = 0; term.options.fontSize = Math.round(13 * scale); layout(); }
     scaleHooks.push(rescale);
 
     // The Mac gets its own size back while nobody looks at this page.
