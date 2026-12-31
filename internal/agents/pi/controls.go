@@ -73,6 +73,17 @@ func (adapter) Seen(line []byte) map[string]string {
 	return out
 }
 
+// SeenChange: pi writes a line for each change, at once.
+func (adapter) SeenChange(line []byte) bool {
+	if !bytes.Contains(line, []byte(`_change"`)) {
+		return false
+	}
+	var l struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(line, &l) == nil && (l.Type == "thinking_level_change" || l.Type == "model_change")
+}
+
 // join makes "provider/id", or just the id when the provider is unknown.
 func join(provider, id string) string {
 	if id == "" {

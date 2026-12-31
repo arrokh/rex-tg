@@ -30,36 +30,38 @@ import (
 // concurrent use: the core reads transcript lines, workers answer commands.
 type controlStore struct {
 	mu   sync.Mutex
-	vals map[int64]map[string]string // by conversation id
-	held map[int64]map[string]string // see holdValues
+	vals map[int64]map[string]string   // by conversation id
+	held map[int64]map[string]struct{} // by heldKey; see holdValues
 }
 
-// holdValues is called before a setting changes while a turn runs. That turn
-// goes on with the old values, and its transcript lines name them. They must
-// not beat the new ones, so noteSeen ignores the old values until the next
-// turn starts (dropHeld). next are the values that the change sets.
+// holdValues is called when a setting changes while a turn runs, before the new
+// value is kept. The call that runs goes on with the old value, and its
+// transcript lines name it. They must not beat the new one, so noteSeen ignores
+// all values that the turn had before, until the next turn starts (dropHeld).
+// next are the values that the change sets.
 func (d *daemon) holdValues(conv int64, next map[string]string) {
 	d.ctl.mu.Lock()
 	defer d.ctl.mu.Unlock()
 	if d.ctl.held == nil {
-		d.ctl.held = map[int64]map[string]string{}
+		d.ctl.held = map[int64]map[string]struct{}{}
 	}
 	held := d.ctl.held[conv]
 	if held == nil {
-		held = map[string]string{}
+		held = map[string]struct{}{}
 		d.ctl.held[conv] = held
 	}
+	// A model change can change the effort too, so both old values are held.
 	for k, v := range d.ctlLoad(conv) {
-		if _, known := held[k]; !known && !strings.HasPrefix(k, "typed:") { // of two changes in one turn, the first knows
-			held[k] = v
+		if !strings.HasPrefix(k, "typed:") {
+			held[heldKey(k, v)] = struct{}{}
 		}
 	}
-	for k, v := range next {
-		if held[k] == v { // back to the value of the turn: its lines are right again
-			delete(held, k)
-		}
+	for k, v := range next { // back to an older value: its lines are right again
+		delete(held, heldKey(k, v))
 	}
 }
+
+func heldKey(control, value string) string { return control + "\x00" + value }
 
 func (d *daemon) dropHeld(conv int64) {
 	d.ctl.mu.Lock()
@@ -137,19 +139,28 @@ func (d *daemon) controlValues(conv int64) map[string]string {
 }
 
 // noteSeen is called for every transcript line of a session (from onBatch).
-func (d *daemon) noteSeen(conv int64, a agents.Adapter, line []byte) {
+// running tells whether a turn runs.
+func (d *daemon) noteSeen(conv int64, a agents.Adapter, line []byte, running bool) {
 	c, ok := a.(agents.Controller)
 	if !ok {
 		return
 	}
 	seen := c.Seen(line)
-	d.ctl.mu.Lock()
-	for k, old := range d.ctl.held[conv] {
-		if seen[k] == old {
-			delete(seen, k)
-		}
+	if len(seen) == 0 {
+		return
 	}
-	d.ctl.mu.Unlock()
+	if cs, ok := a.(agents.ChangeSeer); ok && running && cs.SeenChange(line) {
+		// Changed on the Mac or in the Terminal while the agent works.
+		d.holdValues(conv, seen)
+	} else {
+		d.ctl.mu.Lock()
+		for k, v := range seen {
+			if _, old := d.ctl.held[conv][heldKey(k, v)]; old {
+				delete(seen, k)
+			}
+		}
+		d.ctl.mu.Unlock()
+	}
 	d.ctlMerge(conv, seen, false)
 }
 

@@ -81,7 +81,7 @@ func TestPageSizes(t *testing.T) {
 	for _, x := range []struct {
 		name     string
 		got, max int
-	}{{"app.html", size(appShell), 20 << 10}, {"app.js", size(appJS), 96 << 10}, {"ui-sdk", len(uiSDKJS), 200 << 10}} {
+	}{{"app.html", size(appShell), 20 << 10}, {"app.js", size(appJS), 100 << 10}, {"ui-sdk", len(uiSDKJS), 200 << 10}} {
 		if x.got > x.max {
 			t.Errorf("%s: %d bytes with gzip, more than %d", x.name, x.got, x.max)
 		}

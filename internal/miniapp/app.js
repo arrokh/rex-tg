@@ -407,6 +407,39 @@
 
   function controlElement(component) { return component && component._nativeControl || component; }
 
+  // tapKeepsKeyboard runs a button and leaves the phone's keyboard as it is. iOS
+  // moves the focus with the click that it makes of a touch: the keyboard
+  // closes, the page moves, and the click can land next to the button. So the
+  // end of a touch is the tap here, and no click follows. A finger that moves is
+  // no tap. A mouse, a keyboard, and a screen reader click. field returns the
+  // text field that keeps the focus.
+  function tapKeepsKeyboard(b, field, run) {
+    var from = null;
+    function go() {
+      var typing = document.activeElement === field();
+      run();
+      if (typing && document.activeElement !== field()) { field().focus({ preventScroll: true }); }
+    }
+    b.addEventListener("pointerdown", function (e) { e.preventDefault(); });
+    b.addEventListener("mousedown", function (e) { e.preventDefault(); });
+    b.addEventListener("touchstart", function (e) {
+      var t = e.touches[0];
+      from = e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null;
+    }, { passive: true });
+    b.addEventListener("touchmove", function (e) {
+      var t = e.touches[0];
+      if (from && Math.abs(t.clientX - from.x) + Math.abs(t.clientY - from.y) > 10) { from = null; }
+    }, { passive: true });
+    b.addEventListener("touchcancel", function () { from = null; });
+    b.addEventListener("touchend", function (e) {
+      if (!from || !e.cancelable) { return; }
+      from = null;
+      e.preventDefault();
+      if (!b.disabled) { go(); }
+    }, { passive: false });
+    b.addEventListener("click", go);
+  }
+
   function bridgeControl(wrapper, control, tag) {
     wrapper._nativeControl = control;
     var common = ["className", "classList", "textContent", "innerHTML", "hidden", "title", "tabIndex", "style", "dataset", "value"];
@@ -1107,36 +1140,7 @@
       ctrl = on;
       ctrlKey.setAttribute("aria-pressed", String(on));
     }
-    // onTap runs a button and leaves the phone's keyboard as it is. iOS moves the
-    // focus with the click that it makes of a touch, and the keyboard closes. So
-    // the end of a touch is the tap here, and no click follows. A finger that
-    // moves scrolls the keys. A mouse, a keyboard, and a screen reader click.
-    function onTap(b, run) {
-      var from = null;
-      function go() {
-        var typing = document.activeElement === input;
-        run();
-        if (typing && document.activeElement !== input) { input.focus({ preventScroll: true }); }
-      }
-      b.addEventListener("pointerdown", function (e) { e.preventDefault(); });
-      b.addEventListener("mousedown", function (e) { e.preventDefault(); });
-      b.addEventListener("touchstart", function (e) {
-        var t = e.touches[0];
-        from = e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null;
-      }, { passive: true });
-      b.addEventListener("touchmove", function (e) {
-        var t = e.touches[0];
-        if (from && Math.abs(t.clientX - from.x) + Math.abs(t.clientY - from.y) > 10) { from = null; }
-      }, { passive: true });
-      b.addEventListener("touchcancel", function () { from = null; });
-      b.addEventListener("touchend", function (e) {
-        if (!from || !e.cancelable) { return; }
-        from = null;
-        e.preventDefault();
-        if (!b.disabled) { go(); }
-      }, { passive: false });
-      b.addEventListener("click", go);
-    }
+    function onTap(b, run) { tapKeepsKeyboard(b, function () { return input; }, run); }
     function key(text, label, run) {
       var b = optionButton(text, label);
       onTap(b, run);
@@ -5797,31 +5801,82 @@
     // dictation adds a microphone to a sheet's icons. One tap starts it, and
     // the next one stops it; the Mac's text then goes into the field, at the
     // cursor. It never saves or sends anything. The microphone is off as soon
-    // as the recording stops, the page is hidden, or the sheet closes.
+    // as the recording stops, the page is hidden, or the sheet closes. Until the
+    // text is there, a press outside does not close the sheet.
     var micIcon = '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>', stopIcon = '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>';
     var maxRecordingSeconds = 120;
     function dictation(box, head, field) {
       var none = { busy: function () { return false; }, stop: function () {}, cancel: function () {} };
       if (!pg || !pg.can_dictate || !window.MediaRecorder || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { return none; }
-      var state = "idle", recorder = null, stream = null, clock = null, over = false;
-      var line = el("p", "shint nrecline", "");
+      var state = "idle", recorder = null, stream = null, clock = null, over = false, drawer = box.closest("ui-drawer");
+      var row = el("div", "nrecrow"), wave = el("div", "nwave"), time = el("span", "nrectime", ""), line = el("span", "nrecline", "");
       line.setAttribute("role", "status");
-      box.parentNode.insertBefore(line, box);
-      var mic = head.icon(micIcon, "Record", "nrec", function () {
+      wave.setAttribute("aria-hidden", "true");
+      time.setAttribute("aria-hidden", "true");
+      for (var i = 0; i < 24; i++) { wave.appendChild(el("i", "")); }
+      [wave, time, line].forEach(function (e) { row.appendChild(e); });
+      box.parentNode.insertBefore(row, box);
+      var mic = head.icon("", "Record", "nrec", function () {});
+      // Both icons are there all the time: a touch on an icon that is taken away is lost.
+      mic.innerHTML = iconStart.replace("<svg", '<svg class="imic"') + micIcon + "</svg>" + iconStart.replace("<svg", '<svg class="istop"') + stopIcon + "</svg>";
+      tapKeepsKeyboard(mic, function () { return controlElement(field); }, function () {
         if (state === "idle") { start(); } else if (state === "recording") { stop(); }
       });
       function show(next, text) {
         state = next;
         var on = next === "recording";
-        mic.innerHTML = iconStart + (on ? stopIcon : micIcon) + "</svg>";
         mic.setAttribute("aria-label", on ? "Stop recording" : "Record");
         mic.title = on ? "Stop recording" : "Record";
         mic.classList.toggle("on", on);
+        row.className = "nrecrow " + next;
         mic.disabled = next === "asking" || next === "working";
         line.textContent = text || "";
+        time.textContent = "";
+        if (drawer) { if (next === "idle") { drawer.removeAttribute("dismissible"); } else { drawer.setAttribute("dismissible", "false"); } }
+      }
+      show("idle", "");
+      // The bars and the ring of the button follow the loudness, so the user
+      // sees that the phone hears them.
+      var sound = null, frame = 0, still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      function openSound() { // inside the tap: iOS starts sound only there
+        var Sound = window.AudioContext || window.webkitAudioContext;
+        if (still || !Sound) { return; }
+        try { sound = new Sound(); if (sound.resume) { sound.resume(); } } catch (e) { sound = null; }
+      }
+      function showSound() {
+        if (!sound || !stream) { return; }
+        var ear, data, level = 0, last = 0, bars = wave.children;
+        try {
+          ear = sound.createAnalyser();
+          ear.fftSize = 512;
+          sound.createMediaStreamSource(stream).connect(ear);
+        } catch (e) { return; } // the recording works without it
+        data = new Uint8Array(ear.fftSize);
+        row.classList.add("heard");
+        (function draw(now) {
+          frame = requestAnimationFrame(draw);
+          ear.getByteTimeDomainData(data);
+          var sum = 0;
+          for (var i = 0; i < data.length; i++) { sum += (data[i] - 128) * (data[i] - 128); }
+          var loud = Math.min(1, Math.sqrt(Math.sqrt(sum / data.length) / 48));
+          level = Math.max(loud, level * 0.88);
+          mic.style.setProperty("--level", level.toFixed(3));
+          if (now - last < 70) { return; }
+          last = now;
+          for (i = 0; i < bars.length - 1; i++) { bars[i].style.transform = bars[i + 1].style.transform; }
+          bars[bars.length - 1].style.transform = "scaleY(" + Math.max(0.1, level).toFixed(3) + ")";
+        })(0);
+      }
+      function closeSound() {
+        cancelAnimationFrame(frame);
+        if (sound && sound.close) { try { sound.close().catch(function () {}); } catch (e) { /* closed already */ } }
+        sound = null;
+        mic.style.removeProperty("--level");
+        [].forEach.call(wave.children, function (b) { b.style.transform = ""; });
       }
       function release() {
         clearInterval(clock);
+        closeSound();
         document.removeEventListener("visibilitychange", hidden);
         if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); }
         stream = null;
@@ -5831,6 +5886,7 @@
       function start() {
         hap("light");
         show("asking", "Allow the microphone…");
+        openSound();
         navigator.mediaDevices.getUserMedia({ audio: true }).then(function (got) {
           stream = got;
           if (over) { release(); return; }
@@ -5846,9 +5902,11 @@
           function tick() {
             var s = Math.floor((Date.now() - from) / 1000);
             if (s >= maxRecordingSeconds) { stop(); return; }
-            show("recording", "Recording " + Math.floor(s / 60) + ":" + ("0" + s % 60).slice(-2) + ". Tap ■ to stop.");
+            time.textContent = Math.floor(s / 60) + ":" + ("0" + s % 60).slice(-2);
           }
+          show("recording", "Listening…");
           tick();
+          showSound();
           clock = setInterval(tick, 500);
           document.addEventListener("visibilitychange", hidden);
         }).catch(function (e) {

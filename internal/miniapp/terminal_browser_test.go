@@ -348,8 +348,13 @@ func TestAnnotateDictation(t *testing.T) {
 	const note = sheet + `.querySelector("#note-text")`
 	b.ab("", "open", server.URL+"/app?p=an1&k="+testKey)
 	b.wait(`!!document.querySelector(".ans [data-bk]")`)
+	// A tone stands in for the voice. __live counts the open microphones.
 	b.eval(`window.__live = 0;
-		Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => { window.__live++; return { getTracks: () => [{ stop() { window.__live--; } }] }; } } });
+		Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => {
+			const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination();
+			o.connect(d); o.start(); await c.resume(); window.__live++;
+			const t = d.stream.getTracks()[0], stop = t.stop.bind(t); t.stop = () => { window.__live--; stop(); };
+			return d.stream; } } });
 		window.MediaRecorder = class extends EventTarget {
 			static isTypeSupported(t) { return t.startsWith("audio/webm"); }
 			constructor() { super(); this.state = "inactive"; this.mimeType = "audio/webm"; }
@@ -358,19 +363,54 @@ func TestAnnotateDictation(t *testing.T) {
 		}; true`)
 	b.eval(`document.querySelector(".ans [data-bk]").click(); true`)
 	b.wait("!!" + sheet + " && !!" + mic)
-	b.eval(note + `.value = "Lihat: ini"; ` + note + `.dispatchEvent(new Event("input", { bubbles: true })); ` + note + `.setSelectionRange(6, 6); ` + mic + `.click(); true`)
-	b.wait(mic + `.classList.contains("on") && ` + sheet + `.textContent.includes("Recording 0:0")`)
-	b.eval(sheet + `.querySelector(".nsave").click(); true`) // Save stops it, and does not save
+	b.eval("new Promise(r => setTimeout(() => r(true), 900))") // the sheet has come up
+	b.eval(note + `.focus(); ` + note + `.value = "Lihat: ini"; ` + note + `.dispatchEvent(new Event("input", { bubbles: true })); ` + note + `.setSelectionRange(6, 6); true`)
+	place := func() []string {
+		return strings.Split(strings.Trim(b.eval(`(() => { const r = `+mic+`.getBoundingClientRect(); return Math.round(r.x + r.width / 2) + " " + Math.round(r.y + r.height / 2) })()`), `"`), " ")
+	}
+	// press is a real press that lasts longer than a step of the clock.
+	press := func() {
+		at := place()
+		b.ab("", "mouse", "move", at[0], at[1])
+		b.ab("", "mouse", "down")
+		b.eval("new Promise(r => setTimeout(() => r(true), 700))")
+		b.ab("", "mouse", "up")
+	}
+	press()
+	b.wait(mic + `.classList.contains("on") && ` + sheet + `.textContent.includes("Listening")`)
+	b.wait(`document.querySelector(".nrecrow.heard") && Number(` + mic + `.style.getPropertyValue("--level")) > 0.3`)
+	if shot := os.Getenv("DICTATION_SHOT"); shot != "" {
+		b.eval("new Promise(r => setTimeout(() => r(true), 1500))")
+		b.ab("", "screenshot", shot)
+	}
+	b.check("the field keeps the focus, and so the keyboard", `document.activeElement === `+note)
+	b.ab("", "mouse", "move", "190", "60") // outside of the sheet
+	b.ab("", "mouse", "down")
+	b.ab("", "mouse", "up")
+	b.eval("new Promise(r => setTimeout(() => r(true), 500))")
+	b.check("a press outside does not drop a recording", "!!"+sheet+` && `+mic+`.classList.contains("on")`)
+	press()
 	b.wait(note + `.value === "Lihat: tombolnya terlalu kecil ini"`)
-	b.check("the sheet stays open and the microphone is off", "!!"+sheet+" && window.__live === 0 && !"+mic+`.classList.contains("on")`)
+	b.eval("new Promise(r => setTimeout(() => r(true), 500))")
+	b.check("the sheet stays open, the microphone is off, and the focus is kept", "!!"+sheet+" && window.__live === 0 && !"+mic+`.classList.contains("on") && document.activeElement === `+note)
+
+	// A finger: the end of the touch is the tap, and no click follows.
+	b.eval(`window.__tap = b => { const r = b.getBoundingClientRect(), x = r.left + 9, y = r.top + 9;
+		const send = type => { const t = new Touch({ identifier: 1, target: b, clientX: x, clientY: y }); const e = new TouchEvent(type, { touches: type === "touchend" ? [] : [t], changedTouches: [t], bubbles: true, cancelable: true }); b.dispatchEvent(e); return e.defaultPrevented; };
+		send("touchstart"); return send("touchend"); }; true`)
+	b.check("a touch makes no click", `__tap(`+mic+`) && document.activeElement === `+note)
+	b.wait(mic + `.classList.contains("on")`)
+	b.eval(sheet + `.querySelector(".nsave").click(); true`) // Save stops it, and does not save
+	b.wait(note + `.value === "Lihat: tombolnya terlalu kecil tombolnya terlalu kecil ini"`)
+	b.check("Save does not close the sheet while it records", "!!"+sheet)
 
 	b.eval(mic + `.click(); true`)
 	b.wait(mic + `.classList.contains("on")`)
 	b.eval(sheet + `.querySelector(".ncancel").click(); true`)
 	b.wait("!" + sheet)
 	b.check("a closed sheet drops the recording", "window.__live === 0")
-	if len(fd.got) != 1 {
-		t.Errorf("%d recordings were sent, want 1", len(fd.got))
+	if len(fd.got) != 2 {
+		t.Errorf("%d recordings were sent, want 2", len(fd.got))
 	}
 }
 

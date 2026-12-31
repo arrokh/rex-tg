@@ -463,10 +463,12 @@ func (d *daemon) prepare(th store.Thread, in store.Inbound, act inbound.Action, 
 		if !ready && !(why == registry.ReasonWorking && canSteer) && !errorRecovery {
 			return wait(why)
 		}
-		if !ready && f.PromptOpen {
+		if f.PromptOpen && (!ready || act == inbound.ActText) {
 			// A prompt may be on its way while the state still says working
 			// or error: wait for it to end, as a message sent then would
-			// answer the prompt instead.
+			// answer the prompt instead. With an idle agent, the prompt was
+			// answered on the Mac, such as during a restart of rex-tg, and
+			// its alert closes in a moment.
 			return wait(reasonPromptShown)
 		}
 		steer = !ready && !errorRecovery
