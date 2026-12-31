@@ -219,6 +219,55 @@ func (b *phone) check(what, js string) {
 
 // Press and hold on Review sends the notes at once and never opens the sheet; a
 // short press opens the sheet and sends nothing.
+// One tap records, the next one stops, and the text goes to the cursor in the
+// note. Nothing is saved or sent by itself, and the microphone goes off.
+func TestAnnotateDictation(t *testing.T) {
+	fd := &fakeDictation{ready: true, text: "tombolnya terlalu kecil"}
+	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) {
+		return Page{Kind: KindAnnotate, Title: "api", Thread: 7, Conv: 5}, id == "an1"
+	}, nil).WithControl(&fakeControl{}, t.TempDir()).
+		WithLaunch(&fakeLauncher{}, func(k string) bool { return k == testKey }).
+		WithAnnotate(&fakeAnnotations{}).WithTailnetOnly(true).
+		WithLogins(&fakeLogins{allow: map[string]bool{"me@example.com": true}}).
+		WithDictation(fd)
+	handler := s.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Tailscale-User-Login", "me@example.com")
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	b := newPhone(t)
+	const sheet = `document.querySelector(".drawer-sheet[data-open]")`
+	const mic = sheet + `.querySelector(".nrec")`
+	const note = sheet + `.querySelector("#note-text")`
+	b.ab("", "open", server.URL+"/app?p=an1&k="+testKey)
+	b.wait(`!!document.querySelector(".ans [data-bk]")`)
+	b.eval(`window.__live = 0;
+		Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => { window.__live++; return { getTracks: () => [{ stop() { window.__live--; } }] }; } } });
+		window.MediaRecorder = class extends EventTarget {
+			static isTypeSupported(t) { return t.startsWith("audio/webm"); }
+			constructor() { super(); this.state = "inactive"; this.mimeType = "audio/webm"; }
+			start() { this.state = "recording"; }
+			stop() { this.state = "inactive"; const e = new Event("dataavailable"); e.data = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1])]); this.dispatchEvent(e); this.dispatchEvent(new Event("stop")); }
+		}; true`)
+	b.eval(`document.querySelector(".ans [data-bk]").click(); true`)
+	b.wait("!!" + sheet + " && !!" + mic)
+	b.eval(note + `.value = "Lihat: ini"; ` + note + `.dispatchEvent(new Event("input", { bubbles: true })); ` + note + `.setSelectionRange(6, 6); ` + mic + `.click(); true`)
+	b.wait(mic + `.classList.contains("on") && ` + sheet + `.textContent.includes("Recording 0:0")`)
+	b.eval(sheet + `.querySelector(".nsave").click(); true`) // Save stops it, and does not save
+	b.wait(note + `.value === "Lihat: tombolnya terlalu kecil ini"`)
+	b.check("the sheet stays open and the microphone is off", "!!"+sheet+" && window.__live === 0 && !"+mic+`.classList.contains("on")`)
+
+	b.eval(mic + `.click(); true`)
+	b.wait(mic + `.classList.contains("on")`)
+	b.eval(sheet + `.querySelector(".ncancel").click(); true`)
+	b.wait("!" + sheet)
+	b.check("a closed sheet drops the recording", "window.__live === 0")
+	if len(fd.got) != 1 {
+		t.Errorf("%d recordings were sent, want 1", len(fd.got))
+	}
+}
+
 func TestAnnotateHoldToSend(t *testing.T) {
 	fc := &fakeControl{}
 	var conv atomic.Int64

@@ -361,8 +361,9 @@
     var timer = null;
     if (body !== undefined) {
       opt.method = "POST";
-      opt.headers["Content-Type"] = "application/json";
-      opt.body = JSON.stringify(body);
+      var raw = window.Blob && body instanceof Blob;
+      opt.headers["Content-Type"] = raw ? body.type : "application/json";
+      opt.body = raw ? body : JSON.stringify(body);
     } else if (wait && window.AbortController) {
       var ac = new AbortController();
       opt.signal = ac.signal;
@@ -5608,6 +5609,94 @@
       });
     }
 
+    // dictation adds a microphone to a sheet's icons. One tap starts it, and
+    // the next one stops it; the Mac's text then goes into the field, at the
+    // cursor. It never saves or sends anything. The microphone is off as soon
+    // as the recording stops, the page is hidden, or the sheet closes.
+    var micIcon = '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>', stopIcon = '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>';
+    var maxRecordingSeconds = 120;
+    function dictation(box, head, field) {
+      var none = { busy: function () { return false; }, stop: function () {}, cancel: function () {} };
+      if (!pg || !pg.can_dictate || !window.MediaRecorder || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { return none; }
+      var state = "idle", recorder = null, stream = null, clock = null, over = false;
+      var line = el("p", "shint nrecline", "");
+      line.setAttribute("role", "status");
+      box.parentNode.insertBefore(line, box);
+      var mic = head.icon(micIcon, "Record", "nrec", function () {
+        if (state === "idle") { start(); } else if (state === "recording") { stop(); }
+      });
+      function show(next, text) {
+        state = next;
+        var on = next === "recording";
+        mic.innerHTML = iconStart + (on ? stopIcon : micIcon) + "</svg>";
+        mic.setAttribute("aria-label", on ? "Stop recording" : "Record");
+        mic.title = on ? "Stop recording" : "Record";
+        mic.classList.toggle("on", on);
+        mic.disabled = next === "asking" || next === "working";
+        line.textContent = text || "";
+      }
+      function release() {
+        clearInterval(clock);
+        document.removeEventListener("visibilitychange", hidden);
+        if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); }
+        stream = null;
+      }
+      function hidden() { if (document.hidden) { stop(); } }
+      function stop() { if (recorder && recorder.state !== "inactive") { recorder.stop(); } }
+      function start() {
+        hap("light");
+        show("asking", "Allow the microphone…");
+        navigator.mediaDevices.getUserMedia({ audio: true }).then(function (got) {
+          stream = got;
+          if (over) { release(); return; }
+          var chunks = [], type = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"].filter(function (t) { return MediaRecorder.isTypeSupported(t); })[0];
+          recorder = new MediaRecorder(got, type ? { mimeType: type, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 });
+          recorder.addEventListener("dataavailable", function (e) { if (e.data && e.data.size) { chunks.push(e.data); } });
+          recorder.addEventListener("stop", function () {
+            release();
+            if (!over) { send(new Blob(chunks, { type: recorder.mimeType || type || "audio/webm" })); }
+          });
+          recorder.start(1000);
+          var from = Date.now();
+          function tick() {
+            var s = Math.floor((Date.now() - from) / 1000);
+            if (s >= maxRecordingSeconds) { stop(); return; }
+            show("recording", "Recording " + Math.floor(s / 60) + ":" + ("0" + s % 60).slice(-2) + ". Tap ■ to stop.");
+          }
+          tick();
+          clock = setInterval(tick, 500);
+          document.addEventListener("visibilitychange", hidden);
+        }).catch(function (e) {
+          release();
+          if (over) { return; }
+          show("idle", e && e.name === "NotAllowedError" ? "The microphone is not allowed. Allow it for Telegram in the phone's settings." : "The microphone does not work here.");
+        });
+      }
+      function send(audio) {
+        if (!audio.size) { show("idle", "Nothing was recorded."); return; }
+        show("working", "Turning it into text…");
+        api("api/dictate?id=" + encodeURIComponent(id), audio).then(function (r) {
+          if (over) { return; }
+          if (r.text) { insert(r.text); }
+          show("idle", r.text ? "" : "No speech was heard.");
+        }, function (e) {
+          if (!over) { show("idle", (e && e.message) || "The recording was not sent."); }
+        });
+      }
+      function insert(text) {
+        var native = controlElement(field), at = native.selectionStart, before = native.value.slice(0, at), after = native.value.slice(native.selectionEnd);
+        text = (before && !/\s$/.test(before) ? " " : "") + text + (after && !/^\s/.test(after) ? " " : "");
+        native.setRangeText(text, at, native.selectionEnd, "end");
+        native.dispatchEvent(new Event("input", { bubbles: true }));
+        hap("success");
+      }
+      return {
+        busy: function () { return state !== "idle"; },
+        stop: stop,
+        cancel: function () { over = true; stop(); release(); }
+      };
+    }
+
     function noteSheet(o, again, done) {
       var existing = find(o.id);
       function noteWith(text) {
@@ -5633,7 +5722,7 @@
         setTimeout(restore, 300);
       }
       hap("light");
-      var field = null;
+      var field = null, voice = null;
       sheetUI(existing ? "Edit note" : "Add a note", function (box, close, setShortcut) {
         var q = el("button", "aquote", o.quote);
         q.type = "button";
@@ -5659,7 +5748,9 @@
         controlElement(ta).setAttribute("autocapitalize", "sentences");
         box.appendChild(lab);
         var head = sheetHead(box, close, "Cancel");
+        voice = dictation(box, head, ta);
         function save() {
+          if (voice.busy()) { voice.stop(); return; } // read the text first
           var text = ta.value.trim();
           if (!text) { return; }
           setNote(noteWith(text));
@@ -5687,6 +5778,7 @@
         controlElement(ta).id = "note-text";
         content.setAttribute("initial-focus", "#note-text"); // the drawer must not take the focus away
       }, function () {
+        voice.cancel();
         if (!again) { restorePagePosition(); focusInitialBlock(true); }
         if (done) { done(); }
         if (again) { again(); }
@@ -5708,6 +5800,7 @@
           ["Answer fast", "Pick lines, then choose Yes or No in the menu next to them."],
           ["Change or delete a note", (touchOnly ? "Tap" : "Click") + " a numbered line, or open Review."]
         ];
+        if (pg && pg.can_dictate) { rows.splice(1, 0, ["Speak a note", "In a note or in Review, tap the microphone, speak, and tap it again. The text goes into the field."]); }
         if (!touchOnly) { rows.splice(1, 0, ["Note on a few words", "Select the text, then click Note on selection."]); }
         rows.push(externalAnnotateMode
           ? ["Copy your notes", "Open Review and copy them. Sending works in Telegram."]
@@ -5813,6 +5906,7 @@
 
     // --- the review sheet ---
     function reviewSheet() {
+      var voice = null;
       stopPicking();
       hap("light");
       sheetUI("Review", function (box, close, setShortcut) {
@@ -5861,6 +5955,7 @@
         box.appendChild(mlab);
 
         var head = sheetHead(box, close, "Close"), sd = null;
+        voice = dictation(box, head, mta);
         head.icon('<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M5.5 15.5A1.5 1.5 0 0 1 4 14V6.5A2.5 2.5 0 0 1 6.5 4H14a1.5 1.5 0 0 1 1.5 1.5"/>', "Copy notes", "ncopy", function () {
           var text = taken();
           if (text) { copyText(text); }
@@ -5876,6 +5971,7 @@
         reviewUI = { sync: sync, close: close };
 
         function submit() {
+          if (voice.busy()) { voice.stop(); return; } // read the text first
           var text = taken();
           if (text) { sendNow(text); }
         }
@@ -5898,12 +5994,13 @@
         setShortcut(function (e) {
           var key = e.key.toLowerCase();
           if (key !== "enter" && key !== "y") { return false; }
+          if (key === "enter") { submit(); return true; }
           var text = taken();
-          if (text && key === "enter") { sendNow(text); } else if (text) { copyText(text); }
+          if (text) { copyText(text); }
           return true;
         });
         setTimeout(function () { try { mta.focus(); } catch (e) { /* none */ } }, 30);
-      }, function () { reviewUI = null; focusInitialBlock(true); });
+      }, function () { voice.cancel(); reviewUI = null; focusInitialBlock(true); });
     }
     var shortcutAPI = window.rexTgShortcuts;
     if (shortcutAPI) {

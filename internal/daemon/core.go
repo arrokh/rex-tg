@@ -210,6 +210,7 @@ type daemon struct {
 	voiceLookPath   func(string) (string, error)
 	voiceSetupMu    sync.Mutex
 	voiceSetupReady atomic.Bool
+	dictation       dictation // recordings from the Mini App
 
 	ctx      context.Context
 	cancel   context.CancelFunc

@@ -170,6 +170,7 @@ func (d *daemon) serveMiniApp(ctx context.Context) {
 		WithAttach(d.attachBlock).
 		WithAnnotate(d).
 		WithSessionNow(d.sessionNow).
+		WithDictation(d).
 		WithTailnetOnly(d.cfg.MiniApp.TailnetOnly).
 		WithLogins(d.logins)
 	if d.dashboard != nil {

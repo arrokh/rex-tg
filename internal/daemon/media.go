@@ -256,6 +256,11 @@ func (d *daemon) transcribe(fileID, dir, name, cli string) (string, error) {
 	defer os.Remove(src)
 	ctx, cancel := context.WithTimeout(d.ctx, mediaTimeout)
 	defer cancel()
+	return d.speechToText(ctx, cli, src)
+}
+
+// speechToText turns an audio file into text with FFmpeg and Hex.
+func (d *daemon) speechToText(ctx context.Context, cli, src string) (string, error) {
 	if !executable(cli) {
 		return "", errHexUnavailable
 	}

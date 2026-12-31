@@ -305,7 +305,7 @@ func TestAnnotateKeyboardNavigationAndReviewShortcut(t *testing.T) {
 		`initialFocusAfterSheet = null;`,
 		`target.focus({ preventScroll: true });`,
 		`if (!again) { restorePagePosition(); focusInitialBlock(true); }`,
-		`}, function () { reviewUI = null; focusInitialBlock(true); });`,
+		`}, function () { voice.cancel(); reviewUI = null; focusInitialBlock(true); });`,
 		`more = !!r.more && !!(r.items && r.items.length);
           refreshBadges();
           focusInitialBlock();`,

@@ -96,6 +96,7 @@ type Server struct {
 	owner         func() int64 // the paired owner's user id (0: none)
 	load          func(id string) (Page, bool)
 	screen        func(Page) Screen                     // nil: no live screen
+	dictation     Dictation                             // turns recordings into text (nil: no microphone)
 	sessionNow    SessionNow                            // the session of a topic now (nil: pages keep their own)
 	files         func() bool                           // whether the file browser is on (nil: off)
 	places        func(path, dir string) (string, bool) // where a named file outside a page's folder may be (nil: nowhere)
@@ -425,6 +426,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/annotate", s.annotateList)
 	mux.HandleFunc("POST /api/annotate/bookmark", s.annotateBookmark)
 	mux.HandleFunc("POST /api/annotate/draft", s.annotateDraft)
+	mux.HandleFunc("POST /api/dictate", s.dictate)
 	mux.HandleFunc("POST /api/annotate/send", s.annotateSend)
 	mux.HandleFunc("GET /api/bookmarks", s.bookmarksList)
 	mux.HandleFunc("GET /api/bookmark", s.bookmarkDetail)
@@ -614,6 +616,9 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.annot != nil && s.control != nil {
 			out["can_send_notes"] = s.canSendBoundMessage(r)
+		}
+		if s.dictation != nil && s.canSendBoundMessage(r) && s.dictation.DictationReady(r.Context()) {
+			out["can_dictate"] = true
 		}
 	}
 	if p.Kind == KindTemplates {
