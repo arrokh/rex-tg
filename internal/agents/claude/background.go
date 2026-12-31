@@ -21,12 +21,14 @@ import (
 // Background is a session that runs in Claude Code's background service.
 type Background struct {
 	Started time.Time // when its process began; its transcript starts with a copy of older lines
+	CWD     string    // the folder that the session was started in
 	Client  int       // PID of the claude process in the terminal it came from; 0 when there is none
 }
 
 type sessionFile struct {
 	PID         int    `json:"pid"`
 	SessionID   string `json:"sessionId"`
+	CWD         string `json:"cwd"`
 	StartedAt   int64  `json:"startedAt"` // Unix ms
 	Kind        string `json:"kind"`
 	JobID       string `json:"jobId"`
@@ -79,7 +81,7 @@ func FindBackground(transcript, sessionID string) (Background, bool) {
 			return Background{}, false
 		}
 	}
-	bg := Background{}
+	bg := Background{CWD: own.CWD}
 	if own.StartedAt > 0 {
 		bg.Started = time.UnixMilli(own.StartedAt)
 	}

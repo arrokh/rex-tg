@@ -21,30 +21,31 @@ const maxAncestors = 8
 // background. The report's REX_BLOCK is not the session's pane, so it is never
 // used: the pane is the one whose agent process is, or started, the claude
 // process that the session came from. skip is true when there is no such pane;
-// then the report changes nothing. moved is when the session went to the
-// background.
-func (r *Registry) backgroundReport(ctx context.Context, rep *HookReport) (moved time.Time, skip bool, err error) {
+// then the report changes nothing. moved says when the session went to
+// the background, and its folder: a report has the folder of the agent's last
+// command.
+func (r *Registry) backgroundReport(ctx context.Context, rep *HookReport) (moved claude.Background, skip bool, err error) {
 	if rep.Runtime != agents.Claude {
-		return time.Time{}, false, nil
+		return claude.Background{}, false, nil
 	}
 	var p hookPayload
 	if len(rep.Payload) == 0 || json.Unmarshal(rep.Payload, &p) != nil {
-		return time.Time{}, rep.Background, nil // Hook reports a bad payload
+		return claude.Background{}, rep.Background, nil // Hook reports a bad payload
 	}
 	transcript := p.TranscriptPath
 	if transcript == "" { // PermissionRequest carries no path
 		if c, ok, err := r.st.ConversationByNative(ctx, agents.Claude, p.SessionID); err != nil {
-			return time.Time{}, false, fmt.Errorf("registry: find conversation: %w", err)
+			return claude.Background{}, false, fmt.Errorf("registry: find conversation: %w", err)
 		} else if ok {
 			transcript = c.Transcript
 		}
 	}
 	bg, ok := claude.FindBackground(transcript, p.SessionID)
 	if !ok {
-		return time.Time{}, rep.Background, nil
+		return claude.Background{}, rep.Background, nil
 	}
 	if bg.Client == 0 {
-		return time.Time{}, true, nil
+		return claude.Background{}, true, nil
 	}
 	above := map[int]bool{bg.Client: true}
 	for pid, i := bg.Client, 0; i < maxAncestors; i++ {
@@ -56,7 +57,7 @@ func (r *Registry) backgroundReport(ctx context.Context, rep *HookReport) (moved
 	}
 	panes, err := r.st.Panes(ctx)
 	if err != nil {
-		return time.Time{}, false, fmt.Errorf("registry: list panes: %w", err)
+		return claude.Background{}, false, fmt.Errorf("registry: list panes: %w", err)
 	}
 	for _, pane := range panes {
 		if pane.Host != r.opt.Host {
@@ -72,9 +73,9 @@ func (r *Registry) backgroundReport(ctx context.Context, rep *HookReport) (moved
 			continue
 		}
 		rep.RexBlock, rep.RexSession = pane.Block, pane.Session
-		return bg.Started, false, nil
+		return bg, false, nil
 	}
-	return time.Time{}, true, nil
+	return claude.Background{}, true, nil
 }
 
 // psParent runs `ps -o ppid= -p <pid>`.
