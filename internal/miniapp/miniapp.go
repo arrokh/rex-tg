@@ -29,7 +29,6 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -305,14 +304,11 @@ func CheckInitData(raw string, secret []byte, now time.Time, maxAge time.Duratio
 //go:embed app.html
 var appHTML []byte
 
-//go:embed app.js
-var appSource []byte
-
-// appJS is what a phone gets: app.js without its comment lines. They stay as
-// empty lines, so an error still names the right line.
-var appJS = commentLines.ReplaceAll(appSource, nil)
-
-var commentLines = regexp.MustCompile(`(?m)^[ \t]*//.*$`)
+// appJS is app.js made small by `make miniapp-js`. Its first line names the
+// app.js that it is from.
+//
+//go:embed app.min.js
+var appJS []byte
 
 //go:embed early.js
 var earlyJS []byte

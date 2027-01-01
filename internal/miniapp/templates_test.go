@@ -70,7 +70,7 @@ func TestTemplateSendIsBoundToPageAndOwner(t *testing.T) {
 }
 
 func TestTemplateSelectionUsesCheckOrderAndCanBeCleared(t *testing.T) {
-	js := string(appJS)
+	js := appSource(t)
 	for _, want := range []string{
 		"var items = [], legacyItems = readTemplates(), selectedIDs = [];",
 		"return selectedIDs.map(function (selectedID) { return byID[selectedID]; }).filter(Boolean);",

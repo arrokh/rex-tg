@@ -291,7 +291,7 @@ func TestAnnotate(t *testing.T) {
 }
 
 func TestAnnotateKeyboardNavigationAndReviewShortcut(t *testing.T) {
-	js, html := string(appJS), string(appHTML)
+	js, html := appSource(t), string(appHTML)
 	for _, want := range []string{
 		`var targets = page.querySelectorAll(".ans [data-bk]");`,
 		`var initialFocusPending = true, initialFocusAfterSheet = null;`,
@@ -350,7 +350,7 @@ func TestAnnotateKeyboardNavigationAndReviewShortcut(t *testing.T) {
 }
 
 func TestAnnotateBookmarkButtonUsesSavedStateAndBoundAction(t *testing.T) {
-	js, html := string(appJS), string(appHTML)
+	js, html := appSource(t), string(appHTML)
 	for _, want := range []string{
 		`pg.kind === "annotate" && it.bookmarkable`,
 		`button("", "ibtn ans-bookmark")`,

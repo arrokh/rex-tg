@@ -73,7 +73,7 @@ func TestUISDKAssetsAreBundledAndServedFromTheMiniApp(t *testing.T) {
 		!strings.Contains(shell, "ui-sdk-0.1.0-beta.24.css") {
 		t.Fatal("the shell must load the pinned UI SDK before the Board code")
 	}
-	js := string(appJS)
+	js := appSource(t)
 	for _, required := range []string{
 		"/api/local/redeem", "ui-radio-group", "ui-dialog", "api/annotate/send",
 		"api/control/peek", "peekSheet", "topicIdentity", "Peek conversation",

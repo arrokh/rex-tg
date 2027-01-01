@@ -19,6 +19,7 @@ Guidance for coding agents (Claude Code, Codex, pi, and others) that work in thi
 
 ## Mini App UI
 - Before any Mini App UI change, follow `.agents/skills/ui-sdk/SKILL.md` and read the pinned web docs at `internal/miniapp/third_party/ui-sdk/node_modules/@ui-sdk/web/docs/llms.txt` (run `npm ci` in that directory first if needed).
+- The phone loads `app.min.js`. Run `make miniapp-js` after each change of `internal/miniapp/app.js`; a test fails when you forget it.
 - Rebuild the locally served UI SDK bundle with `npm run build` in `internal/miniapp/third_party/ui-sdk`.
 
 ## Test routine

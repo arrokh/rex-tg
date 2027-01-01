@@ -3,10 +3,13 @@ package miniapp
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -68,6 +71,22 @@ func TestPageOpensAgainFromTheCache(t *testing.T) {
 	}
 }
 
+func appSource(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestSmallScriptIsFromTheSource(t *testing.T) {
+	first, _, _ := strings.Cut(string(appJS), "\n")
+	if want := fmt.Sprintf("// app.js %x", sha256.Sum256([]byte(appSource(t)))); first != want {
+		t.Fatal("app.min.js is not from this app.js: run make miniapp-js")
+	}
+}
+
 // The sizes that a phone loads, with gzip. A new library or a big page must be
 // a decision, not an accident.
 func TestPageSizes(t *testing.T) {
@@ -81,7 +100,7 @@ func TestPageSizes(t *testing.T) {
 	for _, x := range []struct {
 		name     string
 		got, max int
-	}{{"app.html", size(appShell), 20 << 10}, {"app.js", size(appJS), 100 << 10}, {"ui-sdk", len(uiSDKJS), 200 << 10}} {
+	}{{"app.html", size(appShell), 20 << 10}, {"app.js", size(appJS), 80 << 10}, {"ui-sdk", len(uiSDKJS), 200 << 10}} {
 		if x.got > x.max {
 			t.Errorf("%s: %d bytes with gzip, more than %d", x.name, x.got, x.max)
 		}
@@ -182,7 +201,7 @@ func TestOpenAnswersInOneTrip(t *testing.T) {
 
 // A page outside Telegram may read only itself, so it must not use /api/open.
 func TestExternalPagesDoNotUseOpen(t *testing.T) {
-	js := string(appJS)
+	js := appSource(t)
 	if !strings.Contains(js, `if (!externalMode) { return api("api/open?" + query + (window.rexTerminalHint ? window.rexTerminalHint() : ""), undefined, 12000); }`) ||
 		!strings.Contains(js, `return api("api/page?" + query, undefined, 12000)`) {
 		t.Error("app.js reads /api/open in an external page")

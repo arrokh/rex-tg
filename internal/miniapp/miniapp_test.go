@@ -183,7 +183,7 @@ func TestMermaidAssetIsLocallyServedAsImmutableGzip(t *testing.T) {
 }
 
 func TestMermaidRendererUsesStrictLocalBundle(t *testing.T) {
-	js := string(appSource)
+	js := appSource(t)
 	for _, want := range []string{
 		`js.src = "mermaid-12.0.0.min.js"`,
 		`securityLevel: "strict"`,
@@ -230,14 +230,14 @@ func TestProjectTabsHideInactivePanesDespiteDisplayStyles(t *testing.T) {
 }
 
 func TestMiniAppWrappedInputsExposeTheirNativeValue(t *testing.T) {
-	js := string(appJS)
+	js := appSource(t)
 	if !strings.Contains(js, `var common = ["className", "classList", "textContent", "innerHTML", "hidden", "title", "tabIndex", "style", "dataset", "value"];`) {
 		t.Fatal("wrapped input controls must bridge their native value property")
 	}
 }
 
 func TestSplitChangesViewStartsWithTheFullListAndReadableControls(t *testing.T) {
-	js := string(appJS)
+	js := appSource(t)
 	if !strings.Contains(js, `split.handle.hidden = !showingItem;
     }
     syncSplit();
@@ -258,7 +258,7 @@ func TestSplitChangesViewStartsWithTheFullListAndReadableControls(t *testing.T) 
 // Telegram's own button goes back and closes, so the top bar has a back button
 // only in a browser. The page's settings are in one menu.
 func TestTopBarHasOneMenuAndNoCloseButton(t *testing.T) {
-	js, html := string(appJS), string(appHTML)
+	js, html := appSource(t), string(appHTML)
 	for _, want := range []string{
 		"} else if (fromKb && inTelegram) {\n      rootBack = closeMiniApp;",
 		"else { topBack.hidden = !rootBack; }",

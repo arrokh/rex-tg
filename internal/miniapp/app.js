@@ -8,6 +8,9 @@
   var scriptAt = Math.round(performance.now()); // for the page timing
   var tg = window.Telegram && window.Telegram.WebApp;
   if (tg) { tg.ready(); tg.expand(); }
+  // A finger that scrolls up, or that drags over lines, must not minimize the
+  // Mini App. Telegram's own bar at the top still does.
+  try { if (tg && tg.disableVerticalSwipes) { tg.disableVerticalSwipes(); } } catch (e) { /* an older Telegram */ }
   function askUIAgent(message, signal) {
     return new Promise(function (resolve) {
       var settled = false;
@@ -1013,7 +1016,6 @@
     page.textContent = "";
     if (tg) {
       try { tg.expand(); } catch (e) { /* it keeps its height */ }
-      try { if (tg.disableVerticalSwipes) { tg.disableVerticalSwipes(); } } catch (e) { /* an older Telegram */ }
     }
     var topic = pageAbout, enc = new TextEncoder();
     function setStatus(text) { setSubtitle(topic ? text + " · " + topic : text); }
@@ -6939,18 +6941,10 @@
       pop.style.top = Math.max(head, Math.min(y, low)) + window.pageYOffset + "px";
       pop.style.left = Math.max(8, (document.documentElement.clientWidth - w) / 2) + "px";
     }
-    // Telegram must not close the Mini App when a drag over lines goes down.
-    function telegramSwipes(on) {
-      try {
-        if (on && tg.enableVerticalSwipes) { tg.enableVerticalSwipes(); }
-        if (!on && tg.disableVerticalSwipes) { tg.disableVerticalSwipes(); }
-      } catch (e) { /* no Telegram, or an older one */ }
-    }
     function startPicking(e, drag) {
       stopPicking();
       var lines = Array.prototype.slice.call(e.closest(".ans").querySelectorAll("[data-bk]")), i = lines.indexOf(e);
       picked = { lines: lines, from: i, to: i, drag: !!drag };
-      telegramSwipes(false);
       paintPicked();
       placePop();
       try { e.focus({ preventScroll: true }); } catch (err) { /* focus is unavailable */ }
@@ -6959,7 +6953,6 @@
       if (!picked) { return; }
       picked.lines.forEach(function (e) { e.classList.remove("picked"); });
       picked = null;
-      telegramSwipes(true);
       placePop();
     }
     // pickTo extends the nearest side to a line outside the picked ones; a line

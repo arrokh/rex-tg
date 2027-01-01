@@ -62,6 +62,7 @@ func TestFilePreviewLayout(t *testing.T) {
 
 	open("docs/main.go")
 	b.wait(`!!document.querySelector("pre.code")`)
+	b.check("a finger that scrolls up does not minimize the Mini App", `window.Telegram.WebApp.isVerticalSwipesEnabled === false`)
 	b.check("no row above the file", `!document.querySelector(".itembar") && !document.querySelector("#page code.path")`)
 	b.check("the bar has the name and the folder", `document.getElementById("title").textContent === "main.go" && document.getElementById("subtitle").textContent === "shop › docs"`)
 	b.check("long lines wrap", `(() => { const p = document.querySelector("pre.code"); return p.scrollWidth <= p.clientWidth + 1 })()`)
