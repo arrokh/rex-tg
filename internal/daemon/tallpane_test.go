@@ -56,15 +56,15 @@ func TestPaneSizeAfterTheTerminal(t *testing.T) {
 		set = nil
 	}
 
-	d.keepPaneSize(d.ctx, pane)
+	d.keepPaneSize(d.ctx, pane, nil)
 	rx.size = rex.PaneSize{Cols: 47, Rows: 31, Owned: true} // the page has it
 	term := newPaneTerminal(d, f.th, pane, &memoryPane{})
 	term.shown.Store(true)
 	d.terminals.Store(term, true)
-	d.keepPaneSize(d.ctx, pane) // a second page
+	d.keepPaneSize(d.ctx, pane, nil) // a second page
 	d.terminals.Delete(term)
 	d.paneLeft.Store(pane.Block, d.now())
-	d.keepPaneSize(d.ctx, pane) // the page connects again; Rex still knows its old connection
+	d.keepPaneSize(d.ctx, pane, nil) // the page connects again; Rex still knows its old connection
 	d.terminals.Store(term, true)
 	d.giveSizeBack(pane)
 	check("an open page", "[]", true)
@@ -88,7 +88,7 @@ func TestPaneSizeAfterTheTerminal(t *testing.T) {
 	d.paneLeft.Store(pane.Block, d.now().Add(-time.Minute))
 	rx.size = rex.PaneSize{Cols: 111, Rows: 72, Owned: true}
 	term.shown.Store(false)
-	d.keepPaneSize(d.ctx, pane)
+	d.keepPaneSize(d.ctx, pane, nil)
 
 	d.terminals.Delete(term) // the daemon stopped with the page open
 	rx.size, rx.stale = rex.PaneSize{Cols: 47, Rows: 31}, 3
@@ -96,7 +96,7 @@ func TestPaneSizeAfterTheTerminal(t *testing.T) {
 	d.wg.Wait()
 	check("a restart", "[111x72]", false)
 
-	d.keepPaneSize(d.ctx, pane)
+	d.keepPaneSize(d.ctx, pane, nil)
 	d.paneLeft.Store(pane.Block, d.now().Add(-time.Minute))
 	rx.size = rex.PaneSize{Cols: 90, Rows: 40, Owned: true} // a window on the Mac
 	d.giveSizeBack(pane)
@@ -104,19 +104,19 @@ func TestPaneSizeAfterTheTerminal(t *testing.T) {
 
 	// A size that could not be given back stays. A window on the Mac replaces it.
 	rx.size = rex.PaneSize{Cols: 111, Rows: 72}
-	d.keepPaneSize(d.ctx, pane)
+	d.keepPaneSize(d.ctx, pane, nil)
 	rx.size = rex.PaneSize{Cols: 47, Rows: 31}
 	fail = errors.New("no connection")
 	d.giveSizeBack(pane)
 	check("Rex does not answer", "[]", true)
 	fail = nil
-	d.keepPaneSize(d.ctx, pane)
+	d.keepPaneSize(d.ctx, pane, nil)
 	if own, _ := d.paneOwnSize(pane.Block); own.Cols != 111 {
 		t.Fatalf("the phone's size replaced the pane's own: %+v", own)
 	}
 	d.paneLeft.Store(pane.Block, d.now().Add(-time.Minute))
 	rx.size = rex.PaneSize{Cols: 90, Rows: 40, Owned: true}
-	d.keepPaneSize(d.ctx, pane)
+	d.keepPaneSize(d.ctx, pane, nil)
 	if own, _ := d.paneOwnSize(pane.Block); own.Cols != 90 {
 		t.Fatalf("the size of the window was not taken: %+v", own)
 	}

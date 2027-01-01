@@ -14,10 +14,12 @@ Guidance for coding agents (Claude Code, Codex, pi, and others) that work in thi
 - `make check` runs gofmt, `go vet`, staticcheck, and `go test -race ./...`.
 - `go vet -tags e2e ./...` also checks the end-to-end tests.
 - `make e2e` runs the end-to-end tests against a real Rex server. They use isolated sockets and scratch sessions.
+- `make speed-miniapp` prints how long the Mini App's pages take to open. Run it before and after a change to how they load.
 - `make install` builds and installs `~/.local/bin/rex-tg`.
 
 ## Mini App UI
 - Before any Mini App UI change, follow `.agents/skills/ui-sdk/SKILL.md` and read the pinned web docs at `internal/miniapp/third_party/ui-sdk/node_modules/@ui-sdk/web/docs/llms.txt` (run `npm ci` in that directory first if needed).
+- The phone loads `app.min.js`. Run `make miniapp-js` after each change of `internal/miniapp/app.js`; a test fails when you forget it.
 - Rebuild the locally served UI SDK bundle with `npm run build` in `internal/miniapp/third_party/ui-sdk`.
 
 ## Test routine

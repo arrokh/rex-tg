@@ -277,7 +277,7 @@ func TestBookmarkDetailAlreadyRemovedDoesNotReturnSavedText(t *testing.T) {
 }
 
 func TestBookmarkDetailUIConfirmsDeleteAndWiresSafeLinks(t *testing.T) {
-	js := string(appJS)
+	js := appSource(t)
 	for _, want := range []string{
 		`wireSafeWebLinks(content);`,
 		`function safeWebURL(raw)`,
@@ -455,7 +455,7 @@ func TestExternalBookmarksAPIsRequireOwnerAndBookmarksPage(t *testing.T) {
 }
 
 func TestExternalBookmarksUIUsesTailnetRouteWithoutMiniAppCredentials(t *testing.T) {
-	js, html := string(appJS), string(appHTML)
+	js, html := appSource(t), string(appHTML)
 	for _, want := range []string{
 		`var externalBookmarksMode = params.get("from") === "external-bookmarks";`,
 		`if (externalBookmarksMode) { document.body.classList.add("external-bookmarks"); }`,

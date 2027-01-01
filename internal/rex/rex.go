@@ -26,6 +26,7 @@ type Client struct {
 	server  string
 	timeout time.Duration
 	now     func() time.Time
+	reads   *readPool // nil: only commands
 }
 
 // Option configures a Client.
@@ -273,6 +274,10 @@ func (c *Client) runJSON(ctx context.Context, name string, v any, args ...string
 	if err != nil {
 		return err
 	}
+	return parseOutput(name, out, v)
+}
+
+func parseOutput(name string, out []byte, v any) error {
 	if err := json.Unmarshal(out, v); err != nil {
 		return &Error{Command: name, Err: fmt.Errorf("parse output: %w", err)}
 	}
@@ -440,7 +445,7 @@ func (p Process) DirectExecutable(pid int, path string) bool {
 // Process calls the block method `process`.
 func (c *Client) Process(ctx context.Context, session, block string) (Process, error) {
 	var p Process
-	err := c.runJSON(ctx, "block call process", &p, "block", "call", "-s", session, "-b", block, "process")
+	err := c.blockCallJSON(ctx, session, block, "process", &p)
 	return p, err
 }
 
@@ -449,7 +454,7 @@ func (c *Client) Title(ctx context.Context, session, block string) (string, erro
 	var r struct {
 		Title string `json:"title"`
 	}
-	if err := c.runJSON(ctx, "block call title", &r, "block", "call", "-s", session, "-b", block, "title"); err != nil {
+	if err := c.blockCallJSON(ctx, session, block, "title", &r); err != nil {
 		return "", err
 	}
 	return r.Title, nil
@@ -457,7 +462,7 @@ func (c *Client) Title(ctx context.Context, session, block string) (string, erro
 
 // ProgramStatus calls the block method `program_status`.
 func (c *Client) ProgramStatus(ctx context.Context, session, block string) ([]StatusRecord, error) {
-	out, err := c.run(ctx, "block call program_status", nil, "block", "call", "-s", session, "-b", block, "program_status")
+	out, err := c.blockCall(ctx, session, block, "program_status")
 	if err != nil {
 		return nil, err
 	}
@@ -480,6 +485,9 @@ func (c *Client) ProgramStatus(ctx context.Context, session, block string) ([]St
 
 // Capture prints the screen and scrollback of a block, without trailing blank lines.
 func (c *Client) Capture(ctx context.Context, session, block string) (string, error) {
+	if text, ok := c.screen(ctx, session, block, "text"); ok {
+		return text, nil
+	}
 	out, err := c.run(ctx, "capture", nil, "capture", "-s", session, "-b", block, "--trim")
 	if err != nil {
 		return "", err
@@ -495,14 +503,21 @@ type PaneSize struct {
 
 // PaneSize returns the size of a terminal block.
 func (c *Client) PaneSize(ctx context.Context, session, block string) (PaneSize, error) {
-	var r struct {
-		Columns int     `json:"columns"`
-		Rows    int     `json:"rows"`
-		Owner   *string `json:"owner"`
-	}
-	if err := c.runJSON(ctx, "block call size", &r, "block", "call", "-s", session, "-b", block, "size"); err != nil {
+	var r blockSize
+	if err := c.blockCallJSON(ctx, session, block, "size", &r); err != nil {
 		return PaneSize{}, err
 	}
+	return r.paneSize()
+}
+
+// blockSize is Rex's answer to the method size.
+type blockSize struct {
+	Columns int     `json:"columns"`
+	Rows    int     `json:"rows"`
+	Owner   *string `json:"owner"`
+}
+
+func (r blockSize) paneSize() (PaneSize, error) {
 	if r.Columns <= 0 || r.Rows <= 0 {
 		return PaneSize{}, &Error{Command: "block call size", Err: errors.New("the answer has no size")}
 	}
@@ -512,6 +527,9 @@ func (c *Client) PaneSize(ctx context.Context, session, block string) (PaneSize,
 // CaptureVT returns the text of a block like Capture, with the terminal's
 // control sequences (colors and styles) kept.
 func (c *Client) CaptureVT(ctx context.Context, session, block string) (string, error) {
+	if text, ok := c.screen(ctx, session, block, "vt"); ok {
+		return text, nil
+	}
 	out, err := c.run(ctx, "capture", nil, "capture", "-s", session, "-b", block, "--trim", "--format=vt")
 	if err != nil {
 		return "", err

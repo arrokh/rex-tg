@@ -298,7 +298,7 @@ func runFlow(t *testing.T, runtime string) {
 		t.Fatal(err)
 	}
 
-	rx := rex.New(rexBin, rex.WithServer("unix://"+sock))
+	rx := rex.New(rexBin, rex.WithServer("unix://"+sock), rex.WithSocketReads())
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone := make(chan error, 1)
 	go func() {

@@ -28,7 +28,7 @@ func (d *daemon) makeTall(ctx context.Context, pane store.Pane, rows int) (back 
 	}
 	// giveSizeBack checks the size afterwards. The saved size also repairs the
 	// pane when the daemon dies before that.
-	d.keepPaneSize(ctx, pane)
+	d.keepPaneSize(ctx, pane, nil)
 	end := func() {
 		d.paneLeft.Store(pane.Block, d.now())
 		unlock()
@@ -129,12 +129,15 @@ func (d *daemon) justLeft(block string) bool {
 // there already stays while a page shows the pane, or when it was never given
 // back; but a window on the Mac that shows the pane knows better. Right
 // after a page let go, the owner can still be that page's old connection. The
-// caller holds lockPaneSize.
-func (d *daemon) keepPaneSize(ctx context.Context, pane store.Pane) {
+// caller holds lockPaneSize. size reads the size; nil asks the rex command.
+func (d *daemon) keepPaneSize(ctx context.Context, pane store.Pane, size func(context.Context) (rex.PaneSize, error)) {
 	if _, shown := d.paneOnPage(pane.Block); shown {
 		return
 	}
-	now, err := d.rx.PaneSize(ctx, pane.Session, pane.Block)
+	if size == nil {
+		size = func(ctx context.Context) (rex.PaneSize, error) { return d.rx.PaneSize(ctx, pane.Session, pane.Block) }
+	}
+	now, err := size(ctx)
 	if err != nil {
 		return
 	}

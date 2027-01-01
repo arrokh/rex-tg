@@ -36,6 +36,8 @@ type agent struct {
 	exitFile             string
 	fixedID              string
 	ask                  string
+	busy                 time.Duration
+	echoKeys             bool
 
 	pending atomic.Int32 // prompts submitted and not yet answered
 	waiting atomic.Bool  // a permission question is open: a digit answers it
@@ -61,6 +63,8 @@ func main() {
 	flag.StringVar(&a.fixedID, "session-id", "", "session id; when its transcript exists, the agent resumes it")
 	flag.StringVar(&a.format, "format", "pi", "transcript and hook format: pi, claude, or codex")
 	flag.StringVar(&a.ask, "ask", "", "a question to ask at start, before the session starts, like a trust question")
+	flag.DurationVar(&a.busy, "busy", 0, "redraw a counter this often while the folder has a file .busy, like an agent that works")
+	flag.BoolVar(&a.echoKeys, "echo-keys", false, "show typed characters")
 	flag.Parse()
 	switch a.format {
 	case "pi", "claude", "codex":
@@ -126,6 +130,18 @@ func (a *agent) run() error {
 	fmt.Print("\x1b[?2004h") // bracketed paste on
 	a.status("idle", "")
 	fmt.Print("dummy pi ready\r\n")
+	if a.busy > 0 {
+		go func() {
+			for i := 0; ; i++ {
+				if _, err := os.Stat(".busy"); err != nil {
+					time.Sleep(50 * time.Millisecond)
+					continue
+				}
+				fmt.Printf("\x1b7\x1b[4;1Hworking %d\x1b[K\x1b8", i)
+				time.Sleep(a.busy)
+			}
+		}()
+	}
 	if a.seed != "" && !resumed {
 		// A real pi creates its file at the first prompt, and rex-tg cannot
 		// resolve the session before that. Start with one finished turn.
@@ -292,6 +308,9 @@ func (a *agent) readInput(out chan<- string) {
 				continue
 			}
 			line = append(line, c)
+			if a.echoKeys {
+				fmt.Printf("%c", c)
+			}
 		}
 		if err != nil {
 			close(out)

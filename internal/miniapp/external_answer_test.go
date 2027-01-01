@@ -117,7 +117,7 @@ func TestExternalAnswerAPIIsReadOnlyAndPageScoped(t *testing.T) {
 }
 
 func TestExternalAnswerUIUsesTailscaleWithoutMiniAppCredentials(t *testing.T) {
-	js := string(appJS)
+	js := appSource(t)
 	for _, want := range []string{
 		`var externalAnswerMode = params.get("from") === "external-answer";`,
 		`var externalMode = externalBookmarksMode || externalAnswerMode || externalAnnotateMode;`,

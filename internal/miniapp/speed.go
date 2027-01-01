@@ -21,7 +21,8 @@ import (
 // script, and a page with an older one loads itself again.
 
 var (
-	appShell       = versioned(appHTML, map[string][]byte{"/app.js": appJS})
+	appShell       = versioned(appHTML, map[string][]byte{"/app.js": appJS, "/early.js": earlyJS})
+	lateUIShell    = lateUI(appShell)
 	dashboardPage  = versioned(dashboardHTML, map[string][]byte{"/dashboard.js": dashboardJS, "/dashboard-analysis.js": dashboardAnalysisJS, "/dashboard-auth.js": dashboardAuthJS})
 	gzipWriters    = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
 	timingViewName = regexp.MustCompile(`^[a-z]{1,16}$`)
@@ -41,6 +42,15 @@ func versioned(shell []byte, scripts map[string][]byte) []byte {
 	return shell
 }
 
+var uiScript = regexp.MustCompile(`<script src="(/ui-sdk-[^"]+)"></script>\n`)
+
+// lateUI is the shell of a Terminal or Annotate that a button opens. It shows
+// the content first and loads the components after it (loadUI in app.js): they
+// take longer to start than the page, and only menus and sheets need them.
+func lateUI(shell []byte) []byte {
+	return uiScript.ReplaceAll(shell, []byte(`<link rel="prefetch" href="$1" data-late-ui>`+"\n"))
+}
+
 // script serves a script of a page.
 func (s *Server) script(js []byte) http.HandlerFunc {
 	v := version(js)
@@ -53,6 +63,41 @@ func (s *Server) script(js []byte) http.HandlerFunc {
 		}
 		writeUnlessKnown(w, r, js, v, "no-cache")
 	}
+}
+
+// TelegramScriptURL is where Telegram has the script for Mini App pages.
+const TelegramScriptURL = "https://telegram.org/js/telegram-web-app.js"
+
+// WithTelegramScript serves Telegram's script from here (telegram_script.go in
+// the daemon tells why).
+func (s *Server) WithTelegramScript(get func() []byte) *Server {
+	s.telegram = get
+	return s
+}
+
+func (s *Server) telegramJS() []byte {
+	if s.telegram == nil {
+		return nil
+	}
+	return s.telegram()
+}
+
+func (s *Server) withOwnTelegram(shell []byte) []byte {
+	js := s.telegramJS()
+	if len(js) == 0 {
+		return shell
+	}
+	return bytes.Replace(shell, []byte(telegramWebAppScript), []byte(`<script src="/telegram-web-app.js?v=`+version(js)+`"></script>`), 1)
+}
+
+func (s *Server) telegramFile(w http.ResponseWriter, r *http.Request) {
+	js := s.telegramJS()
+	if len(js) == 0 { // a page that the phone kept
+		s.headers(w, "text/plain; charset=utf-8")
+		http.Redirect(w, r, TelegramScriptURL, http.StatusFound)
+		return
+	}
+	s.script(js)(w, r)
 }
 
 // writeUnlessKnown sends b, or only "not modified" when the browser has it.
@@ -275,6 +320,11 @@ func (s *Server) open(handler http.Handler) http.HandlerFunc {
 			first = fmt.Sprintf(first, id)
 			if a := ask(r, first); a.code == http.StatusOK && json.Valid(a.body.Bytes()) {
 				out.Path, out.Data = first, a.body.Bytes()
+			}
+		}
+		if p.Kind == KindScreen {
+			if data := s.openTerminalWith(r, out.ID, q); data != nil {
+				out.Path, out.Data = "api/terminal?id="+id, data
 			}
 		}
 		_ = json.NewEncoder(w).Encode(out)

@@ -228,3 +228,140 @@ func TestTerminalEndsWithoutPongs(t *testing.T) {
 		}
 	}
 }
+
+// The first answer has the ticket and the screen. The WebSocket then takes over
+// that very terminal, without the screen that the page has.
+func TestTerminalOpensWithTheFirstAnswer(t *testing.T) {
+	_, ft, _, c := terminalServer(t)
+	owner := map[string]string{"X-Rex-Key": testKey, "Tailscale-User-Login": "me@example.com"}
+	open := func(query string, headers map[string]string) (data map[string]any, path string) {
+		t.Helper()
+		code, body := c.do("GET", "/api/open?id=sc"+query, headers, "")
+		if code != http.StatusOK {
+			t.Fatalf("open: %d %v", code, body)
+		}
+		data, _ = body["data"].(map[string]any)
+		path, _ = body["path"].(string)
+		return data, path
+	}
+	did := func() string { ft.mu.Lock(); defer ft.mu.Unlock(); return strings.Join(ft.did, "|") }
+
+	ft.events <- TerminalEvent{Cols: 47, Rows: 30}
+	ft.events <- TerminalEvent{Seed: []byte("first")}
+	data, path := open("&cols=47&rows=30", owner)
+	if data["screen"] != "first" || data["cols"] != 47.0 || path != "api/terminal?id=sc" || did() != "open api" {
+		t.Fatalf("data %v, path %q, did %q", data, path, did())
+	}
+	ft.events <- TerminalEvent{Seed: []byte("second")}
+	ft.events <- TerminalEvent{Data: []byte("more")}
+	ws, err := dialTerminal(t, c, "https://mac.example.ts.net:8443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendMessage(t, ws, websocket.MessageText, `{"ticket":"`+data["ticket"].(string)+`","cols":50,"rows":31,"shown":true}`)
+	var got []string
+	for len(got) < 5 {
+		got = append(got, nextMessage(t, ws))
+	}
+	all := strings.Join(got, "|")
+	if strings.Contains(all, "first") || !strings.Contains(all, `{"type":"size","cols":47,"rows":30}|`) || !strings.Contains(all, `{"type":"seed"}`) ||
+		!strings.Contains(all, "second") || strings.Index(all, "second") > strings.Index(all, "more") {
+		t.Errorf("messages %q", got)
+	}
+	if did() != "open api|size" || ft.cols != 50 {
+		t.Errorf("did %q at %d columns; want the same terminal at the page's size", did(), ft.cols)
+	}
+
+	// Without a size there is only a ticket, and nobody else gets either.
+	if data, _ := open("", owner); data["ticket"] == nil || data["screen"] != nil || did() != "open api|size" {
+		t.Errorf("without a size: %v, did %q", data, did())
+	}
+	other := map[string]string{"X-Telegram-Init-Data": sign(t, fakeToken, fields(42, time.Now())), "Tailscale-User-Login": "other@example.com"}
+	if data, _ := open("&cols=47&rows=30", other); data != nil || did() != "open api|size" {
+		t.Errorf("another login: %v, did %q", data, did())
+	}
+}
+
+// A page that never connects gives the pane back.
+func TestReadyTerminalWithoutItsPage(t *testing.T) {
+	ft := &fakeTerminal{events: make(chan TerminalEvent, 8)}
+	freed := 0
+	r := newReadyTerminal(ft, 80, 24, func() { freed++ })
+	go r.watch()
+	r.drop()
+	r.drop()
+	if got, err := r.take(80, 24, false); got != nil || err != nil || freed != 1 || strings.Join(ft.did, "|") != "close" {
+		t.Errorf("taken %v, %v; freed %d, did %q", got, err, freed, ft.did)
+	}
+	// More output than a page can need: it is late, and opens the pane again.
+	ft = &fakeTerminal{events: make(chan TerminalEvent, 8)}
+	r = newReadyTerminal(ft, 80, 24, func() {})
+	go r.watch()
+	ft.events <- TerminalEvent{Data: make([]byte, maxReadyBytes+1)}
+	<-r.done
+	if got, _ := r.take(80, 24, false); got != nil {
+		t.Error("a terminal with too much output was taken")
+	}
+	if got, err := (*readyTerminal)(nil).take(1, 1, true); got != nil || err != nil {
+		t.Error("no terminal was taken")
+	}
+}
+
+// The page is closed before the answer: the pane is given back at once.
+func TestReadyTerminalOfAClosedPage(t *testing.T) {
+	s, ft, _, _ := terminalServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	r := httptest.NewRequest("GET", "/api/open?id=sc&cols=47&rows=30", nil).WithContext(ctx)
+	r.Header.Set("X-Rex-Key", testKey)
+	r.Header.Set("Tailscale-User-Login", "me@example.com")
+	cancel()
+	if data := s.openTerminalWith(r, "sc", r.URL.Query()); data != nil || strings.Join(ft.did, "|") != "open api|close" || s.openTerminals.Load() != 0 {
+		t.Errorf("data %s, did %q, %d open", data, ft.did, s.openTerminals.Load())
+	}
+}
+
+// Output after a pause goes on at once. Many small writes become few messages,
+// with the same bytes and the other events in their place.
+func TestJoinOutput(t *testing.T) {
+	in, out := make(chan TerminalEvent), make(chan TerminalEvent, 4096)
+	done := make(chan struct{})
+	go func() { defer close(done); joinOutput(in, func(e TerminalEvent) { out <- e }) }()
+	in <- TerminalEvent{Data: []byte("a")}
+	select {
+	case e := <-out:
+		if string(e.Data) != "a" {
+			t.Fatalf("first %q", e.Data)
+		}
+	case <-time.After(outputGap / 2):
+		t.Fatal("a single write waits")
+	}
+	want := ""
+	for i := range 300 {
+		b := string(rune('a' + i%26))
+		in <- TerminalEvent{Data: []byte(b)}
+		if want += b; i == 150 {
+			in <- TerminalEvent{Cols: 80, Rows: 24}
+			want += "|80|"
+		}
+		time.Sleep(200 * time.Microsecond)
+	}
+	select { // the rest comes without another write
+	case <-out:
+	case <-time.After(time.Second):
+		t.Fatal("nothing came")
+	}
+	close(in)
+	<-done
+	close(out)
+	got, n := "", 0
+	for e := range out {
+		n++
+		if e.Cols > 0 {
+			got += "|80|"
+		}
+		got += string(e.Data)
+	}
+	if !strings.HasSuffix(want, got) || !strings.Contains(got, "|80|") || n > 60 {
+		t.Errorf("%d messages, %d of %d bytes", n, len(got), len(want))
+	}
+}

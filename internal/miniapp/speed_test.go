@@ -3,10 +3,13 @@ package miniapp
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -68,6 +71,22 @@ func TestPageOpensAgainFromTheCache(t *testing.T) {
 	}
 }
 
+func appSource(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestSmallScriptIsFromTheSource(t *testing.T) {
+	first, _, _ := strings.Cut(string(appJS), "\n")
+	if want := fmt.Sprintf("// app.js %x", sha256.Sum256([]byte(appSource(t)))); first != want {
+		t.Fatal("app.min.js is not from this app.js: run make miniapp-js")
+	}
+}
+
 // The sizes that a phone loads, with gzip. A new library or a big page must be
 // a decision, not an accident.
 func TestPageSizes(t *testing.T) {
@@ -81,7 +100,7 @@ func TestPageSizes(t *testing.T) {
 	for _, x := range []struct {
 		name     string
 		got, max int
-	}{{"app.html", size(appShell), 20 << 10}, {"app.js", size(appJS), 100 << 10}, {"ui-sdk", len(uiSDKJS), 200 << 10}} {
+	}{{"app.html", size(appShell), 20 << 10}, {"app.js", size(appJS), 80 << 10}, {"ui-sdk", len(uiSDKJS), 200 << 10}} {
 		if x.got > x.max {
 			t.Errorf("%s: %d bytes with gzip, more than %d", x.name, x.got, x.max)
 		}
@@ -182,12 +201,61 @@ func TestOpenAnswersInOneTrip(t *testing.T) {
 
 // A page outside Telegram may read only itself, so it must not use /api/open.
 func TestExternalPagesDoNotUseOpen(t *testing.T) {
-	js := string(appJS)
-	if !strings.Contains(js, `if (!externalMode) { return api("api/open?" + query, undefined, 12000); }`) ||
+	js := appSource(t)
+	if !strings.Contains(js, `if (!externalMode) { return api("api/open?" + query + (window.rexTerminalHint ? window.rexTerminalHint() : ""), undefined, 12000); }`) ||
 		!strings.Contains(js, `return api("api/page?" + query, undefined, 12000)`) {
 		t.Error("app.js reads /api/open in an external page")
 	}
 	if !strings.Contains(js, `checkVersion(r.headers.get("`+appVersionHeader+`"))`) {
 		t.Error("app.js does not check the version of the answers")
+	}
+}
+
+// Terminal and Annotate load the components after their content. Every other page
+// has them before app.js.
+func TestShellsWithLateComponents(t *testing.T) {
+	s, _, _, _ := newKeyServer(t)
+	h := s.Handler()
+	for path, late := range map[string]bool{"/app?go=screen&t=1": true, "/app?go=annotate&t=1": true, "/app?go=panel": false, "/app?p=a1": false} {
+		html := rawGet(t, h, path, nil).Body.String()
+		if strings.Contains(html, `<script src="/ui-sdk-`) == late || strings.Contains(html, "data-late-ui") != late {
+			t.Errorf("%s: late components %v", path, !late)
+		}
+		early, app := strings.Index(html, `<script src="/early.js?v=`), strings.Index(html, `<script src="/app.js?v=`)
+		if early < 0 || early > strings.Index(html, telegramWebAppScript) || app < early {
+			t.Errorf("%s: early.js is not the first script", path)
+		}
+	}
+	for _, path := range []string{"/app?p=a1&from=external-answer"} {
+		if html := rawGet(t, h, path, nil).Body.String(); strings.Contains(html, "data-late-ui") {
+			t.Errorf("%s has late components", path)
+		}
+	}
+}
+
+// With Telegram's script on the Mac, a page needs no other site.
+func TestTelegramScriptFromTheMac(t *testing.T) {
+	s, _, _, _ := newKeyServer(t)
+	var js []byte
+	s.WithTelegramScript(func() []byte { return js })
+	h := s.Handler()
+	if got := rawGet(t, h, "/app?go=screen", nil); !strings.Contains(got.Body.String(), telegramWebAppScript) {
+		t.Error("without a script here, the page must load Telegram's")
+	}
+	if got := rawGet(t, h, "/telegram-web-app.js?v=old", nil); got.Code != http.StatusFound || got.Header().Get("Location") != TelegramScriptURL {
+		t.Errorf("without a script: %d %v", got.Code, got.Header())
+	}
+	js = []byte("window.Telegram = {}")
+	page := rawGet(t, h, "/app?go=screen", nil)
+	src := regexp.MustCompile(`/telegram-web-app\.js\?v=[0-9a-f]{24}`).FindString(page.Body.String())
+	if src == "" || strings.Contains(page.Body.String(), "https://telegram.org") {
+		t.Fatal("the page still loads it from telegram.org")
+	}
+	got := rawGet(t, h, src, nil)
+	if got.Body.String() != string(js) || !strings.Contains(got.Header().Get("Cache-Control"), "immutable") {
+		t.Errorf("script: %q %v", got.Body, got.Header())
+	}
+	if again := rawGet(t, h, "/app?go=screen", map[string]string{"If-None-Match": page.Header().Get("ETag")}); again.Code != http.StatusNotModified {
+		t.Errorf("the same page again: %d", again.Code)
 	}
 }

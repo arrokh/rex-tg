@@ -45,8 +45,10 @@ type Live struct {
 // LiveEvent is one step of the pane's output. Exactly one field is set.
 type LiveEvent struct {
 	Data []byte // more output
-	Seed []byte // the whole screen and its history, to start from
-	Cols int    // the new size, with Rows
+	// Seed is the whole screen and its history, to start from. When output came
+	// while it was read, a better one follows soon, and no Data before it.
+	Seed []byte
+	Cols int // the new size, with Rows
 	Rows int
 	Exit bool // the pane's own program ended
 }
@@ -60,8 +62,8 @@ const (
 	liveRevision  = 31 // the revision of the control API that this was written for
 	liveCallTime  = 8 * time.Second
 	liveReadLimit = 4 << 20
-	seedTries     = 60
 	seedQuiet     = 15 * time.Millisecond
+	seedLimit     = time.Second // a pane that never rests
 )
 
 // The sizes that a pane can get here.
@@ -75,17 +77,35 @@ type obj = map[string]any
 // DialLive connects to a pane of the server at endpoint (Whoami.Endpoint; only
 // a unix socket) and gives the pane the size cols × rows. Close ends it.
 func DialLive(ctx context.Context, endpoint, session, block string, cols, rows int) (*Live, error) {
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "unix" || u.Path == "" {
-		return nil, errors.New("rex: live: the server has no local socket")
+	return DialLiveAfter(ctx, endpoint, session, block, cols, rows, nil)
+}
+
+// DialLiveAfter is DialLive, but it calls before once it is connected and has
+// not changed the pane yet. size reads the pane's size over this connection.
+func DialLiveAfter(ctx context.Context, endpoint, session, block string, cols, rows int, before func(size func(context.Context) (PaneSize, error))) (*Live, error) {
+	socket, err := socketPath(endpoint)
+	if err != nil {
+		return nil, err
 	}
-	sctx, cancel := context.WithCancel(context.Background())
-	l := &Live{session: session, block: block, events: make(chan LiveEvent, 64), ctx: sctx, cancel: cancel, wait: map[string]chan json.RawMessage{}}
-	if err := l.dial(ctx, u.Path, cols, rows); err != nil {
+	l := newLive(session, block)
+	if err := l.dial(ctx, socket, cols, rows, before); err != nil {
 		l.Close()
 		return nil, err
 	}
 	return l, nil
+}
+
+func socketPath(endpoint string) (string, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "unix" || u.Path == "" {
+		return "", errors.New("rex: live: the server has no local socket")
+	}
+	return u.Path, nil
+}
+
+func newLive(session, block string) *Live {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Live{session: session, block: block, events: make(chan LiveEvent, 64), ctx: ctx, cancel: cancel, wait: map[string]chan json.RawMessage{}}
 }
 
 func dialSocket(ctx context.Context, socket, path, protocol string) (*websocket.Conn, error) {
@@ -103,15 +123,29 @@ func dialSocket(ctx context.Context, socket, path, protocol string) (*websocket.
 	return c, nil
 }
 
-func (l *Live) dial(ctx context.Context, socket string, cols, rows int) error {
+func (l *Live) dial(ctx context.Context, socket string, cols, rows int, before func(func(context.Context) (PaneSize, error))) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*liveCallTime)
 	defer cancel()
+	if err := l.connect(ctx, socket, obj{"kind": "other", "platform": "web", "name": "rex-tg terminal"}); err != nil {
+		return err
+	}
+	if before != nil {
+		before(l.size)
+	}
+	if err := l.Resize(ctx, cols, rows); err != nil {
+		return err
+	}
+	return l.openData(ctx, socket)
+}
+
+// connect opens the control connection and joins the session.
+func (l *Live) connect(ctx context.Context, socket string, client obj) error {
 	var err error
 	if l.c, err = dialSocket(ctx, socket, "/api/control", "rex.control.v1"); err != nil {
 		return err
 	}
 	hello, _ := json.Marshal(obj{"type": "hello", "api_revision": liveRevision,
-		"client": obj{"kind": "other", "platform": "web", "name": "rex-tg terminal"}})
+		"client": client})
 	if err := l.c.Write(ctx, websocket.MessageText, hello); err != nil {
 		return fmt.Errorf("rex: live: hello: %w", err)
 	}
@@ -127,13 +161,7 @@ func (l *Live) dial(ctx context.Context, socket string, cols, rows int) error {
 		return errors.New("rex: live: the server gave another welcome")
 	}
 	go l.readControl()
-	if err := l.call(ctx, "session.attach", obj{"session_id": l.session}, nil); err != nil {
-		return err
-	}
-	if err := l.Resize(ctx, cols, rows); err != nil {
-		return err
-	}
-	return l.openData(ctx, socket)
+	return l.call(ctx, "session.attach", obj{"session_id": l.session}, nil)
 }
 
 func (l *Live) readControl() {
@@ -213,6 +241,14 @@ func (l *Live) call(ctx context.Context, method string, payload obj, out any) er
 
 func (l *Live) terminal(ctx context.Context, method string, args obj, out any) error {
 	return l.call(ctx, "com.superlogical.terminal."+method, obj{"session_id": l.session, "block_id": l.block, "args": args}, out)
+}
+
+func (l *Live) size(ctx context.Context) (PaneSize, error) {
+	var r blockSize
+	if err := l.terminal(ctx, "size", obj{}, &r); err != nil {
+		return PaneSize{}, err
+	}
+	return r.paneSize()
 }
 
 func (l *Live) blocks() obj { return obj{"session_id": l.session, "block_ids": []string{l.block}} }
@@ -350,7 +386,8 @@ func (l *Live) emit(e LiveEvent) {
 
 // stream reads the output. Rex starts with a snapshot in its own format, which
 // is skipped; the seed is a text redraw of the pane instead. The redraw is
-// exact when no output came while it was read; else it is read again.
+// exact when no output came while it was read. Else it is still sent at once, so
+// that the page has something to show, and it is read again until the pane rests.
 func (l *Live) stream(nonce string) {
 	var (
 		seeder sync.WaitGroup
@@ -361,6 +398,7 @@ func (l *Live) stream(nonce string) {
 	)
 	seed := func() {
 		defer seeder.Done()
+		limit := time.Now().Add(seedLimit)
 		for try := 1; ; try++ {
 			n := count.Load()
 			vt, err := l.redraw()
@@ -368,14 +406,19 @@ func (l *Live) stream(nonce string) {
 				l.cancel()
 				return
 			}
+			if try == 1 {
+				l.emit(LiveEvent{Seed: []byte(vt)})
+			}
 			select {
 			case <-time.After(seedQuiet):
 			case <-l.ctx.Done():
 				return
 			}
 			mu.Lock()
-			if count.Load() == n || try >= seedTries {
-				l.emit(LiveEvent{Seed: []byte(vt)})
+			if exact := count.Load() == n; exact || time.Now().After(limit) {
+				if !exact || try > 1 {
+					l.emit(LiveEvent{Seed: []byte(vt)})
+				}
 				seeded = true
 				mu.Unlock()
 				return

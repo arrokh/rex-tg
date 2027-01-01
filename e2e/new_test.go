@@ -92,7 +92,7 @@ func newEnvWith(t *testing.T, tag string, change func(*config.Config), agentArgs
 			Token:    tg.Token(),
 			Home:     home,
 			Logger:   slog.New(slog.NewTextHandler(&tlog{t: t}, &slog.HandlerOptions{Level: slog.LevelDebug})),
-			Rex:      rex.New(rexBin, rex.WithServer("unix://"+sock)),
+			Rex:      rex.New(rexBin, rex.WithServer("unix://"+sock), rex.WithSocketReads()),
 			Telegram: tg.Client(),
 		})
 	}()

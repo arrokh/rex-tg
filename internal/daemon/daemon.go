@@ -66,6 +66,9 @@ type Options struct {
 	// install.StablePath). When it is replaced, Run returns ErrUpdated as
 	// soon as no message is being typed. Empty turns this off.
 	SelfPath string
+	// TelegramScript is the address of Telegram's script for Mini App pages,
+	// which rex-tg then serves itself. Empty leaves it to the phone.
+	TelegramScript string
 }
 
 // Run runs the daemon until ctx ends. It returns nil when ctx ended, and an
@@ -149,7 +152,7 @@ func Run(ctx context.Context, opt Options) error {
 	polled := &atomic.Int64{} // when the last getUpdates call that finished started (pollLoop)
 	rx := opt.Rex
 	if rx == nil {
-		rx = rex.New(cfg.Rex.CLI)
+		rx = rex.New(cfg.Rex.CLI, rex.WithSocketReads())
 	}
 	snd := sender.New(st, tg, sender.Options{
 		RatePerSecond: cfg.Telegram.RatePerSecond,
@@ -178,6 +181,7 @@ func Run(ctx context.Context, opt Options) error {
 		d.miniSecret = miniapp.Secret(opt.Token) // the key that checks Telegram's signature, not the token
 	}
 	d.setPaneSize = d.setPaneSizeInRex
+	d.telegramScriptFrom = opt.TelegramScript
 	d.tallPane = opt.TallPane
 	if d.tallPane == nil {
 		d.tallPane = d.tallPaneInRex

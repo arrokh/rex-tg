@@ -495,6 +495,7 @@ Run these in a source checkout, preferably with `mise exec -- make <target>`. Th
 | `make check` | Check gofmt, vet, staticcheck, and all race tests. |
 | `make fmt` | Format Go source; modifies files. |
 | `make e2e` | Run tagged end-to-end tests against isolated real Rex services. |
+| `make speed-miniapp` | Print how long the Mini App takes to open its pages on a slow phone (needs Chromium). |
 | `make install` | Build and copy to `~/.local/bin`; affects the installed binary. `INSTALL_DIR` overrides that location. |
 | `make clean` | Remove the checkout's `bin/` directory. |
 | `make formula-release TAG=<tag>` | Print formula URL/tag/revision for an already pushed release tag; does not tag, push, or edit the formula. |

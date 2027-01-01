@@ -134,6 +134,7 @@ type Server struct {
 	terminalMu      sync.Mutex
 	terminalTickets map[string]terminalTicket
 	openTerminals   atomic.Int32
+	telegram        func() []byte // Telegram's script; nil or empty: the phone gets it from telegram.org
 	terminalPing    time.Duration // 0 means the constant
 }
 
@@ -303,8 +304,14 @@ func CheckInitData(raw string, secret []byte, now time.Time, maxAge time.Duratio
 //go:embed app.html
 var appHTML []byte
 
-//go:embed app.js
+// appJS is app.js made small by `make miniapp-js`. Its first line names the
+// app.js that it is from.
+//
+//go:embed app.min.js
 var appJS []byte
+
+//go:embed early.js
+var earlyJS []byte
 
 // xterm.js draws the live screen; Mermaid renders fenced diagrams
 // (third_party/README.md).
@@ -360,12 +367,19 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("Content-Security-Policy", policy+"; frame-ancestors 'none'")
 			shell = bytes.Replace(appShell, []byte(telegramWebAppScript), nil, 1)
 		} else {
-			writeUnlessKnown(w, r, appShell, version(appShell), "private, max-age=86400")
+			shell = appShell
+			if v := r.URL.Query().Get("go"); v == ViewScreen || v == ViewAnnotate {
+				shell = lateUIShell
+			}
+			shell = s.withOwnTelegram(shell)
+			writeUnlessKnown(w, r, shell, version(shell), "private, max-age=86400")
 			return
 		}
 		_, _ = w.Write(shell)
 	})
 	mux.HandleFunc("GET /app.js", s.script(appJS))
+	mux.HandleFunc("GET /early.js", s.script(earlyJS))
+	mux.HandleFunc("GET /telegram-web-app.js", s.telegramFile)
 	mux.HandleFunc("POST /api/timing", s.timing)
 	mux.HandleFunc("GET /api/open", s.open(mux))
 	mux.HandleFunc("GET /dashboard", s.dashboardShell)
@@ -478,7 +492,7 @@ func (s *Server) headers(w http.ResponseWriter, ctype string) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'"+socket+"; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'"+socket+"; img-src 'self' data:; media-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'")
 }
 
 // allowed checks that a request is the owner's: signed by Telegram, or
@@ -707,6 +721,8 @@ func (s *Server) fileView(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.Path = shown
+	} else if !v.Dir && p.Kind != KindProject {
+		v.Full = filepath.Join(in.Dir, filepath.FromSlash(rel))
 	}
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -928,7 +944,7 @@ func (s *Server) externalHTMLFile(w http.ResponseWriter, r *http.Request, p Page
 		http.NotFound(w, r)
 		return
 	}
-	_, _ = w.Write([]byte(v.externalHTML))
+	writeExternalHTML(w, r, path.Base(rel), v.externalHTML)
 }
 
 func externalHTMLHeaders(w http.ResponseWriter) {
@@ -938,9 +954,8 @@ func externalHTMLHeaders(w http.ResponseWriter) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Frame-Options", "DENY")
-	// The sandbox directive applies to the top-level document too. This keeps
-	// the raw source useful as a rendered page without granting scripts,
-	// network access, forms, frames, or top-level navigation.
+	// No network, forms, frames, or top-level navigation. writeExternalHTML lets
+	// the file run its own scripts in a frame.
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; connect-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; navigate-to 'none'; sandbox")
 }
 

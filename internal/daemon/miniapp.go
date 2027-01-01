@@ -159,6 +159,7 @@ func (d *daemon) serveMiniApp(ctx context.Context) {
 	app := miniapp.NewWithSecret(d.miniSecret, owner, func(id string) (miniapp.Page, bool) { return loadPage(d.st, id) }, d.log).
 		WithScreen(d.liveScreen).
 		WithTerminal(d, miniAppHost(d.cfg.MiniApp.URL)).
+		WithTelegramScript(d.telegramScript).
 		WithFiles(func() bool { return d.cfg.MiniApp.Files }, format.Redact).
 		WithPlaces(func(path, dir string) (string, bool) { return placeOK(path, d.home, dir) }).
 		WithChanges(func() bool { return d.cfg.MiniApp.Changes }, format.Redact, d.lastTurn).

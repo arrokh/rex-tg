@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rex-tg</title>
 <link rel="stylesheet" href="/ui-sdk-0.1.0-beta.24.css">
+<script src="/early.js"></script>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   /* Sizes are in rem: A− and A+ change the root size (--scale), and all
@@ -199,7 +200,18 @@
   .terminal-bar.phone { padding-bottom: calc(6px + max(28px, var(--inset))); }
   .terminal-bar.above-keyboard { padding-bottom: 6px; }
   .terminal-keys { flex: 1; min-width: 0; display: flex; gap: 6px; padding: 0 8px 0 12px; overflow-x: auto; scrollbar-width: none; }
-  .terminal-close { margin: 0 12px 0 8px; }
+  .terminal-close { margin: 0 0 0 8px; }
+  .terminal-close:last-child, .terminal-close:has(+ [hidden]) { margin-right: 12px; }
+  .key-foot { display: flex; justify-content: space-between; gap: 8px; padding-top: 10px; }
+  .key-list { margin: 8px 0 12px; }
+  .key-row { display: flex; align-items: center; gap: 12px; min-height: 48px; background: var(--bg); border-bottom: 1px solid color-mix(in srgb, var(--hint) 18%, transparent); }
+  .key-row.held { position: relative; z-index: 1; border-radius: 10px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.25); }
+  .key-face { flex: none; min-width: 52px; padding: 7px 8px; border-radius: 8px; background: var(--code); text-align: center; font-weight: 600; font-size: 14px; }
+  .key-face svg, .key-grip svg { display: block; width: 20px; height: 20px; margin: 0 auto; }
+  .key-face .hide { display: none; }
+  .key-name { flex: 1; min-width: 0; }
+  .key-grip { flex: none; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 10px; background: none; color: var(--hint); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .key-grip:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
   .terminal-close[hidden] { display: none; }
   .terminal-keys::-webkit-scrollbar { display: none; }
   .terminal-keys button, .terminal-choices button, .terminal-close {
@@ -1066,13 +1078,25 @@
   .template-actions { display: flex; gap: 6px; margin-top: 6px; }
   .file-mention { color: var(--btn); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; cursor: pointer; }
   .file-preview-nav { display: flex; align-items: center; gap: 8px; padding: 4px 0 10px; flex-wrap: wrap; }
-  .file-preview-nav .path { flex: 1 1 100%; order: 2; min-width: 0; overflow-wrap: anywhere; }
+  .file-preview-nav .path { flex: 1 1 8rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .itembar { justify-content: flex-start; }
   .itembar > .path { order: 2; }
   .itembar > .btn { flex: none; }
-  .file-preview { min-height: 0; max-height: 65vh; overflow: auto; overscroll-behavior: contain; }
+  .file-preview { min-height: 0; max-height: calc(100dvh - 180px); overflow: auto; overscroll-behavior: contain; }
   .file-preview .content { padding: 0; }
-  .html-viewer { display: block; width: 100%; height: min(65vh, 640px); border: 0; border-radius: 8px; background: #fff; }
+  .html-viewer { display: block; width: 100%; height: 65vh; border: 0; border-radius: 8px; background: #fff; }
+  .file-preview .html-viewer { height: calc(100dvh - 200px); }
+  /* A file has the whole width of a phone. */
+  #page .html-viewer { width: calc(100% + 32px); margin: 0 -16px; border-radius: 0; }
+  body:has(#page .html-viewer) { padding-bottom: 0; }
+  body.file-open:not(.fill) .top { margin-left: -16px; margin-right: -16px; padding-left: 16px; padding-right: 16px; }
+  .wrap-files.file-open .content pre, .wrap-files.file-open .content pre code, .wrap-files.file-open .content pre .cl { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .wrap-files.file-open .content pre .cl { width: auto; }
+  .picture { overflow: auto; overscroll-behavior-x: contain; margin: 0 -16px; }
+  .picture img.image { display: block; margin: 0 auto; cursor: zoom-in; }
+  .picture.full img.image { max-width: none; cursor: zoom-out; }
+  .file-preview .picture { margin: 0; }
+  ui-tree-item.revealed > .tree-label { background: color-mix(in srgb, var(--btn) 18%, transparent); border-radius: 8px; }
   .template-actions .btn { flex: 1; min-width: 0; padding-left: 8px; padding-right: 8px; }
   .template-name { display: block; width: 100%; height: 44px; padding: 0 12px; border: none; border-radius: 10px; background: var(--code); color: var(--fg); font: 16px/1.4 -apple-system, system-ui, sans-serif; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hint) 28%, transparent); }
   @media (prefers-reduced-motion: reduce) { .skel, .sheet, .toast { animation: none; } .rowmain .chev, .view-agents .chev, .tree .chev { transition: none; } }
@@ -1098,6 +1122,10 @@
     }
     .toasts { left: 50%; right: auto; width: min(calc(100vw - 48px), 1180px); transform: translateX(-50%); }
   }
+  /* Answers out of sight are not laid out. */
+  .annot-page .ans-card { content-visibility: auto; contain-intrinsic-size: auto 500px; }
+  /* A Terminal that is made before the Mac answers. */
+  .terminal-box.warm { position: fixed; inset: 0; visibility: hidden; pointer-events: none; }
 </style>
 </head>
 <body>

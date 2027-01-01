@@ -52,7 +52,7 @@ func (e *env) enqueueImage(th store.Thread, key, path string) int64 {
 func TestImageSentAsPhotoWithCaption(t *testing.T) {
 	e := newEnv(t, sender.Options{})
 	th := e.topic(1)
-	data := pngBytes(t, 40, 30)
+	data := pngBytes(t, 1280, 720) // the largest that Telegram keeps as it is
 	id := e.enqueueImage(th, "k", writeImage(t, "shot.png", data))
 	e.start()
 	e.waitState(id, store.OutboxSent)
@@ -75,6 +75,7 @@ func TestImageThatIsNoPhotoGoesAsDocument(t *testing.T) {
 		{"wrong extension", "pic.gif", pngBytes(t, 10, 10)},
 		{"too large", "pic.png", big},
 		{"too narrow", "pic.png", pngBytes(t, 600, 20)},
+		{"a tall screenshot", "pic.png", pngBytes(t, 780, 1281)},
 		{"not a picture", "pic.png", []byte("not a png")},
 	} {
 		t.Run(c.name, func(t *testing.T) {

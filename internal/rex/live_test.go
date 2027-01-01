@@ -37,7 +37,7 @@ func TestStreamSplitter(t *testing.T) {
 }
 
 // fakeServer speaks enough of Rex's protocol for one Live.
-func fakeServer(t *testing.T) (endpoint string, calls chan string) {
+func fakeServer(t *testing.T, busy ...time.Duration) (endpoint string, calls chan string) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "rx") // a socket path must be short
 	if err != nil {
@@ -68,7 +68,10 @@ func fakeServer(t *testing.T) (endpoint string, calls chan string) {
 			}
 			var m struct {
 				ID, Method string
-				Payload    struct{ Args map[string]any }
+				Payload    struct {
+					SessionID string `json:"session_id"`
+					Args      map[string]any
+				}
 			}
 			_ = json.Unmarshal(b, &m)
 			name := m.Method[strings.LastIndex(m.Method, ".")+1:]
@@ -83,6 +86,9 @@ func fakeServer(t *testing.T) (endpoint string, calls chan string) {
 			}
 			calls <- name
 			reply := `{"type":"response","id":"` + m.ID + `","payload":` + answer + `}`
+			if name == "attach" && m.Payload.SessionID == "session:gone" {
+				m.Payload.Args = map[string]any{"data": "refuse"}
+			}
 			switch m.Payload.Args["data"] {
 			case "refuse":
 				reply = `{"type":"response","id":"` + m.ID + `","error":{"code":"not_found","message":"gone"}}`
@@ -103,6 +109,11 @@ func fakeServer(t *testing.T) (endpoint string, calls chan string) {
 		welcome[0], welcome[24] = 0x81, 42
 		_ = c.Write(ctx, websocket.MessageBinary, welcome)
 		_ = c.Write(ctx, websocket.MessageBinary, []byte("snapshot\x1b_rex1;42;{\"type\":\"resize\",\"cols\":47,\"rows\":30}\x1b\\"))
+		for _, d := range busy { // a program that never rests, for this long
+			for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(3 * time.Millisecond) {
+				_ = c.Write(ctx, websocket.MessageBinary, []byte("."))
+			}
+		}
 		time.Sleep(300 * time.Millisecond)
 		_ = c.Write(ctx, websocket.MessageBinary, []byte("later"))
 		<-ctx.Done()
@@ -149,5 +160,37 @@ func TestLive(t *testing.T) {
 	}
 	if _, err := DialLive(ctx, "https://host:1", "S1", "B1", 80, 24); err == nil {
 		t.Error("a remote server was dialed")
+	}
+}
+
+// A program that draws all the time does not keep the page empty: the first
+// screen comes at once, and a second one, with the output after it, soon.
+func TestLiveOfABusyPane(t *testing.T) {
+	endpoint, calls := fakeServer(t, 2*time.Second)
+	go func() {
+		for range calls { // many reads of the screen
+		}
+	}()
+	start := time.Now()
+	l, err := DialLive(context.Background(), endpoint, "S1", "B1", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var kinds []string
+	var at []time.Duration
+	for e := range l.Events() {
+		switch {
+		case e.Seed != nil:
+			kinds, at = append(kinds, "seed"), append(at, time.Since(start))
+		case e.Data != nil:
+			kinds, at = append(kinds, "data"), append(at, time.Since(start))
+		}
+		if len(kinds) == 3 {
+			break
+		}
+	}
+	if strings.Join(kinds, " ") != "seed seed data" || at[0] > seedLimit/2 || at[1] < seedLimit || at[1] > 3*seedLimit {
+		t.Errorf("%v at %v", kinds, at)
 	}
 }
