@@ -62,7 +62,7 @@ func TestTerminalTouchScroll(t *testing.T) {
 	const y = "window.rexTerminal.buffer.active.viewportY"
 	const base = "window.rexTerminal.buffer.active.baseY"
 
-	check("the close button stays at the right edge while the keys scroll", `(()=>{const k=document.querySelector(".terminal-keys"),c=document.querySelector(".terminal-close"),at=()=>c.getBoundingClientRect(),was=at().right;k.scrollLeft=9999;const r=at(),e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);const ok=k.scrollLeft>0&&r.right===was&&r.right<=innerWidth&&r.width>=44&&r.height>=44&&c.contains(e)&&k.getBoundingClientRect().right<=r.left;k.scrollLeft=0;return ok})()`)
+	check("the close button stays at the right edge while the keys scroll", `(()=>{const k=document.querySelector(".terminal-keys"),c=document.querySelector("[aria-label='Close the Terminal']"),at=()=>c.getBoundingClientRect(),was=at().right;k.scrollLeft=9999;const r=at(),e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);const ok=k.scrollLeft>0&&r.right===was&&r.right<=innerWidth&&r.width>=44&&r.height>=44&&c.contains(e)&&k.getBoundingClientRect().right<=r.left;k.scrollLeft=0;return ok})()`)
 	check("a touch on the text must not start on a row", `(()=>{const r=document.querySelector(".xterm-rows span").getBoundingClientRect();const e=document.elementFromPoint(r.left+2,r.top+2);return !e.closest(".xterm-rows")})()`)
 	check("a tap must stay a click", `__touch(0).then(p => p === false)`)
 	check("a drag must not click", `__touch(5, true)`)
@@ -99,7 +99,7 @@ func TestTerminalTouchScroll(t *testing.T) {
 	}
 	pressed := func(want string) { t.Helper(); wait(key + `.getAttribute("aria-pressed") === "` + want + `"`) }
 	// gap is the room below the keys, where a phone has its home indicator.
-	const gap = `Math.round(innerHeight - document.querySelector(".terminal-close").getBoundingClientRect().bottom)`
+	const gap = `Math.round(innerHeight - document.querySelector("[aria-label='Close the Terminal']").getBoundingClientRect().bottom)`
 	fits := `document.querySelector(".terminal-bar").getBoundingClientRect().bottom <= innerHeight + 0.5`
 	pressed("false")
 	check("without an inset the keys must stand above the home indicator", gap+" === 34 || "+gap)
@@ -170,8 +170,8 @@ func TestTerminalTouchScroll(t *testing.T) {
 	ft.lock = "The agent has stopped."
 	ft.events <- TerminalEvent{Data: []byte("x")}
 	wait("document.querySelector('.terminal-keys button').disabled")
-	check("a lock must not turn off the close button", `!document.querySelector(".terminal-close").disabled`)
-	eval(`setTimeout(() => document.querySelector(".terminal-close").click(), 50); true`)
+	check("a lock must not turn off the close button", `!document.querySelector("[aria-label='Close the Terminal']").disabled`)
+	eval(`setTimeout(() => document.querySelector("[aria-label='Close the Terminal']").click(), 50); true`)
 	wait("!window.rexTerminal") // a browser goes back to the page before
 }
 
@@ -774,6 +774,24 @@ func TestTerminalAndAnnotateShowTheFirstAnswer(t *testing.T) {
 	b.wait(`/two.more/.test(document.querySelector(".xterm-rows").textContent)`)
 	ft.events <- TerminalEvent{Seed: []byte("three")}
 	b.wait(`document.querySelector(".xterm-rows").textContent.includes("three") && !document.querySelector(".xterm-rows").textContent.includes("two")`)
+	// An agent that draws all the time does not hide the buttons of a note.
+	rule := strings.Repeat("─", 40)
+	ft.events <- TerminalEvent{Seed: []byte("  Heads up · Old records go away.\r\n  1: Learn more   0: Dismiss\r\n\r\n" + rule + "\r\n❯ \r\n" + rule + "\r\n")}
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			case ft.events <- TerminalEvent{Data: []byte("\x1b7\x1b[8;1H* \x1b8")}:
+				time.Sleep(40 * time.Millisecond)
+			}
+		}
+	}()
+	b.wait(`[...document.querySelectorAll(".terminal-choices:not([hidden]) button")].map(b => b.textContent).join("|") === "Learn more|Dismiss"`)
+	close(stop)
+	<-stopped
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
 	if n := turns.opened(); n != 2 || ft.cols != cols || ft.rows != rows {
@@ -813,4 +831,61 @@ func (x *terminalsInTurn) OpenTerminal(ctx context.Context, p Page, cols, rows i
 	}
 	x.n++
 	return x.next[x.n-1].OpenTerminal(ctx, p, cols, rows)
+}
+
+// The button next to Close opens the list of the keys. A drag changes the order
+// of the row, and the phone keeps it.
+func TestTerminalArrangesTheKeys(t *testing.T) {
+	ft := &fakeTerminal{events: make(chan TerminalEvent, 8)}
+	s := New(fakeToken, func() int64 { return 42 }, func(id string) (Page, bool) {
+		return Page{Kind: KindScreen, Title: "api", Thread: 7}, id == "sc"
+	}, nil).WithLaunch(&fakeLauncher{}, func(k string) bool { return k == testKey }).
+		WithTailnetOnly(true).WithLogins(&fakeLogins{allow: map[string]bool{"me@example.com": true}}).WithTerminal(ft, "mac.example.ts.net:8443")
+	handler := s.Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Tailscale-User-Login", "me@example.com")
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	b := newPhone(t)
+	load := func() {
+		b.ab("", "open", "about:blank") // the same address alone loads nothing
+		b.ab("", "open", server.URL+"/app?p=sc&k="+testKey+"#tgWebAppVersion=8.0&tgWebAppPlatform=ios")
+		b.wait("!!window.rexTerminal")
+	}
+	const order = `[...document.querySelectorAll(".terminal-keys button")].map(b => b.getAttribute("aria-label")).join()`
+	const usual = "Keyboard,Escape,Enter,Up,Down,Left,Right,Tab,Shift Tab,Control, for the next key,Control C"
+	const moved = "Keyboard,Enter,Up,Down,Escape,Left,Right,Tab,Shift Tab,Control, for the next key,Control C"
+	is := func(want string) string { return fmt.Sprintf("%s === %q", order, want) }
+	load()
+	b.check("the usual order", is(usual))
+	b.check("the button is the last one before Close", `(() => { const a = document.querySelector(".terminal-bar").children; return a[a.length - 2].getAttribute("aria-label") === "Arrange the keys" && a[a.length - 1].getAttribute("aria-label") === "Close the Terminal" })()`)
+	b.eval(`document.querySelector('[aria-label="Arrange the keys"]').click(); true`)
+	b.wait(`document.querySelectorAll(".key-row").length === 11`)
+	b.eval(`new Promise(r => setTimeout(() => r(true), 700))`) // the sheet slides in
+	at := func(row int) (x, y string) {
+		v := strings.Trim(b.eval(fmt.Sprintf(`(() => { const r = document.querySelectorAll(".key-grip")[%d].getBoundingClientRect(); return Math.round(r.left + 24) + " " + Math.round(r.top + 24) })()`, row)), "\" \n")
+		x, y, _ = strings.Cut(v, " ")
+		return x, y
+	}
+	x, from := at(1)
+	_, to := at(4)
+	b.ab("", "mouse", "move", x, from)
+	b.ab("", "mouse", "down")
+	b.ab("", "mouse", "move", x, to)
+	b.wait(`[...document.querySelectorAll(".key-row")].findIndex(r => r.classList.contains("held")) === 4`)
+	b.ab("", "mouse", "up")
+	b.wait(is(moved))
+	b.check("the sheet stays open", `document.querySelectorAll(".key-row").length === 11 && !document.querySelector(".key-row.held")`)
+	load()
+	b.check("the phone keeps the order", is(moved))
+	b.eval(`document.querySelector('[aria-label="Arrange the keys"]').click(); true`)
+	b.wait(`document.querySelectorAll(".key-row").length === 11`)
+	b.eval(`document.querySelectorAll(".key-grip")[4].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })); true`)
+	b.check("the arrow keys move a key too", is("Keyboard,Enter,Up,Escape,Down,Left,Right,Tab,Shift Tab,Control, for the next key,Control C"))
+	b.eval(`[...document.querySelectorAll(".key-foot button")].find(b => b.textContent === "Use the usual order").click(); true`)
+	b.check("and the usual order comes back", is(usual))
+	if got := strings.Join(ft.did, "|"); strings.Contains(got, "type ") {
+		t.Fatalf("arranging the keys typed to the agent: %q", got)
+	}
 }

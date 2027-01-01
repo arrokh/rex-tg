@@ -65,6 +65,41 @@ func (s *Server) script(js []byte) http.HandlerFunc {
 	}
 }
 
+// TelegramScriptURL is where Telegram has the script for Mini App pages.
+const TelegramScriptURL = "https://telegram.org/js/telegram-web-app.js"
+
+// WithTelegramScript serves Telegram's script from here (telegram_script.go in
+// the daemon tells why).
+func (s *Server) WithTelegramScript(get func() []byte) *Server {
+	s.telegram = get
+	return s
+}
+
+func (s *Server) telegramJS() []byte {
+	if s.telegram == nil {
+		return nil
+	}
+	return s.telegram()
+}
+
+func (s *Server) withOwnTelegram(shell []byte) []byte {
+	js := s.telegramJS()
+	if len(js) == 0 {
+		return shell
+	}
+	return bytes.Replace(shell, []byte(telegramWebAppScript), []byte(`<script src="/telegram-web-app.js?v=`+version(js)+`"></script>`), 1)
+}
+
+func (s *Server) telegramFile(w http.ResponseWriter, r *http.Request) {
+	js := s.telegramJS()
+	if len(js) == 0 { // a page that the phone kept
+		s.headers(w, "text/plain; charset=utf-8")
+		http.Redirect(w, r, TelegramScriptURL, http.StatusFound)
+		return
+	}
+	s.script(js)(w, r)
+}
+
 // writeUnlessKnown sends b, or only "not modified" when the browser has it.
 func writeUnlessKnown(w http.ResponseWriter, r *http.Request, b []byte, v, keep string) {
 	etag := `W/"` + v + `"`

@@ -54,7 +54,10 @@ type View struct {
 	Note    string  `json:"note,omitempty"` // such as "Binary file, 2.1 MB."
 	// Lines tells that the shown lines have the numbers of the file's own lines,
 	// so a note can name them. Redaction can join lines; then it is false.
-	Lines        bool   `json:"lines,omitempty"`
+	Lines bool `json:"lines,omitempty"`
+	// Full is the whole path of a file. The Project page can have another folder
+	// than the page that shows the file, so a link to it needs this path.
+	Full         string `json:"full,omitempty"`
 	externalHTML string // redacted HTML source, only for the owner-authenticated external preview
 }
 

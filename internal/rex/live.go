@@ -63,7 +63,7 @@ const (
 	liveCallTime  = 8 * time.Second
 	liveReadLimit = 4 << 20
 	seedQuiet     = 15 * time.Millisecond
-	seedLimit     = 400 * time.Millisecond // a pane that never rests
+	seedLimit     = time.Second // a pane that never rests
 )
 
 // The sizes that a pane can get here.
@@ -83,17 +83,29 @@ func DialLive(ctx context.Context, endpoint, session, block string, cols, rows i
 // DialLiveAfter is DialLive, but it calls before once it is connected and has
 // not changed the pane yet. size reads the pane's size over this connection.
 func DialLiveAfter(ctx context.Context, endpoint, session, block string, cols, rows int, before func(size func(context.Context) (PaneSize, error))) (*Live, error) {
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "unix" || u.Path == "" {
-		return nil, errors.New("rex: live: the server has no local socket")
+	socket, err := socketPath(endpoint)
+	if err != nil {
+		return nil, err
 	}
-	sctx, cancel := context.WithCancel(context.Background())
-	l := &Live{session: session, block: block, events: make(chan LiveEvent, 64), ctx: sctx, cancel: cancel, wait: map[string]chan json.RawMessage{}}
-	if err := l.dial(ctx, u.Path, cols, rows, before); err != nil {
+	l := newLive(session, block)
+	if err := l.dial(ctx, socket, cols, rows, before); err != nil {
 		l.Close()
 		return nil, err
 	}
 	return l, nil
+}
+
+func socketPath(endpoint string) (string, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "unix" || u.Path == "" {
+		return "", errors.New("rex: live: the server has no local socket")
+	}
+	return u.Path, nil
+}
+
+func newLive(session, block string) *Live {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Live{session: session, block: block, events: make(chan LiveEvent, 64), ctx: ctx, cancel: cancel, wait: map[string]chan json.RawMessage{}}
 }
 
 func dialSocket(ctx context.Context, socket, path, protocol string) (*websocket.Conn, error) {
@@ -114,12 +126,26 @@ func dialSocket(ctx context.Context, socket, path, protocol string) (*websocket.
 func (l *Live) dial(ctx context.Context, socket string, cols, rows int, before func(func(context.Context) (PaneSize, error))) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*liveCallTime)
 	defer cancel()
+	if err := l.connect(ctx, socket, obj{"kind": "other", "platform": "web", "name": "rex-tg terminal"}); err != nil {
+		return err
+	}
+	if before != nil {
+		before(l.size)
+	}
+	if err := l.Resize(ctx, cols, rows); err != nil {
+		return err
+	}
+	return l.openData(ctx, socket)
+}
+
+// connect opens the control connection and joins the session.
+func (l *Live) connect(ctx context.Context, socket string, client obj) error {
 	var err error
 	if l.c, err = dialSocket(ctx, socket, "/api/control", "rex.control.v1"); err != nil {
 		return err
 	}
 	hello, _ := json.Marshal(obj{"type": "hello", "api_revision": liveRevision,
-		"client": obj{"kind": "other", "platform": "web", "name": "rex-tg terminal"}})
+		"client": client})
 	if err := l.c.Write(ctx, websocket.MessageText, hello); err != nil {
 		return fmt.Errorf("rex: live: hello: %w", err)
 	}
@@ -135,16 +161,7 @@ func (l *Live) dial(ctx context.Context, socket string, cols, rows int, before f
 		return errors.New("rex: live: the server gave another welcome")
 	}
 	go l.readControl()
-	if err := l.call(ctx, "session.attach", obj{"session_id": l.session}, nil); err != nil {
-		return err
-	}
-	if before != nil {
-		before(l.size)
-	}
-	if err := l.Resize(ctx, cols, rows); err != nil {
-		return err
-	}
-	return l.openData(ctx, socket)
+	return l.call(ctx, "session.attach", obj{"session_id": l.session}, nil)
 }
 
 func (l *Live) readControl() {

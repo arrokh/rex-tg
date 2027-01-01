@@ -68,7 +68,10 @@ func fakeServer(t *testing.T, busy ...time.Duration) (endpoint string, calls cha
 			}
 			var m struct {
 				ID, Method string
-				Payload    struct{ Args map[string]any }
+				Payload    struct {
+					SessionID string `json:"session_id"`
+					Args      map[string]any
+				}
 			}
 			_ = json.Unmarshal(b, &m)
 			name := m.Method[strings.LastIndex(m.Method, ".")+1:]
@@ -83,6 +86,9 @@ func fakeServer(t *testing.T, busy ...time.Duration) (endpoint string, calls cha
 			}
 			calls <- name
 			reply := `{"type":"response","id":"` + m.ID + `","payload":` + answer + `}`
+			if name == "attach" && m.Payload.SessionID == "session:gone" {
+				m.Payload.Args = map[string]any{"data": "refuse"}
+			}
 			switch m.Payload.Args["data"] {
 			case "refuse":
 				reply = `{"type":"response","id":"` + m.ID + `","error":{"code":"not_found","message":"gone"}}`
@@ -160,7 +166,11 @@ func TestLive(t *testing.T) {
 // A program that draws all the time does not keep the page empty: the first
 // screen comes at once, and a second one, with the output after it, soon.
 func TestLiveOfABusyPane(t *testing.T) {
-	endpoint, _ := fakeServer(t, 2*time.Second)
+	endpoint, calls := fakeServer(t, 2*time.Second)
+	go func() {
+		for range calls { // many reads of the screen
+		}
+	}()
 	start := time.Now()
 	l, err := DialLive(context.Background(), endpoint, "S1", "B1", 80, 24)
 	if err != nil {

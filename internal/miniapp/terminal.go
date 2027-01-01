@@ -260,7 +260,7 @@ func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request) {
 	}()
 	go func() {
 		defer cancel()
-		for e := range t.Events() {
+		joinOutput(t.Events(), func(e TerminalEvent) {
 			switch {
 			case e.Seed != nil:
 				say(terminalOut{Type: "seed"})
@@ -272,7 +272,7 @@ func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request) {
 			case e.Cols > 0:
 				say(terminalOut{Type: "size", Cols: e.Cols, Rows: e.Rows})
 			}
-		}
+		})
 	}()
 	// A phone that loses its network does not say goodbye. Without this the pane
 	// would keep the phone's size.
@@ -343,6 +343,49 @@ func (s *Server) terminalSocket(w http.ResponseWriter, r *http.Request) {
 				}
 				say(terminalOut{Type: "note", Reason: reason})
 			}
+		}
+	}
+}
+
+const (
+	outputGap = 16 * time.Millisecond // a phone draws 60 times in a second
+	maxJoined = 64 << 10
+)
+
+// joinOutput passes the events on, in their order. Output after a pause goes out
+// at once, so a typed key shows without a delay. An agent that draws all the time
+// gives one message for each picture of the phone, and not one for each write.
+func joinOutput(events <-chan TerminalEvent, send func(TerminalEvent)) {
+	var held []byte
+	var last time.Time
+	var due <-chan time.Time
+	flush := func() {
+		if len(held) > 0 {
+			send(TerminalEvent{Data: held})
+			held, last = nil, time.Now()
+		}
+		due = nil
+	}
+	for {
+		select {
+		case e, ok := <-events:
+			if !ok {
+				flush()
+				return
+			}
+			if e.Data == nil {
+				flush()
+				send(e)
+				continue
+			}
+			held = append(held, e.Data...)
+			if wait := outputGap - time.Since(last); wait <= 0 || len(held) >= maxJoined {
+				flush()
+			} else if due == nil {
+				due = time.After(wait)
+			}
+		case <-due:
+			flush()
 		}
 	}
 }

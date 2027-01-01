@@ -16,6 +16,7 @@ import (
 	"rex-tg/internal/daemon"
 	"rex-tg/internal/install"
 	"rex-tg/internal/keychain"
+	"rex-tg/internal/miniapp"
 )
 
 func daemonCmd(ctx context.Context, args []string, env Env) int {
@@ -76,6 +77,8 @@ func daemonCmd(ctx context.Context, args []string, env Env) int {
 		Logger:   logger,
 		Now:      env.Now,
 		SelfPath: self,
+
+		TelegramScript: miniapp.TelegramScriptURL,
 	})
 	switch {
 	case err == nil || errors.Is(err, context.Canceled):

@@ -217,13 +217,14 @@
     };
     document.head.appendChild(js);
   }
+  var heldPress = null;
   function holdPress(e) {
     if (document.body.classList.contains("terminal") && !(e.target.closest && e.target.closest("#options"))) { return; } // needs none
     e.preventDefault();
     e.stopImmediatePropagation();
     loadUI();
-    var target = e.target;
-    whenUI(function () { if (target.isConnected) { target.click(); } });
+    if (!heldPress) { whenUI(function () { if (heldPress.isConnected) { heldPress.click(); } }); }
+    heldPress = e.target; // the last one counts, once
   }
   if (uiWaits) { document.addEventListener("click", holdPress, true); }
   // Not before the content is drawn.
@@ -265,6 +266,7 @@
   if (externalAnswerMode) { document.body.classList.add("external-answer"); }
   var canOpenExternalHTML = false, canOpenExternalVideo = false, canOpenExternalAudio = false, canOpenExternalPDF = false, canOpenExternalBookmarks = false, canOpenExternalAnswer = false;
   var goView = params.get("go") || "";
+  var revealAt = params.get("at") || "", openAt = params.get("show") === "file"; // a file for the Project page: in its list, or open
   var initData = externalMode || localBrowserMode ? "" : (tg ? tg.initData : "");
   // The keyboard's buttons open this page with a key (k): it authorizes reads
   // and validated control-panel actions, and is kept for pages that follow.
@@ -285,7 +287,7 @@
   function appURL(q) {
     var s = [];
     if (key) { s.push("k=" + encodeURIComponent(key)); }
-    ["p", "from", "go", "t"].forEach(function (n) {
+    ["p", "from", "go", "t", "at", "show"].forEach(function (n) {
       if (q[n] !== undefined && q[n] !== "") { s.push(n + "=" + encodeURIComponent(q[n])); }
     });
     if (localBrowserMode) { s.push("local=1"); }
@@ -934,7 +936,11 @@
     if (first && first.cols) { first.socket = terminalSocket(first.ticket, first, !!first.screen); }
     (first ? Promise.resolve(first) : api(path, {}))
       .then(function (first) { return loadTerminal().then(function () { terminalPage(first); }); })
-      .catch(function (e) { takeWarm(); loadUI(); previewScreen(e.status === 403 && e.message ? e.message : ""); });
+      .catch(function (e) {
+        if (first && first.socket) { first.socket.close(); } // the Mac gets its size back
+        takeWarm();
+        loadUI();
+        previewScreen(e.status === 403 && e.message ? e.message : ""); });
   }
 
   // terminalSocket connects with a ticket, at the size z. Messages wait in early
@@ -1026,7 +1032,12 @@
     });
     close.hidden = !inTelegram && history.length < 2; // a browser does not let a page close its own tab
     bar.classList.toggle("phone", touchOnly);
+    var arranging = false, arrange = optionButton("", "Arrange the keys");
+    arrange.className = "terminal-close";
+    arrange.innerHTML = iconStart + '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="6.5"/></svg>';
+    arrange.addEventListener("click", function () { if (!arranging) { arranging = true; whenUI(arrangeKeys); } });
     bar.appendChild(keys);
+    bar.appendChild(arrange);
     bar.appendChild(close);
     var choices = el("div", "terminal-choices");
     choices.hidden = true;
@@ -1319,6 +1330,112 @@
     ctrlKey.setAttribute("aria-pressed", "false");
     key("^C", "Control C", press("\x03"));
 
+    // --- the order of the keys, kept on this phone ---
+    var usualKeys = Array.prototype.slice.call(keys.children);
+    function keyName(b) { return b.getAttribute("aria-label"); }
+    // orderKeys puts the named keys first. A key without a place comes after them.
+    function orderKeys(names) {
+      usualKeys.map(function (b, i) {
+        var at = names.indexOf(keyName(b));
+        return { key: b, at: at < 0 ? names.length + i : at };
+      }).sort(function (a, b) { return a.at - b.at; }).forEach(function (k) { keys.appendChild(k.key); });
+    }
+    try {
+      var keptOrder = JSON.parse(load("rex-tg.terminal-keys") || "null");
+      if (Array.isArray(keptOrder)) { orderKeys(keptOrder); }
+    } catch (e) { /* no usable order */ }
+    function arrangeKeys() {
+      input.blur();
+      sheetUI("Arrange the keys", function (sheet, closeSheet) {
+        sheet.appendChild(el("p", "shint", "Drag a key to its place. The top one is the first on the left."));
+        var list = el("div", "key-list");
+        list.setAttribute("role", "list");
+        function rows() { return Array.prototype.slice.call(list.children); }
+        function label() {
+          rows().forEach(function (row, i, all) {
+            row.lastChild.setAttribute("aria-label", "Move " + row.keyName + ", " + (i + 1) + " of " + all.length + ". Use the up and down arrow keys.");
+          });
+        }
+        function keep() {
+          var names = rows().map(function (row) { return row.keyName; });
+          save("rex-tg.terminal-keys", JSON.stringify(names));
+          orderKeys(names);
+          label();
+        }
+        // The neighbor moves, not the row: a row that leaves the page loses the finger.
+        function swap(row, down) {
+          var next = down ? row.nextElementSibling : row.previousElementSibling;
+          if (next) { list.insertBefore(next, down ? row : row.nextSibling); }
+          return !!next;
+        }
+        function draw() {
+          list.textContent = "";
+          Array.prototype.forEach.call(keys.children, function (b) {
+            var row = el("div", "key-row"), face = el("span", "key-face"), grip = optionButton("", "");
+            row.setAttribute("role", "listitem");
+            row.keyName = keyName(b);
+            face.innerHTML = b.innerHTML;
+            face.setAttribute("aria-hidden", "true");
+            grip.className = "key-grip";
+            grip.innerHTML = iconStart + '<path d="M5 9h14M5 15h14"/></svg>';
+            row.appendChild(face);
+            row.appendChild(el("span", "key-name", row.keyName));
+            row.appendChild(grip);
+            list.appendChild(row);
+            dragRow(row, grip);
+          });
+          label();
+        }
+        function dragRow(row, grip) {
+          var held = null;
+          function place() {
+            if (!held) { return; }
+            var view = sheet.getBoundingClientRect();
+            if (held.y > view.bottom - 40) { sheet.scrollTop += 6; } else if (held.y < view.top + 40) { sheet.scrollTop -= 6; }
+            var h = row.offsetHeight, top = held.y - held.grab - list.getBoundingClientRect().top;
+            while (top > row.offsetTop - list.offsetTop + h / 2 && swap(row, true)) { /* down */ }
+            while (top < row.offsetTop - list.offsetTop - h / 2 && swap(row, false)) { /* up */ }
+            row.style.transform = "translateY(" + (top - (row.offsetTop - list.offsetTop)) + "px)";
+            held.frame = window.requestAnimationFrame(place);
+          }
+          function drop() {
+            if (!held) { return; }
+            window.cancelAnimationFrame(held.frame);
+            held = null;
+            row.classList.remove("held");
+            row.style.transform = "";
+            keep();
+          }
+          // The sheet must not move with the finger.
+          grip.addEventListener("touchstart", function (e) { e.stopPropagation(); }, { passive: true });
+          grip.addEventListener("pointerdown", function (e) {
+            e.stopPropagation();
+            if (held || e.button) { return; }
+            grip.setPointerCapture(e.pointerId);
+            held = { id: e.pointerId, y: e.clientY, grab: e.clientY - row.getBoundingClientRect().top };
+            row.classList.add("held");
+            place();
+          });
+          grip.addEventListener("pointermove", function (e) { if (held && e.pointerId === held.id) { held.y = e.clientY; } });
+          ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (ev) { grip.addEventListener(ev, function (e) { if (held && e.pointerId === held.id) { drop(); } }); });
+          grip.addEventListener("keydown", function (e) {
+            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") { return; }
+            e.preventDefault();
+            if (swap(row, e.key === "ArrowDown")) { keep(); row.scrollIntoView({ block: "nearest" }); }
+          });
+        }
+        draw();
+        sheet.appendChild(list);
+        var reset = button("Use the usual order", "btn");
+        reset.addEventListener("click", function () { save("rex-tg.terminal-keys", null); orderKeys([]); draw(); });
+        var done = button("Done", "btn primary"), foot = el("div", "key-foot");
+        done.addEventListener("click", function () { closeSheet(); });
+        foot.appendChild(reset);
+        foot.appendChild(done);
+        sheet.parentNode.appendChild(foot); // below the list, always in view
+      }, function () { arranging = false; });
+    }
+
     // iOS draws some symbols of Claude Code as wide color pictures, over the text
     // next to them. The page shows plain ones. Each has as many bytes as the
     // plain one, and a symbol can be cut between two messages.
@@ -1384,8 +1501,9 @@
       return null;
     }
     function watchNote() {
-      clearTimeout(noteTimer);
+      if (noteTimer) { return; } // an agent that works draws all the time
       noteTimer = setTimeout(function () {
+        noteTimer = null;
         if (dead) { return; }
         var note = touchOnly && open && seeded ? readNote() : null;
         if (note) { noteGone = 0; } else if (tall && !noteGone) { noteGone = Date.now(); }
@@ -1781,9 +1899,35 @@
   var viewFile = new WeakMap(), shownFile = "";
   var fileItem = menuItem(openIcon, "Open in browser", function () { openExternalFile(shownFile); });
   fileItem.hidden = true;
+  // The folder of the open file, in the list of files: of this page when it has
+  // one in reach, else of the topic's Project page.
+  var folderIcon = iconStart + '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM8 13h8"/></svg>';
+  var viewFolder = new WeakMap(), showFolder = null;
+  var folderItem = menuItem(folderIcon, "Show in Project", function () { if (showFolder) { showFolder(shownFile); } });
+  folderItem.hidden = true;
+  function inFolder(path) { return !!path && path.charAt(0) !== "/" && path.charAt(0) !== "~"; }
+  // With open set, the Project page opens the file itself, where it takes notes.
+  function openProjectAt(thread, path, open) {
+    location.href = appURL({ go: "project", t: thread, from: "panel", at: path, show: open ? "file" : "" }); // Back returns to this page
+  }
+  // Long lines of code wrap on a phone. The choice stays on this phone.
+  function wrapsCode() { var kept = load("rex-tg.wrap-files"); return kept === null ? touchOnly : kept === "1"; }
+  var wrapItem = menuItem(iconStart + '<path d="M4 6h16M4 12h12a3 3 0 0 1 0 6h-4M4 18h4M14 16l-2 2 2 2"/></svg>', "", function () {
+    save("rex-tg.wrap-files", wrapsCode() ? "0" : "1");
+    syncWrap();
+  });
+  function syncWrap() {
+    wrapItem.setText(wrapsCode() ? "Do not wrap long lines" : "Wrap long lines");
+    document.body.classList.toggle("wrap-files", wrapsCode());
+  }
+  syncWrap();
+  wrapItem.hidden = true;
   function showFileHead(mount) {
     shownFile = viewFile.get(mount) || "";
+    showFolder = viewFolder.get(mount) || null;
     fileItem.hidden = !shownFile || !opensInBrowser(shownFile);
+    folderItem.hidden = !showFolder || !inFolder(shownFile);
+    wrapItem.hidden = !shownFile || !mount.querySelector(".view:not([hidden]) pre");
     document.body.classList.toggle("file-open", !!shownFile);
     if (!shownFile) { showPageHead(); return; }
     var parts = shownFile.split("/");
@@ -2009,6 +2153,48 @@
     box.appendChild(open);
     return open;
   }
+  // htmlPreview shows an HTML file with its own scripts, in the closed frame of
+  // the browser page (external_html.go). Without the login for that, and inside
+  // Telegram's web client, the preview without scripts stays.
+  function htmlPreview(path) {
+    if (!canOpenExternalHTML || !isHTMLFile(path) || externalMode || window.top !== window) { return null; }
+    var frame = document.createElement("iframe");
+    frame.className = "html-viewer";
+    frame.setAttribute("sandbox", "allow-scripts");
+    frame.title = path.split("/").pop();
+    frame.src = externalFileURL(path) + "&frame=1";
+    return frame;
+  }
+  // An HTML file fills the page down to its end.
+  function fitViewers() {
+    var h = tg && tg.viewportStableHeight > 0 ? tg.viewportStableHeight : window.innerHeight;
+    document.querySelectorAll("#page .html-viewer").forEach(function (frame) {
+      if (!frame.offsetParent) { return; }
+      var top = frame.getBoundingClientRect().top + window.scrollY;
+      frame.style.height = Math.max(320, Math.floor(h - top)) + "px";
+    });
+  }
+  window.addEventListener("resize", fitViewers);
+  if (tg && tg.onEvent) { ["viewportChanged", "safeAreaChanged", "contentSafeAreaChanged"].forEach(function (ev) { tg.onEvent(ev, fitViewers); }); }
+  // A tap shows a picture in its own size, and the next one in the page's.
+  function zoomPictures(box) {
+    box.querySelectorAll("img.image").forEach(function (img) {
+      var frame = el("div", "picture");
+      img.parentNode.insertBefore(frame, img);
+      frame.appendChild(img);
+      img.tabIndex = 0;
+      img.setAttribute("role", "button");
+      img.setAttribute("aria-label", "Picture. Press to change its size.");
+      function zoom(e) {
+        var r = img.getBoundingClientRect(), x = e.clientX ? (e.clientX - r.left) / r.width : 0.5, y = e.clientY ? (e.clientY - r.top) / r.height : 0;
+        var on = frame.classList.toggle("full"), now = img.getBoundingClientRect();
+        if (on) { frame.scrollLeft = x * now.width - frame.clientWidth / 2; }
+        if (e.clientY) { window.scrollBy(0, now.top + y * now.height - e.clientY); }
+      }
+      img.addEventListener("click", zoom);
+      img.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); zoom(e); } });
+    });
+  }
   function addMediaPreview(box, path) {
     if (!isVideoFile(path) && !isAudioFile(path)) { return; }
     if (!playsMedia(path)) {
@@ -2028,6 +2214,7 @@
     box.appendChild(media);
   }
 
+  var sheetThread = 0; // the topic of the page, for its Project
   function openMentionFile(path) {
     if (externalAnswerMode) {
       if (opensInBrowser(path)) {
@@ -2044,25 +2231,40 @@
       back.disabled = true;
       back.addEventListener("click", function () { if (history.length) { showFile(history.pop(), false); } });
       dismiss.addEventListener("click", close);
-      nav.appendChild(back); nav.appendChild(pathLabel); nav.appendChild(dismiss);
+      var folder = button("Show in Project", "btn small");
+      folder.hidden = true;
+      folder.addEventListener("click", function () { openProjectAt(sheetThread, full || current); });
+      var full = "", annotate = button("Annotate", "btn small");
+      annotate.addEventListener("click", function () { openProjectAt(sheetThread, full || current, true); });
+      nav.appendChild(back); nav.appendChild(pathLabel); nav.appendChild(annotate); nav.appendChild(folder); nav.appendChild(dismiss);
       box.appendChild(nav); box.appendChild(body);
       var externalButton = null;
+      function label(path) {
+        pathLabel.textContent = path.split("/").pop();
+        pathLabel.title = path;
+        folder.hidden = !sheetThread || !inFolder(path);
+        annotate.hidden = true; // until it shows as text
+      }
       function showFile(next, push) {
         if (push && current) { history.push(current); }
         if (externalButton && externalButton.parentNode) { externalButton.parentNode.removeChild(externalButton); }
         externalButton = addExternalFileButton(nav, next);
         if (externalButton) { nav.insertBefore(externalButton, pathLabel); }
-        current = next; pathLabel.textContent = next; back.disabled = history.length === 0;
+        current = next; label(next); back.disabled = history.length === 0; back.hidden = !history.length;
         body.textContent = "";
         body.appendChild(el("p", "note", "Loading…"));
         api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(next)).then(function (d) {
           body.textContent = "";
-          if (d.path) { next = current = d.path; pathLabel.textContent = next; } // a whole path becomes one in the folder
+          full = d.full || "";
+          if (d.path) { next = current = d.path; label(next); } // a whole path becomes one in the folder
           if (d.note) { body.appendChild(el("p", "note", d.note)); }
           addMediaPreview(body, next);
-          if (d.html) {
-            var content = el("div", "content"); content.innerHTML = d.html; scrollTables(content); renderMermaid(content);
+          var frame = htmlPreview(next);
+          if (frame) { body.appendChild(frame); }
+          else if (d.html) {
+            var content = el("div", "content"); content.innerHTML = d.html; zoomPictures(content); scrollTables(content); renderMermaid(content);
             wireFileMentions(content, next, function (target) { showFile(target, true); });
+            annotate.hidden = folder.hidden || !content.querySelector("pre.code, .markdown");
             body.appendChild(content);
           }
         }).catch(function (e) {
@@ -2260,25 +2462,47 @@
       fileNotes.hide();
       v.showList();
     }
+    // reveal opens the folders above a path in the tree, and shows its row.
+    function reveal(path) {
+      showTree();
+      var parts = path.split("/");
+      open = {};
+      for (var i = 1; i < parts.length; i++) { open[parts.slice(0, i).join("/")] = true; }
+      loadRoot().then(function () {
+        var row = Array.prototype.find.call(tree.querySelectorAll("ui-tree-item"), function (item) { return item.getAttribute("value") === path; });
+        if (!row) { return; }
+        row.classList.add("revealed");
+        row.scrollIntoView({ block: "center" });
+      });
+    }
+    viewFolder.set(mount || page, pg.kind === "project" ? reveal : pg.thread ? function (path) { openProjectAt(pg.thread, whole[path] || path); } : reveal);
+    var whole = {}; // a file's whole path, by its path in this folder
     function showFile(path) {
       v.showItem(showTree, path);
-      var head = el("div", "itembar");
-      var back = chip("‹ Files");
-      back.addEventListener("click", showTree);
-      head.appendChild(back);
-      head.appendChild(el("code", "path", path));
-      v.item.appendChild(head);
+      if (!inTelegram) { // Telegram has its own Back; the name and the folder are in the page's bar
+        var head = el("div", "itembar"), back = chip("‹ Files");
+        back.addEventListener("click", showTree);
+        head.appendChild(back);
+        v.item.appendChild(head);
+      }
       var body = el("div", "content", "");
       body.appendChild(el("p", "note", "Loading…"));
       v.item.appendChild(body);
       return api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path))
         .then(function (data) {
           body.textContent = "";
+          whole[path] = data.full;
           if (data.note) { body.appendChild(el("p", "note", data.note)); }
+          if (isPDFFile(path)) { addExternalFileButton(body, path); }
           addMediaPreview(body, path);
-          if (data.html) {
+          var frame = htmlPreview(path);
+          if (frame) {
+            body.appendChild(frame);
+            fitViewers();
+          } else if (data.html) {
             var content = el("div", "content");
             content.innerHTML = data.html;
+            zoomPictures(content);
             scrollTables(content);
             wireFileMentions(content, path);
             body.appendChild(content);
@@ -2286,7 +2510,9 @@
               fileNotes.show(content, path, data.lines);
             }
             renderMermaid(content);
+            fitViewers();
           }
+          wrapItem.hidden = v.item.hidden || !content || !content.querySelector("pre");
         })
         .catch(function (error) {
           body.textContent = "";
@@ -2303,7 +2529,16 @@
       }
     });
     reload.addEventListener("click", loadRoot);
-    loadRoot();
+    if (pg.kind === "project" && revealAt) {
+      var at = revealAt;
+      revealAt = "";
+      api("api/files?id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(at)).then(function (d) { // its path in this folder
+        if (openAt) { loadRoot(); showFile(d.path); } else { reveal(d.path); }
+      }).catch(function () {
+        loadRoot();
+        toast({ ok: false, message: "This file is not in the topic's project." });
+      });
+    } else { loadRoot(); }
     if (initialFile) { showFile(initialFile); }
   }
 
@@ -7970,6 +8205,7 @@
 
   function showPage(p) {
     viewKind = p.kind;
+    sheetThread = p.thread || 0;
     if (p.kind === "annotate") { if (!stale) { loadUISoon(); } } // kept answers cannot be used yet
     else if (p.kind !== "screen") { loadUI(); }
     pageHead(p.kind, p.title);

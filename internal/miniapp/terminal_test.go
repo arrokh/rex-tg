@@ -319,3 +319,49 @@ func TestReadyTerminalOfAClosedPage(t *testing.T) {
 		t.Errorf("data %s, did %q, %d open", data, ft.did, s.openTerminals.Load())
 	}
 }
+
+// Output after a pause goes on at once. Many small writes become few messages,
+// with the same bytes and the other events in their place.
+func TestJoinOutput(t *testing.T) {
+	in, out := make(chan TerminalEvent), make(chan TerminalEvent, 4096)
+	done := make(chan struct{})
+	go func() { defer close(done); joinOutput(in, func(e TerminalEvent) { out <- e }) }()
+	in <- TerminalEvent{Data: []byte("a")}
+	select {
+	case e := <-out:
+		if string(e.Data) != "a" {
+			t.Fatalf("first %q", e.Data)
+		}
+	case <-time.After(outputGap / 2):
+		t.Fatal("a single write waits")
+	}
+	want := ""
+	for i := range 300 {
+		b := string(rune('a' + i%26))
+		in <- TerminalEvent{Data: []byte(b)}
+		if want += b; i == 150 {
+			in <- TerminalEvent{Cols: 80, Rows: 24}
+			want += "|80|"
+		}
+		time.Sleep(200 * time.Microsecond)
+	}
+	select { // the rest comes without another write
+	case <-out:
+	case <-time.After(time.Second):
+		t.Fatal("nothing came")
+	}
+	close(in)
+	<-done
+	close(out)
+	got, n := "", 0
+	for e := range out {
+		n++
+		if e.Cols > 0 {
+			got += "|80|"
+		}
+		got += string(e.Data)
+	}
+	if !strings.HasSuffix(want, got) || !strings.Contains(got, "|80|") || n > 60 {
+		t.Errorf("%d messages, %d of %d bytes", n, len(got), len(want))
+	}
+}

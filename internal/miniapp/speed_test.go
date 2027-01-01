@@ -213,3 +213,30 @@ func TestShellsWithLateComponents(t *testing.T) {
 		}
 	}
 }
+
+// With Telegram's script on the Mac, a page needs no other site.
+func TestTelegramScriptFromTheMac(t *testing.T) {
+	s, _, _, _ := newKeyServer(t)
+	var js []byte
+	s.WithTelegramScript(func() []byte { return js })
+	h := s.Handler()
+	if got := rawGet(t, h, "/app?go=screen", nil); !strings.Contains(got.Body.String(), telegramWebAppScript) {
+		t.Error("without a script here, the page must load Telegram's")
+	}
+	if got := rawGet(t, h, "/telegram-web-app.js?v=old", nil); got.Code != http.StatusFound || got.Header().Get("Location") != TelegramScriptURL {
+		t.Errorf("without a script: %d %v", got.Code, got.Header())
+	}
+	js = []byte("window.Telegram = {}")
+	page := rawGet(t, h, "/app?go=screen", nil)
+	src := regexp.MustCompile(`/telegram-web-app\.js\?v=[0-9a-f]{24}`).FindString(page.Body.String())
+	if src == "" || strings.Contains(page.Body.String(), "https://telegram.org") {
+		t.Fatal("the page still loads it from telegram.org")
+	}
+	got := rawGet(t, h, src, nil)
+	if got.Body.String() != string(js) || !strings.Contains(got.Header().Get("Cache-Control"), "immutable") {
+		t.Errorf("script: %q %v", got.Body, got.Header())
+	}
+	if again := rawGet(t, h, "/app?go=screen", map[string]string{"If-None-Match": page.Header().Get("ETag")}); again.Code != http.StatusNotModified {
+		t.Errorf("the same page again: %d", again.Code)
+	}
+}

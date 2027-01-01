@@ -18,7 +18,12 @@ import (
 // Limits of sendPhoto (Bot API): 10 MB, width plus height 10000, and a side
 // ratio of at most 20. Files that break them go out as documents. A document
 // can be 50 MB.
+//
+// Telegram makes a photo smaller when a side is longer than maxPhotoSide. The
+// text of a screenshot is then hard to read, so such an image goes out as a
+// document too: Telegram keeps the file as it is, and opens it in full size.
 const (
+	maxPhotoSide  = 1280
 	maxPhotoBytes = 10 << 20
 	maxPhotoSum   = 10000
 	maxPhotoRatio = 20
@@ -54,7 +59,7 @@ func readImage(path string) ([]byte, error) {
 	return b, nil
 }
 
-// photoOK reports whether Telegram is likely to take the file as a photo.
+// photoOK reports whether Telegram takes the file as a photo and keeps its size.
 func photoOK(name string, data []byte) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".png", ".jpg", ".jpeg":
@@ -69,11 +74,11 @@ func photoOK(name string, data []byte) bool {
 		return false
 	}
 	long, short := max(cfg.Width, cfg.Height), min(cfg.Width, cfg.Height)
-	return long <= maxPhotoRatio*short
+	return long <= maxPhotoSide && long <= maxPhotoRatio*short
 }
 
-// sendImage sends the file that an image part names, as a photo when
-// Telegram takes it as one, otherwise as a document. When Telegram refuses
+// sendImage sends the file that an image part names, as a photo when that loses
+// no detail, otherwise as a document. When Telegram refuses
 // the photo with 400, nothing was posted, so the same file goes out as a
 // document in the same attempt. Any other outcome is the caller's verdict.
 func (s *Sender) sendImage(ctx context.Context, p store.Part, silent bool) (int64, verdict, error) {

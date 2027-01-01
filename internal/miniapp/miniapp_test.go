@@ -183,7 +183,7 @@ func TestMermaidAssetIsLocallyServedAsImmutableGzip(t *testing.T) {
 }
 
 func TestMermaidRendererUsesStrictLocalBundle(t *testing.T) {
-	js := string(appJS)
+	js := string(appSource)
 	for _, want := range []string{
 		`js.src = "mermaid-12.0.0.min.js"`,
 		`securityLevel: "strict"`,
@@ -344,7 +344,7 @@ func TestExternalHTMLRequiresOwnerTailnetIdentityAndStaysSandboxed(t *testing.T)
 	}
 
 	code, body := c.doText("GET", "/external/file?id=files&path=index.html", owner)
-	if code != http.StatusOK || !strings.Contains(body, "Local preview") || !strings.Contains(body, "document.body.innerHTML") {
+	if code != http.StatusOK || !strings.Contains(body, `<iframe sandbox="allow-scripts" title="index.html" srcdoc="&lt;!doctype html&gt;`) || strings.Contains(body, "<script") {
 		t.Fatalf("owner preview: %d %s", code, body)
 	}
 	req, err := http.NewRequest(http.MethodGet, server.URL+"/external/file?id=files&path=index.html", nil)
@@ -357,11 +357,25 @@ func TestExternalHTMLRequiresOwnerTailnetIdentityAndStaysSandboxed(t *testing.T)
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
-	if got := res.Header.Get("Content-Security-Policy"); !strings.Contains(got, "script-src 'none'") || !strings.Contains(got, "sandbox") || !strings.Contains(got, "connect-src 'none'") || !strings.Contains(got, "frame-ancestors 'none'") {
+	if got := res.Header.Get("Content-Security-Policy"); !strings.Contains(got, "default-src 'none'; script-src 'unsafe-inline' https://"+req.Host+mermaidFile+" http://"+req.Host+mermaidFile+";") || !strings.HasSuffix(got, "; sandbox allow-scripts") || !strings.Contains(got, "frame-src 'none'") || !strings.Contains(got, "connect-src 'none'") || !strings.Contains(got, "frame-ancestors 'none'") {
 		t.Errorf("unsafe external preview CSP: %q", got)
 	}
 	if res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("Referrer-Policy") != "no-referrer" || res.Header.Get("X-Frame-Options") != "DENY" {
 		t.Errorf("sensitive preview headers: cache=%q referrer=%q", res.Header.Get("Cache-Control"), res.Header.Get("Referrer-Policy"))
+	}
+	// The Mini App may frame it, and nobody else.
+	if framed, err := http.NewRequest(http.MethodGet, server.URL+"/external/file?id=files&path=index.html&frame=1", nil); err != nil {
+		t.Fatal(err)
+	} else {
+		framed.Header.Set("Tailscale-User-Login", "me@example.com")
+		res, err := http.DefaultClient.Do(framed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if got := res.Header.Get("Content-Security-Policy"); !strings.Contains(got, "frame-ancestors 'self'") || !strings.HasSuffix(got, "; sandbox allow-scripts") || res.Header.Get("X-Frame-Options") != "SAMEORIGIN" {
+			t.Errorf("framed preview: %q, %q", got, res.Header.Get("X-Frame-Options"))
+		}
 	}
 	for _, tc := range []struct {
 		name string
