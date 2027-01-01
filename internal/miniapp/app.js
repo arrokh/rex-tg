@@ -1020,7 +1020,7 @@
     var topic = pageAbout, enc = new TextEncoder();
     function setStatus(text) { setSubtitle(topic ? text + " · " + topic : text); }
     var made = takeWarm(), box = made ? made.box : el("div", "terminal-box"), notice = el("div", "terminal-note"), keys = el("div", "terminal-keys"), bar = el("div", "terminal-bar");
-    box.className = "terminal-box";
+    box.className = "terminal-box" + (touchOnly ? " phone" : "");
     notice.hidden = true;
     notice.setAttribute("role", "status");
     keys.setAttribute("role", "group");
@@ -1103,9 +1103,40 @@
         box.scrollTop = box.scrollHeight - below;
       }
       if (!over) { follow = true; }
-      if (!follow) { return; }
+      clearTimeout(away);
+      away = null;
+      if (follow) { box.scrollTop = place(); }
+      fieldSoon();
+    }
+    // The text field goes along in its row at once, as the user types, and to
+    // another row when the cursor stays there.
+    function fieldSoon() {
+      if (term.buffer.active.cursorY !== fieldRow) { fieldTimer = fieldTimer || setTimeout(placeField, 150); return; }
+      placeField();
+    }
+    function placeField() {
+      clearTimeout(fieldTimer);
+      fieldTimer = null;
+      var at = term.buffer.active, cell = term._core._renderService.dimensions.css.cell;
+      fieldRow = at.cursorY;
+      input.style.setProperty("--field-x", Math.min(at.cursorX, term.cols - 1) * cell.width + "px");
+      input.style.setProperty("--field-y", fieldRow * cell.height + "px");
+    }
+    function place() {
       var end = box.scrollHeight - box.clientHeight, cursor = (term.buffer.active.cursorY - 1) * cellHeight();
-      box.scrollTop = Math.max(0, Math.min(end, cursor));
+      return Math.round(Math.max(0, Math.min(end, cursor)));
+    }
+    // A program that draws moves the cursor up and back, many times in a second.
+    // The page goes down to the cursor at once, where the input is. It goes up only
+    // when the cursor stays there.
+    var away = null, fieldRow = -1, fieldTimer = null;
+    function fitDrawn() {
+      fieldSoon();
+      if (!follow) { return; }
+      var to = place() - box.scrollTop;
+      if (to > 1) { fit(); }
+      else if (to < -1) { away = away || setTimeout(fit, 150); }
+      else { clearTimeout(away); away = null; }
     }
     function sendSize(force) {
       if (!open || document.hidden) { return; }
@@ -1130,8 +1161,9 @@
       }
       if (!report) {
         stopCoast();
-        follow = true;
-        fit();
+        if (!follow) { follow = true; fit(); }
+        var at = term.buffer.active;
+        if (at.viewportY < at.baseY) { term.scrollToBottom(); } // also for the keys of the row
       }
       if (lock) { return; }
       if (d === "\x1a") { say("Ctrl+Z is off here: it would stop the agent."); return; }
@@ -1190,6 +1222,8 @@
       dead = true;
       clearTimeout(timer);
       clearTimeout(settle);
+      clearTimeout(away);
+      clearTimeout(fieldTimer);
       clearTimeout(noteTimer);
       stopScroll();
       window.removeEventListener("resize", layout);
@@ -1321,7 +1355,7 @@
     input.addEventListener("focus", function () { asked = Date.now(); showKeyboardState(); setTimeout(showKeyboardState, 750); });
     input.addEventListener("blur", showKeyboardState);
     key("Esc", "Escape", press("\x1b"));
-    key("↵", "Enter", press("\r"));
+    key("", "Enter", press("\r")).innerHTML = iconStart + '<path d="M19 6v6a3 3 0 0 1-3 3H5M9 11l-4 4 4 4"/></svg>'; // not each phone has the sign
     key("↑", "Up", arrow("A"));
     key("↓", "Down", arrow("B"));
     key("←", "Left", arrow("D"));
@@ -1539,7 +1573,7 @@
       choices.hidden = !list.length;
       fit();
     }
-    term.onWriteParsed(function () { fit(); watchNote(); });
+    term.onWriteParsed(function () { fitDrawn(); watchNote(); });
 
     // A finger scrolls the history, and a flick goes on for a while. In a program
     // that takes the mouse it turns the wheel instead: such a program scrolls by
@@ -1656,7 +1690,7 @@
     box.addEventListener("click", retake);
 
     // The page is as high as the space above the phone's keyboard.
-    var settle = null, layoutEvents = ["viewportChanged", "safeAreaChanged", "contentSafeAreaChanged"];
+    var laidOut = 0, settle = null, layoutEvents = ["viewportChanged", "safeAreaChanged", "contentSafeAreaChanged"];
     function layout() {
       var v = window.visualViewport, h = room();
       if (window.innerWidth !== wide) { wide = window.innerWidth; tallest = 0; lowers = false; fullHeight = 0; } // the phone was turned: learn both again
@@ -1666,7 +1700,7 @@
       bar.classList.toggle("above-keyboard", touchOnly && lowered());
       document.body.style.height = h + "px";
       document.body.style.top = (v ? v.offsetTop : 0) + "px";
-      follow = true;
+      if (h !== laidOut) { follow = true; laidOut = h; } // iOS also tells of changes that are none
       fit();
       clearTimeout(settle);
       settle = setTimeout(function () { sendSize(false); }, 120);
@@ -1677,7 +1711,7 @@
       window.visualViewport.addEventListener("scroll", layout);
     }
     if (tg && tg.onEvent) { layoutEvents.forEach(function (ev) { tg.onEvent(ev, layout); }); }
-    function rescale() { fullHeight = 0; term.options.fontSize = Math.round(13 * scale); layout(); }
+    function rescale() { fullHeight = laidOut = 0; term.options.fontSize = Math.round(13 * scale); layout(); }
     scaleHooks.push(rescale);
 
     // The Mac gets its own size back while nobody looks at this page.
