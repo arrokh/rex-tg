@@ -181,6 +181,12 @@
   .terminal-box .xterm-viewport { background: transparent !important; scrollbar-width: none; touch-action: none; }
   /* A touch then starts on an element that a redraw does not replace. */
   .terminal-box .xterm-rows { pointer-events: none; }
+  /* Only the page's code scrolls it on a phone. iOS draws an area that a finger
+     can scroll in pieces, and shows white where a piece is not ready. */
+  .terminal-box.phone { overflow: hidden; }
+  /* iOS shows its own cursor at the text field, and scrolls to the field when it
+     moves. So the page moves it (placeField), not xterm with each output. */
+  .terminal-box.phone textarea { left: var(--field-x, 0) !important; top: var(--field-y, 0) !important; }
   .terminal-box textarea { font-size: 16px !important; } /* iOS zooms the page for smaller text */
   .terminal-note {
     flex: none; margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 16%, var(--bg)); color: var(--fg);
